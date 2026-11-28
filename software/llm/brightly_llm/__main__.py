@@ -21,7 +21,7 @@ def main(argv):
     if "--both" in argv:
         # Check each key on its own, so you know both work before relying on failover.
         for p in llm._slots:
-            solo = FailoverLLM([p.provider])
+            solo = FailoverLLM([p.provider], timeout_s=llm._timeout)
             try:
                 r = solo.ask(prompt, system=SYSTEM)
                 print(f"[{r.provider} OK {r.latency_s:.1f}s] {r.text}")
