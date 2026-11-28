@@ -1,0 +1,875 @@
+#!/usr/bin/env python3
+"""
+ROVER-1 BRAIN v6.0
+Changes from v5.4:
+  - Vision: subprocess architecture — calls vision_worker.py in Coral env
+            (no picamera2/pycoral imports needed in this file)
+  - Vision: uses rpicam-still (no libcamera python dependency)
+  - Vision: person/cat/dog confusion fix (filter in vision_worker)
+  - Quick commands: sorted most-specific first (longer tuples match before shorter)
+  - Quick commands: negation guard — 'don't stop', 'don't go forward' won't misfire
+  - Quick commands: added 'come back', 'move back', 'move left', 'move right'
+  - Version string fixed to match docstring
+"""
+import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib
+import urllib.request, urllib.error
+import difflib
+
+SERIAL_PORT = '/dev/ttyACM0'
+BAUD_RATE   = 9600
+LLM_URL     = 'http://localhost:8080/completion'
+HEALTH_URL  = 'http://localhost:8080/health'
+LLAMA_LOG   = '/tmp/llama-server.log'
+
+PIPER_BIN   = os.path.expanduser('~/piper/piper/piper')
+PIPER_VOICE = os.path.expanduser('~/piper/piper/en_US-ryan-high.onnx')
+CACHE_DIR   = os.path.expanduser('~/piper/cache')
+SPEAK_WAV   = '/tmp/rover_speak.wav'
+
+MIXER_CARD    = '2'
+MIXER_CONTROL = 'PCM'
+VOLUME_STEP   = 15
+_current_volume = 70
+_muted = False
+
+SPEED_MAP = {'SLOW': '3', 'NORMAL': '6', 'FAST': '9'}
+
+# Path to the Coral pyenv python — used to call vision_worker.py
+CORAL_PYTHON = os.path.expanduser('~/Coral/bin/python3')
+VISION_WORKER = os.path.expanduser('~/vision_worker.py')
+
+# ─────────────────────────────────────────────
+# QUICK COMMAND TABLE
+# ─────────────────────────────────────────────
+# NOTE: This list is auto-sorted at startup by keyword count (most-specific first).
+# So ('slowly','forward') with 2 keywords beats ('forward',) with 1 keyword.
+# Within same length, list order is preserved (first match wins).
+_QUICK_COMMANDS_RAW = [
+    (('stop',),           ("Stopping!",         ('motor','NORMAL','S',0))),
+    (('halt',),           ("Halting!",          ('motor','NORMAL','S',0))),
+    (('freeze',),         ("Frozen!",           ('motor','NORMAL','S',0))),
+    (('come','here'),     ("On my way!",        ('motor','NORMAL','F',1.5))),
+    (('come','back'),     ("Coming back!",      ('motor','NORMAL','B',1.5))),
+    (('go','forward'),    ("Rolling forward!",  ('motor','NORMAL','F',1.5))),
+    (('move','forward'),  ("Moving forward!",   ('motor','NORMAL','F',1.5))),
+    (('move','back'),     ("Moving back!",      ('motor','NORMAL','B',1.5))),
+    (('move','left'),     ("Moving left!",      ('motor','NORMAL','L',1.5))),
+    (('move','right'),    ("Moving right!",     ('motor','NORMAL','R',1.5))),
+    (('keep','going'),    ("Keep going!",       ('motor','NORMAL','F',0))),
+    (('keep','moving'),   ("On the move!",      ('motor','NORMAL','F',0))),
+    (('go','ahead'),      ("Going ahead!",      ('motor','NORMAL','F',1.5))),
+    (('go','back'),       ("Reversing!",        ('motor','NORMAL','B',1.5))),
+    (('back','up'),       ("Backing up!",       ('motor','NORMAL','B',1.5))),
+    (('reverse',),        ("Reversing!",        ('motor','NORMAL','B',1.5))),
+    (('turn','left'),     ("Turning left!",     ('motor','NORMAL','L',1.5))),
+    (('go','left'),       ("Going left!",       ('motor','NORMAL','L',1.5))),
+    (('turn','right'),    ("Turning right!",    ('motor','NORMAL','R',1.5))),
+    (('go','right'),      ("Going right!",      ('motor','NORMAL','R',1.5))),
+    (('spin',),           ("Wheeeee!",          ('motor','FAST','SP',3.0))),
+    (('spin','around'),   ("Spinning!",         ('motor','FAST','SP',3.0))),
+    (('rotate',),         ("Rotating!",         ('motor','FAST','SP',3.0))),
+    (('twirl',),          ("Twirling!",         ('motor','FAST','SP',3.0))),
+    (('slowly','forward'),("Slowly forward.",   ('motor','SLOW','F',1.5))),
+    (('slowly','back'),   ("Slowly back.",      ('motor','SLOW','B',1.5))),
+    (('slowly','left'),   ("Slowly left.",      ('motor','SLOW','L',1.5))),
+    (('slowly','right'),  ("Slowly right.",     ('motor','SLOW','R',1.5))),
+    (('nudge','forward'), ("Tiny nudge!",       ('motor','SLOW','F',0.5))),
+    (('nudge','back'),    ("Nudge back!",       ('motor','SLOW','B',0.5))),
+    (('nudge','left'),    ("Nudge left!",       ('motor','SLOW','L',0.5))),
+    (('nudge','right'),   ("Nudge right!",      ('motor','SLOW','R',0.5))),
+    (('little','forward'),("Little bit.",       ('motor','SLOW','F',0.5))),
+    (('little','back'),   ("Little back.",      ('motor','SLOW','B',0.5))),
+    (('fast','forward'),  ("Full speed!",       ('motor','FAST','F',1.5))),
+    (('fast','back'),     ("Fast reverse!",     ('motor','FAST','B',1.5))),
+    (('fast','left'),     ("Quick left!",       ('motor','FAST','L',1.0))),
+    (('fast','right'),    ("Quick right!",      ('motor','FAST','R',1.0))),
+
+    # Volume — short-form "vol" variants
+    (('vol','up'),        ("Louder!",           ('volume','UP'))),
+    (('vol','down'),      ("Quieter!",          ('volume','DOWN'))),
+    (('vol','increase'),  ("Louder!",           ('volume','UP'))),
+    (('vol','decrease'),  ("Quieter!",          ('volume','DOWN'))),
+    (('increase','vol'),  ("Louder!",           ('volume','UP'))),
+    (('decrease','vol'),  ("Quieter!",          ('volume','DOWN'))),
+    (('increase','volume'),("Louder!",          ('volume','UP'))),
+    (('decrease','volume'),("Quieter!",         ('volume','DOWN'))),
+
+    # Volume — full-phrase variants
+    (('volume','up'),     ("Louder!",           ('volume','UP'))),
+    (('turn','volume','up'),("Cranking up!",    ('volume','UP'))),
+    (('turn','volume','down'),("Turning down.", ('volume','DOWN'))),
+    (('louder',),         ("Louder!",           ('volume','UP'))),
+    (('volume','down'),   ("Quieter!",          ('volume','DOWN'))),
+    (('quieter',),        ("Going quieter.",    ('volume','DOWN'))),
+    (('too','loud'),      ("Sorry, quieter.",   ('volume','DOWN'))),
+    (('be','quiet'),      ("Shh.",              ('volume','MUTE'))),
+    (('mute',),           ("Muted.",            ('volume','MUTE'))),
+    (('shut','up'),       ("Okay.",             ('volume','MUTE'))),
+    (('unmute',),         ("Back online!",      ('volume','UNMUTE'))),
+    (('speak','again'),   ("Back online!",      ('volume','UNMUTE'))),
+    (('max','volume'),    ("MAX VOLUME!",       ('volume','100'))),
+    (('full','volume'),   ("Full blast!",       ('volume','100'))),
+
+    # Vision (Phase 5)
+    (('what','see'),      ("Let me look!",      ('vision','SEE'))),
+    (('what','around'),   ("Scanning...",       ('vision','SEE'))),
+    (('look','around'),   ("Scanning...",       ('vision','SEE'))),
+    (('describe','see'),  ("Let me look!",      ('vision','SEE'))),
+    (('who','there'),     ("Let me check!",     ('vision','SEE'))),
+    (('anything','see'),  ("Looking...",        ('vision','SEE'))),
+]
+
+# Sort: longest keyword tuples first, so more specific matches win
+QUICK_COMMANDS = sorted(_QUICK_COMMANDS_RAW, key=lambda x: -len(x[0]))
+
+# Build keyword universe at module load — used for fuzzy typo matching
+_ALL_QUICK_KEYWORDS = set()
+for _kws, _ in QUICK_COMMANDS:
+    for _k in _kws:
+        _ALL_QUICK_KEYWORDS.add(_k)
+_ALL_QUICK_KEYWORDS_LIST = list(_ALL_QUICK_KEYWORDS)
+
+# Words that negate the next keyword — "don't stop" should NOT match "stop"
+NEGATION_WORDS = {"don't", "dont", "do not", "not", "never", "no"}
+
+# Stock LLM-style replies — pre-cache these too
+COMMON_LLM_REPLIES = [
+    "Beep boop. Rover One online!",
+    "Stopped!",
+    "Powering down.",
+    "Goodbye!",
+    "Okay.",
+    "Got it.",
+    "Sure thing!",
+    "On it.",
+    "Done!",
+    "Let me look!",
+    "Scanning...",
+    "Sorry, my camera isn't set up yet.",
+    "I don't see anything clearly right now.",
+]
+
+SYSTEM_PROMPT = """You are ROVER-1, a friendly wheeled robot.
+
+End every reply with EXACTLY ONE tag:
+  [CMD:SPEED:DIR:SECS]  for movement
+  [VOL:ACTION]          for volume (ONLY when user explicitly asks about volume/sound)
+  [SEE]                 for vision (ONLY when user asks what you see)
+
+SPEED: SLOW, NORMAL, FAST
+DIR: F=forward, B=back, L=left, R=right, S=stop, SP=spin
+SECS: 0=forever, 0.5=tiny, 1.5=normal, 3.0=long
+VOL: UP, DOWN, MUTE, UNMUTE, or 0-100
+
+IMPORTANT: Use [VOL] ONLY for volume/sound requests. Talking, saying things, or questions are NOT volume commands — use [CMD:NORMAL:S:0] for those.
+
+Examples:
+Human: come here
+ROVER-1: On my way! [CMD:NORMAL:F:1.5]
+Human: spin fast
+ROVER-1: Wheeeee! [CMD:FAST:SP:3.0]
+Human: stop
+ROVER-1: Halting. [CMD:NORMAL:S:0]
+Human: pretend you are scared and run away
+ROVER-1: Ahhh, retreat! [CMD:FAST:B:3.0]
+Human: turn it up
+ROVER-1: Louder! [VOL:UP]
+Human: be quiet
+ROVER-1: Shh. [VOL:MUTE]
+Human: now talk something
+ROVER-1: Beep boop, I am Rover One! [CMD:NORMAL:S:0]
+Human: say hello
+ROVER-1: Hello there, human! [CMD:NORMAL:S:0]
+Human: what do you see
+ROVER-1: Let me look! [SEE]
+
+ONE short sentence. ALWAYS include the tag."""
+
+# Strict volume keywords — must be the explicit phrasing only
+VOL_PHRASES_STRICT = {
+    'UP':   [' louder ', ' volume up ', ' vol up ', ' speak up ',
+             ' raise volume ', ' increase volume ', ' increase vol ',
+             ' vol increase ', ' volume increase '],
+    'DOWN': [' quieter ', ' softer ', ' volume down ', ' vol down ',
+             ' too loud ', ' lower volume ', ' decrease volume ',
+             ' decrease vol ', ' vol decrease ', ' volume decrease '],
+    'MUTE':   [' mute ', ' be quiet ', ' shut up ', ' shush '],
+    'UNMUTE': [' unmute ', ' speak again ', ' talk again '],
+}
+
+# Phrases that look like volume but are NOT (block false positives)
+VOL_FALSE_POSITIVE_PHRASES = [
+    ' talk ', ' say ', ' tell ', ' speak to ', ' speak about ',
+    ' chat ', ' discuss ', ' explain ', ' describe '
+]
+
+DIR_KEYWORDS = {
+    'SP': ['spin', 'twirl', 'rotate', 'whirl'],
+    'S':  ['stop', 'halt', 'freeze'],
+    'B':  ['back up', 'backward', 'reverse', 'retreat', 'go back', 'run away', 'flee'],
+    'L':  ['turn left', 'go left'],
+    'R':  ['turn right', 'go right'],
+    'F':  ['forward', 'ahead', 'advance', 'approach', 'come here', 'come closer'],
+}
+SPEED_KEYWORDS = {
+    'SLOW': ['slow', 'gentle', 'careful', 'slightly'],
+    'FAST': ['fast', 'quick', 'rush', 'zoom', 'hurry', 'flee', 'run away'],
+}
+CONTINUOUS_PHRASES = ['until i say', 'keep going', 'keep moving',
+                      "don't stop", 'nonstop', 'forever', 'continuously']
+EMERGENCY_STOP = {'S', 'STOP', 'HALT', 'FREEZE', 'BRAKE'}
+SPEAK_ENABLED = True
+
+
+# ─────────────────────────────────────────────
+# PHASE 5 — VISION (subprocess architecture)
+# ─────────────────────────────────────────────
+VISION_ENABLED = False
+
+def init_vision():
+    """
+    Check that vision_worker.py and the Coral pyenv exist.
+    Does NOT import pycoral or picamera2 — those live in the worker.
+    """
+    global VISION_ENABLED
+    print("  Initialising vision...", end='', flush=True)
+
+    if not os.path.isfile(CORAL_PYTHON):
+        print(f" Coral python not found at {CORAL_PYTHON} — vision disabled.")
+        return
+    if not os.path.isfile(VISION_WORKER):
+        print(f" vision_worker.py not found — vision disabled.")
+        return
+
+    # Quick test: can the worker run and produce output?
+    try:
+        result = subprocess.run(
+            [CORAL_PYTHON, VISION_WORKER],
+            capture_output=True, timeout=30, text=True
+        )
+        if result.returncode == 0:
+            # Try to parse JSON output
+            output = result.stdout.strip()
+            json.loads(output)  # just validate it parses
+            VISION_ENABLED = True
+            print(f" ready! (worker test ok)")
+        else:
+            err = result.stderr.strip()[:200]
+            print(f" worker failed: {err}")
+    except subprocess.TimeoutExpired:
+        print(" worker timed out — vision disabled.")
+    except json.JSONDecodeError:
+        print(f" worker output not valid JSON — vision disabled.")
+    except Exception as e:
+        print(f" failed ({e}) — vision disabled.")
+
+
+def capture_and_detect():
+    """
+    Call vision_worker.py in Coral env, parse JSON results.
+    Returns list of (label, score) tuples, or [].
+    """
+    if not VISION_ENABLED:
+        return []
+    try:
+        result = subprocess.run(
+            [CORAL_PYTHON, VISION_WORKER],
+            capture_output=True, timeout=30, text=True
+        )
+        if result.returncode == 0:
+            data = json.loads(result.stdout.strip())
+            return [(d['label'], d['score']) for d in data]
+    except Exception as e:
+        print(f"  [vision err: {e}]")
+    return []
+
+
+def describe_vision():
+    """
+    Run detection and return a spoken description string.
+    """
+    if not VISION_ENABLED:
+        return "Sorry, my camera isn't set up yet."
+
+    objs = capture_and_detect()
+    if not objs:
+        return "I don't see anything clearly right now."
+
+    if len(objs) == 1:
+        label, score = objs[0]
+        return f"I can see a {label}!"
+
+    labels = [label for label, _ in objs[:3]]
+    if len(labels) == 2:
+        return f"I can see a {labels[0]} and a {labels[1]}!"
+    return f"I can see a {labels[0]}, a {labels[1]}, and a {labels[2]}!"
+
+
+# ─────────────────────────────────────────────
+# DIAGNOSTIC HELPERS
+# ─────────────────────────────────────────────
+def dump_llama_log(n=20):
+    if not os.path.isfile(LLAMA_LOG):
+        print(f"  (no log file at {LLAMA_LOG})")
+        return
+    try:
+        with open(LLAMA_LOG) as f:
+            lines = f.readlines()
+        print(f"  --- last {min(n, len(lines))} lines of {LLAMA_LOG} ---")
+        for line in lines[-n:]:
+            print(f"  | {line.rstrip()}")
+    except Exception as e:
+        print(f"  (couldn't read log: {e})")
+
+
+# ─────────────────────────────────────────────
+# VOICE — with persistent cache
+# ─────────────────────────────────────────────
+def _cache_path(text):
+    h = hashlib.md5(text.encode()).hexdigest()[:12]
+    return os.path.join(CACHE_DIR, f"{h}.wav")
+
+
+def precache_phrase(text):
+    path = _cache_path(text)
+    if os.path.isfile(path):
+        return path
+    try:
+        subprocess.run(
+            [PIPER_BIN, '--model', PIPER_VOICE, '--output_file', path],
+            input=text.encode(), capture_output=True, timeout=30
+        )
+        return path if os.path.isfile(path) else None
+    except Exception as e:
+        print(f"  [cache fail '{text[:30]}': {e}]")
+        return None
+
+
+def voice_check():
+    global SPEAK_ENABLED
+    if not (os.path.isfile(PIPER_BIN) and os.path.isfile(PIPER_VOICE)):
+        print("  Piper not found — voice disabled.")
+        SPEAK_ENABLED = False
+        return
+    print("  Voice: ready.")
+
+
+def build_voice_cache():
+    if not SPEAK_ENABLED:
+        return
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    phrases = set()
+    for _, (reply, _) in QUICK_COMMANDS:
+        phrases.add(reply)
+    phrases.update(COMMON_LLM_REPLIES)
+
+    print(f"  Caching {len(phrases)} voice clips", end='', flush=True)
+    cached = 0
+    for p in phrases:
+        if precache_phrase(p):
+            cached += 1
+            print('.', end='', flush=True)
+    print(f" {cached}/{len(phrases)} ready.")
+
+
+def speak(text):
+    if not SPEAK_ENABLED or not text or _muted:
+        return None
+    clean = re.sub(r'\[.*?\]', '', text).strip()
+    if not clean:
+        return None
+
+    cached = _cache_path(clean)
+
+    def _worker():
+        try:
+            wav = cached
+            if not os.path.isfile(wav):
+                r = subprocess.run(
+                    [PIPER_BIN, '--model', PIPER_VOICE, '--output_file', SPEAK_WAV],
+                    input=clean.encode(), capture_output=True, timeout=30
+                )
+                if r.returncode != 0:
+                    return
+                wav = SPEAK_WAV
+            subprocess.run(['aplay', '-q', wav], timeout=20)
+        except Exception as e:
+            print(f"  [voice err: {e}]")
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    return t
+
+
+# ─────────────────────────────────────────────
+# VOLUME
+# ─────────────────────────────────────────────
+def set_volume(percent):
+    global _current_volume, _muted
+    percent = max(0, min(100, int(percent)))
+    try:
+        r = subprocess.run(['amixer', '-c', MIXER_CARD, 'sset', MIXER_CONTROL,
+                            f'{percent}%'], capture_output=True, timeout=3)
+        if r.returncode != 0:
+            subprocess.run(['amixer', '-c', MIXER_CARD, 'sset', 'Headphone',
+                            f'{percent}%'], capture_output=True, timeout=3)
+        _current_volume = percent
+        _muted = (percent == 0)
+    except Exception as e:
+        print(f"  [vol err: {e}]")
+
+
+def execute_volume(arg):
+    global _muted
+    if arg == 'UP':
+        set_volume(_current_volume + VOLUME_STEP); return f"vol={_current_volume}%"
+    if arg == 'DOWN':
+        set_volume(_current_volume - VOLUME_STEP); return f"vol={_current_volume}%"
+    if arg == 'MUTE':
+        set_volume(0); _muted = True; return "muted"
+    if arg == 'UNMUTE':
+        _muted = False; set_volume(70); return f"vol={_current_volume}%"
+    try:
+        set_volume(int(arg)); return f"vol={_current_volume}%"
+    except ValueError:
+        return "vol-error"
+
+
+# ─────────────────────────────────────────────
+# ARDUINO
+# ─────────────────────────────────────────────
+def connect_arduino():
+    print("Connecting to Arduino...")
+    try:
+        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
+        time.sleep(2)
+        ser.reset_input_buffer()
+        print("  Arduino connected.")
+        return ser
+    except serial.SerialException as e:
+        print(f"  Arduino not found ({e})")
+        return None
+
+
+def send_to_arduino(ser, speed_char, direction):
+    if ser is None:
+        return
+    ser.reset_input_buffer()
+    if direction != 'S':
+        ser.write(speed_char.encode())
+        time.sleep(0.12)
+        ser.reset_input_buffer()
+    ser.write(direction.encode())
+    time.sleep(0.1)
+
+
+def execute_movement(ser, speed, direction, secs):
+    sc = SPEED_MAP.get(speed, '6')
+    if direction == 'SP':
+        send_to_arduino(ser, '9', 'L')
+        if secs > 0:
+            time.sleep(secs); send_to_arduino(ser, '6', 'S')
+        return
+    if direction == 'S':
+        send_to_arduino(ser, sc, 'S'); return
+    send_to_arduino(ser, sc, direction)
+    if secs > 0:
+        time.sleep(secs); send_to_arduino(ser, '6', 'S')
+
+
+# ─────────────────────────────────────────────
+# LLM
+# ─────────────────────────────────────────────
+def check_server():
+    last_status = None
+    last_err = None
+    for i in range(15):
+        try:
+            with urllib.request.urlopen(HEALTH_URL, timeout=3) as r:
+                if r.status == 200:
+                    return True
+                last_status = r.status
+        except urllib.error.HTTPError as e:
+            last_status = e.code
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+        if i < 14:
+            time.sleep(2)
+    if last_status is not None:
+        print(f"  /health kept returning HTTP {last_status} for 30s")
+    elif last_err:
+        print(f"  /health connection problem: {last_err}")
+    dump_llama_log(20)
+    return False
+
+
+def warmup_server():
+    print("Warming up model...", end='', flush=True)
+    t0 = time.time()
+    payload = json.dumps({
+        "prompt": SYSTEM_PROMPT + "\n\nHuman: hi\nROVER-1:",
+        "n_predict": 8, "temperature": 0.4, "cache_prompt": True,
+        "stop": ["Human:", "\n\n"]
+    }).encode('utf-8')
+    req = urllib.request.Request(LLM_URL, data=payload,
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            resp.read()
+        print(f" ready in {time.time()-t0:.1f}s.")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors='replace')[:300]
+        print(f" failed: HTTP {e.code} — {body}")
+    except Exception as e:
+        print(f" failed: {e}")
+
+
+def ask_llm(user_message, history):
+    prompt = SYSTEM_PROMPT + "\n\n"
+    for turn in history[-2:]:
+        prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
+    prompt += f"Human: {user_message}\nROVER-1:"
+
+    payload = json.dumps({
+        "prompt": prompt,
+        "n_predict": 30,
+        "temperature": 0.3,
+        "repeat_penalty": 1.1,
+        "cache_prompt": True,
+        "stop": ["Human:", "\n\n", "\nHuman", "EXACTLY", "ROVER-1:"]
+    }).encode('utf-8')
+
+    req = urllib.request.Request(LLM_URL, data=payload,
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode()).get('content', '').strip()
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors='replace')[:200]
+        print(f"  [LLM HTTP {e.code}: {body}]")
+        return "Got it. [CMD:NORMAL:S:0]"
+    except Exception as e:
+        print(f"  [LLM err: {e}]")
+        return "Got it. [CMD:NORMAL:S:0]"
+
+
+# ─────────────────────────────────────────────
+# QUICK MATCHER (with typo tolerance + negation guard)
+# ─────────────────────────────────────────────
+def normalize_typos(words):
+    fixed = []
+    for w in words:
+        if w in _ALL_QUICK_KEYWORDS or len(w) < 3:
+            fixed.append(w)
+            continue
+        matches = difflib.get_close_matches(
+            w, _ALL_QUICK_KEYWORDS_LIST, n=1, cutoff=0.75
+        )
+        fixed.append(matches[0] if matches else w)
+    return fixed
+
+
+def has_negation_before(words, keyword):
+    """
+    Check if a negation word ('don't', 'not', etc.) appears
+    immediately before (within 2 words of) the keyword.
+    'don't stop' → True for 'stop'
+    'please stop' → False for 'stop'
+    """
+    try:
+        idx = words.index(keyword)
+    except ValueError:
+        return False
+    # Check up to 2 words before the keyword
+    for i in range(max(0, idx - 2), idx):
+        if words[i] in NEGATION_WORDS:
+            return True
+    return False
+
+
+def match_quick(user_input):
+    raw_words = re.sub(r"[^\w\s']", "", user_input.lower()).split()
+    words = normalize_typos(raw_words)
+    word_set = set(words)
+
+    # QUICK_COMMANDS is pre-sorted longest-first, so most specific matches win
+    for keywords, result in QUICK_COMMANDS:
+        if all(k in word_set for k in keywords):
+            # Negation guard: if ANY keyword in this match is negated, skip it
+            if any(has_negation_before(words, k) for k in keywords):
+                continue
+            return result
+    return None
+
+
+# ─────────────────────────────────────────────
+# PARSERS
+# ─────────────────────────────────────────────
+def parse_motor_tag(text):
+    m = re.search(r'\[CMD:(SLOW|NORMAL|FAST):(F|B|L|R|S|SP):(\d+\.?\d*)\]',
+                  text, re.IGNORECASE)
+    return ('motor', m.group(1).upper(), m.group(2).upper(), float(m.group(3))) if m else None
+
+
+def parse_volume_tag(text):
+    m = re.search(r'\[VOL:(UP|DOWN|MUTE|UNMUTE|\d{1,3})\]', text, re.IGNORECASE)
+    return ('volume', m.group(1).upper()) if m else None
+
+
+def parse_see_tag(text):
+    return ('vision', 'SEE') if '[SEE]' in text.upper() else None
+
+
+def parse_volume_strict(text):
+    """
+    Only matches if a dedicated volume phrase appears.
+    Guards against false positives like 'talk', 'say', 'tell'.
+    """
+    t = ' ' + text.lower() + ' '
+
+    # Block false positives first
+    if any(fp in t for fp in VOL_FALSE_POSITIVE_PHRASES):
+        # Only proceed if an explicit vol keyword is ALSO present
+        has_vol_word = 'vol' in t or 'volume' in t or 'loud' in t or 'quiet' in t
+        if not has_vol_word:
+            return None
+
+    for action, phrases in VOL_PHRASES_STRICT.items():
+        if any(p in t for p in phrases):
+            return ('volume', action)
+    m = re.search(r'\bvolume\s*(?:to|at)?\s*(\d{1,3})\b', t)
+    if m:
+        return ('volume', m.group(1))
+    return None
+
+
+def parse_motor_fallback(text):
+    t = ' ' + text.lower() + ' '
+    direction = None
+    for d, phrases in DIR_KEYWORDS.items():
+        if any(p in t for p in phrases):
+            direction = d; break
+    if not direction:
+        return None
+    speed = 'NORMAL'
+    for s, phrases in SPEED_KEYWORDS.items():
+        if any(p in t for p in phrases):
+            speed = s; break
+    if direction == 'S': secs = 0
+    elif any(p in t for p in CONTINUOUS_PHRASES): secs = 0
+    elif any(w in t for w in ['a bit', 'little', 'tiny', 'nudge']): secs = 0.5
+    elif any(w in t for w in ['far', 'a lot', 'long way', 'run away']): secs = 3.0
+    elif direction == 'SP': secs = 3.0
+    else: secs = 1.5
+    return ('motor', speed, direction, secs)
+
+
+def resolve_actions(user_input, llm_response):
+    """
+    v6.0: Returns a LIST of actions (supports dual action — vol + motor in one turn).
+    Priority: user volume → LLM volume → LLM motor tag → fallbacks.
+    If user says both vol AND motor, both are returned.
+    """
+    t = ' ' + user_input.lower() + ' '
+    actions = []
+    sources = []
+
+    # 1. Check user input for BOTH volume AND motor simultaneously
+    vol = parse_volume_strict(user_input)
+    motor_in_user = parse_motor_fallback(user_input)
+
+    if vol:
+        actions.append(vol)
+        sources.append("user keyword (vol)")
+
+    # 2. Vision tag from LLM
+    see = parse_see_tag(llm_response)
+    if see and not actions:
+        actions.append(see)
+        sources.append("LLM tag (vision)")
+
+    # 3. LLM volume tag (only if no user vol)
+    if not vol:
+        vt = parse_volume_tag(llm_response)
+        if vt:
+            actions.append(vt)
+            sources.append("LLM tag (vol)")
+
+    # 4. Motor: if user said vol AND motor, add motor too
+    if vol and motor_in_user:
+        actions.append(motor_in_user)
+        sources.append("user keyword (motor, dual)")
+    elif not actions:
+        # 5. LLM motor tag with overrides
+        mt = parse_motor_tag(llm_response)
+        if mt:
+            _, speed, direction, secs = mt
+            if any(p in t for p in ['spin', 'twirl', 'rotate', 'whirl']):
+                spd = 'FAST' if 'fast' in t else 'NORMAL'
+                actions.append(('motor', spd, 'SP', 3.0))
+                sources.append("LLM tag + spin override")
+            elif any(p in t for p in ['stop', 'halt', 'freeze']):
+                actions.append(('motor', 'NORMAL', 'S', 0))
+                sources.append("LLM tag + stop override")
+            elif direction in ('F','B','L','R') and secs > 0 and any(p in t for p in CONTINUOUS_PHRASES):
+                actions.append(('motor', speed, direction, 0))
+                sources.append("LLM tag + continuous")
+            elif direction in ('F','B','L','R') and secs > 1.0 and any(w in t for w in ['a bit', 'little', 'tiny', 'nudge']):
+                actions.append(('motor', speed, direction, 0.5))
+                sources.append("LLM tag + tiny")
+            else:
+                actions.append(mt)
+                sources.append("LLM tag (motor)")
+
+    # 6. Fallbacks if still nothing
+    if not actions:
+        vfb = parse_volume_strict(llm_response)
+        if vfb:
+            actions.append(vfb); sources.append("fallback vol (LLM)")
+        else:
+            mfb = parse_motor_fallback(llm_response)
+            if mfb:
+                actions.append(mfb); sources.append("fallback motor (LLM)")
+            else:
+                mfb2 = parse_motor_fallback(user_input)
+                if mfb2:
+                    actions.append(mfb2); sources.append("fallback motor (user)")
+
+    return list(zip(actions, sources)) if actions else [(None, "none")]
+
+
+# ─────────────────────────────────────────────
+# DISPATCH
+# ─────────────────────────────────────────────
+def dispatch(ser, user_input, reply, action_source_pairs):
+    clean = re.sub(r'\[(?:CMD|VOL|SEE):[^\]]*\]|\[SEE\]', '', reply, flags=re.IGNORECASE).strip()
+    display = clean if clean else "..."
+    print(f"ROVER-1: {display}")
+
+    spoke = False
+    for action, source in action_source_pairs:
+        if action is None:
+            if not spoke:
+                speak(display); spoke = True
+            print(f"  [no action]")
+
+        elif action[0] == 'volume':
+            result = execute_volume(action[1])
+            if not spoke:
+                speak(display); spoke = True
+            print(f"  [volume: {action[1]} -> {result}  via: {source}]")
+
+        elif action[0] == 'motor':
+            if not spoke:
+                speak(display); spoke = True
+            _, speed, direction, secs = action
+            execute_movement(ser, speed, direction, secs)
+            dur = f"{secs}s" if secs > 0 else "continuous"
+            print(f"  [motor: {speed} {direction} {dur}  via: {source}]")
+
+        elif action[0] == 'vision':
+            # Speak the initial reply first ("Let me look!")
+            if not spoke:
+                vt = speak(display)
+                if vt:
+                    vt.join(timeout=5)  # wait for "Let me look!" to finish
+                spoke = True
+            # Now run detection and speak the result
+            description = describe_vision()
+            speak(description)
+            print(f"ROVER-1: {description}")
+            print(f"  [vision: SEE  via: {source}]")
+
+    return clean
+
+
+# ─────────────────────────────────────────────
+# MAIN
+# ─────────────────────────────────────────────
+def main():
+    global SPEAK_ENABLED
+    if '--mute' in sys.argv:
+        SPEAK_ENABLED = False
+
+    vision_requested = '--vision' in sys.argv
+
+    print("\n=== ROVER-1 BRAIN v6.0 (vision subprocess + quick cmd fixes) ===\n")
+
+    if not check_server():
+        print("ERROR: llama-server not responding after 30s.")
+        sys.exit(1)
+
+    print("LLM server: online")
+    voice_check()
+    set_volume(_current_volume)
+    print(f"  Volume: {_current_volume}%")
+    build_voice_cache()
+    warmup_server()
+
+    if vision_requested:
+        init_vision()
+    else:
+        print("  Vision: skipped (run with --vision to enable)")
+
+    ser = connect_arduino()
+
+    print("\nROVER-1 ready.")
+    print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")
+    print("  Free speech (LLM ~5s): anything else")
+    if VISION_ENABLED:
+        print("  Vision: 'what do you see' / 'look around'")
+    else:
+        print("  Vision: disabled (run with --vision to enable)")
+    print("  Stop: S    Quit: Q\n")
+
+    speak("Beep boop. Rover One online!")
+
+    history = []
+    while True:
+        try:
+            user_input = input("You: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            execute_movement(ser, 'NORMAL', 'S', 0)
+            speak("Powering down."); print("\nDown.")
+            time.sleep(2); break
+
+        if not user_input:
+            continue
+
+        if user_input.upper() in EMERGENCY_STOP:
+            execute_movement(ser, 'NORMAL', 'S', 0)
+            speak("Stopped!"); print("Emergency stop.")
+            continue
+
+        if user_input.upper() == 'Q':
+            execute_movement(ser, 'NORMAL', 'S', 0)
+            speak("Goodbye!"); print("Bye!")
+            time.sleep(2); break
+
+        t0 = time.time()
+
+        quick = match_quick(user_input)
+        if quick:
+            reply, action = quick
+            action_source_pairs = [(action, "quick command")]
+            dispatch(ser, user_input, reply, action_source_pairs)
+            print(f"  ({time.time()-t0:.3f}s)  <- instant")
+            history.append({'user': user_input, 'bot': reply})
+            history = history[-8:]
+            continue
+
+        print("ROVER-1: ...", end='\r', flush=True)
+        llm_reply = ask_llm(user_input, history)
+        action_source_pairs = resolve_actions(user_input, llm_reply)
+        clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
+        print(f"  ({time.time()-t0:.1f}s)")
+
+        history.append({'user': user_input, 'bot': clean or llm_reply})
+        history = history[-8:]
+
+    if ser:
+        ser.close()
+
+
+if __name__ == '__main__':
+    main()
