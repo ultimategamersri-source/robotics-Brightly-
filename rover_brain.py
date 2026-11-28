@@ -386,6 +386,13 @@ def build_voice_cache():
 import queue as _queue, wave as _wave, json as _json
 _speech_q = _queue.Queue()
 _speech_started = False
+_speaking = threading.Event()
+_speech_ended_at = 0.0
+
+
+def _robot_is_talking():
+    """True while speaking, and for 0.7 s after (room echo), so the ears ignore it."""
+    return _speaking.is_set() or not _speech_q.empty() or time.time() - _speech_ended_at < 0.7
 
 
 class _Spoken:
@@ -443,6 +450,7 @@ def _speech_loop():
     rate = _voice_rate()
     while True:
         clean, cached, ticket = _speech_q.get()
+        _speaking.set()
         try:
             if os.path.isfile(cached):
                 subprocess.run(['aplay', '-q', cached], timeout=30)
@@ -452,6 +460,10 @@ def _speech_loop():
             print(f"  [voice err: {e}]")
         finally:
             ticket.done.set()
+            if _speech_q.empty():
+                global _speech_ended_at
+                _speech_ended_at = time.time()
+                _speaking.clear()
 
 
 def speak(text):
@@ -941,6 +953,43 @@ def dispatch(ser, user_input, reply, action_source_pairs):
 # ─────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────
+# INSTRUCT-HOOK v1
+_brain_lock = threading.Lock()
+_history = []
+
+
+def handle_instruction(ser, user_input, source='console'):
+    """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
+    global _history
+    with _brain_lock:
+        if source != 'console':
+            print(f"\nYou ({source}): {user_input}")
+        words = re.sub(r'[^\w ]', '', user_input).strip().upper()
+        if words in EMERGENCY_STOP:
+            execute_movement(ser, 'NORMAL', 'S', 0)
+            speak("Stopped!"); print("Emergency stop.")
+            reply = "Stopped!"
+        else:
+            t0 = time.time()
+            quick = match_quick(user_input)
+            if quick:
+                reply, action = quick
+                dispatch(ser, user_input, reply, [(action, "quick command")])
+                print(f"  ({time.time()-t0:.3f}s)  <- instant")
+            else:
+                print("ROVER-1: ...", end='\r', flush=True)
+                llm_reply = ask_llm(user_input, _history)
+                action_source_pairs = resolve_actions(user_input, llm_reply)
+                clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
+                print(f"  ({time.time()-t0:.1f}s)")
+                reply = clean or llm_reply
+        _history.append({'user': user_input, 'bot': reply})
+        _history = _history[-8:]
+        if source != 'console':
+            print("You: ", end='', flush=True)
+        return reply
+
+
 def main():
     global SPEAK_ENABLED
     if '--mute' in sys.argv:
@@ -971,12 +1020,26 @@ def main():
 
     ser = connect_arduino()
     start_keepalive(ser)
+    _portal = None
     if '--portal' in sys.argv:
         try:
             import brightly_portal
-            brightly_portal.start_embedded(ser, _ser_lock, speak, CLOUD_LLM)
+            _portal = brightly_portal.start_embedded(
+                ser, _ser_lock, speak, CLOUD_LLM,
+                instruct=lambda text: handle_instruction(ser, text, 'portal'))
         except Exception as e:
             print(f"  Portal failed to start: {e}")
+    if '--ears' in sys.argv:
+        i = sys.argv.index('--ears')
+        src = sys.argv[i + 1] if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else 'udp'
+        try:
+            import brightly_ears
+            _ears = brightly_ears.start(src, lambda text: handle_instruction(ser, text, 'ears'),
+                                        is_busy=_robot_is_talking)
+            if _portal is not None:
+                _portal.ears = _ears
+        except Exception as e:
+            print(f"  Ears failed to start: {e}")
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")
@@ -1011,26 +1074,7 @@ def main():
             speak("Goodbye!"); print("Bye!")
             time.sleep(2); break
 
-        t0 = time.time()
-
-        quick = match_quick(user_input)
-        if quick:
-            reply, action = quick
-            action_source_pairs = [(action, "quick command")]
-            dispatch(ser, user_input, reply, action_source_pairs)
-            print(f"  ({time.time()-t0:.3f}s)  <- instant")
-            history.append({'user': user_input, 'bot': reply})
-            history = history[-8:]
-            continue
-
-        print("ROVER-1: ...", end='\r', flush=True)
-        llm_reply = ask_llm(user_input, history)
-        action_source_pairs = resolve_actions(user_input, llm_reply)
-        clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
-        print(f"  ({time.time()-t0:.1f}s)")
-
-        history.append({'user': user_input, 'bot': clean or llm_reply})
-        history = history[-8:]
+        handle_instruction(ser, user_input)
 
     if ser:
         ser.close()

@@ -10,7 +10,15 @@ Two ways to run it (use ONE, they can't both own the Arduino):
                               opens the Arduino and the speaker itself.
 
 Then open  http://<pi-ip>:8000  (find the IP with: hostname -I)
+For the operator's microphone open  https://<pi-ip>:8443  instead (browsers only allow the mic
+on https; the certificate is self-made, so accept the warning once).
 Login: any user name, password = $PORTAL_PASSWORD (a random one is printed if it is not set).
+
+Instruct (main function, needs the brain): the operator types or SAYS an instruction
+("go forward", "what do you see", "tell the person help is coming"); it goes to the brain exactly
+like a typed command (quick commands, then the LLM). Speech is turned into text on the Pi by
+whisper.cpp (brightly_ears.py), so it also works without internet.
+"Say this" is still there for speaking an exact sentence through the speaker.
 
 Safety: driving is "hold to move". The browser repeats the command every 0.2 s while a
 button or key is held; if the portal hears nothing for 0.6 s (released, tab closed, Wi-Fi
@@ -26,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import ssl
 import subprocess
 import sys
 import threading
@@ -33,6 +42,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get('PORTAL_PORT', '8000'))
+HTTPS_PORT = int(os.environ.get('PORTAL_HTTPS_PORT', '8443'))   # 0 = no https
+CERT_DIR = os.path.expanduser('~/.brightly')
+MAX_AUDIO_BYTES = 2_000_000      # about 60 s of 16 kHz mono
 CAM_W, CAM_H, CAM_FPS = 640, 480, 15
 CAM_QUALITY = int(os.environ.get('PORTAL_JPEG_QUALITY', '70'))
 FRAME_FILE = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
@@ -304,10 +316,13 @@ def pi_telemetry():
 
 # ───────────────────────── the portal ─────────────────────────
 class Portal:
-    def __init__(self, drive, speak, llm=None, mode='standalone', password=None):
+    def __init__(self, drive, speak, llm=None, mode='standalone', password=None, instruct=None):
         self.drive = drive
         self.speak = speak
         self.llm = llm
+        self.instruct_fn = instruct     # brain's handle_instruction(text) -> reply, or None
+        self.ears = None                # brightly_ears.Ears if the robot's own mic is running
+        self._instruct_lock = threading.Lock()
         self.mode = mode
         self.camera = Camera()
         self.started = time.time()
@@ -365,7 +380,66 @@ class Portal:
             'llm': llm,
             'vision': self.last_look,
             'events': self.events[-12:],
+            'https_port': HTTPS_PORT if getattr(self, 'https_ok', False) else None,
+            'instruct': self.instruct_fn is not None,
+            'ears': self._ears_status(),
         }
+
+    def _ears_status(self):
+        try:
+            import brightly_ears
+            whisper = brightly_ears.whisper_status()
+        except Exception as e:
+            whisper = f'brightly_ears.py missing ({e})'
+        e = self.ears
+        return {'whisper': whisper,
+                'robot_mic': (f"{e.source}" + (f" (error: {e.error})" if e.error else '')) if e else 'off',
+                'last_heard': e.last_heard if e else None}
+
+    def instruct(self, text, source='portal'):
+        if not self.instruct_fn:
+            return {'ok': False, 'error': 'the brain is not running: start the robot with '
+                                          '~/start_rover.sh (rover_brain.py --portal)'}
+        with self._instruct_lock:
+            self.event(f'instruct ({source}): {text}')
+            print(f"\n  [portal] instruction ({source}): {text}", flush=True)
+            t0 = time.time()
+            try:
+                reply = self.instruct_fn(text)
+            except Exception as e:
+                return {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+            reply = re.sub(r'\[[^\]]*\]', '', str(reply or '')).strip()
+            self.event(f'robot: {reply}')
+            return {'ok': True, 'reply': reply, 'took_s': round(time.time() - t0, 1)}
+
+    def listen(self, wav_bytes):
+        try:
+            import brightly_ears
+        except ImportError as e:
+            return {'ok': False, 'error': f'brightly_ears.py missing: {e}'}
+        path = '/dev/shm/brightly_operator.wav' if os.path.isdir('/dev/shm') else '/tmp/brightly_operator.wav'
+        with open(path, 'wb') as f:
+            f.write(wav_bytes)
+        text, took, err = brightly_ears.transcribe(path)
+        if err:
+            return {'ok': False, 'error': err}
+        self.event(f'heard operator: {text or "(nothing)"}')
+        return {'ok': True, 'text': text, 'took_s': round(took, 1)}
+
+    def _https_context(self):
+        """Self-made certificate in ~/.brightly so the browser allows the microphone."""
+        cert, key = os.path.join(CERT_DIR, 'portal_cert.pem'), os.path.join(CERT_DIR, 'portal_key.pem')
+        if not (os.path.isfile(cert) and os.path.isfile(key)):
+            os.makedirs(CERT_DIR, mode=0o700, exist_ok=True)
+            r = subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                                '-days', '3650', '-subj', '/CN=brightly-portal',
+                                '-keyout', key, '-out', cert], capture_output=True, timeout=60)
+            if r.returncode != 0:
+                raise RuntimeError('openssl could not make a certificate')
+            os.chmod(key, 0o600)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        return ctx
 
     def serve_forever(self):
         self.camera.start()
@@ -377,8 +451,20 @@ class Portal:
         httpd = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
         httpd.daemon_threads = True
         ips = subprocess.run(['hostname', '-I'], capture_output=True, text=True).stdout.split()
-        where = ', '.join(f"http://{ip}:{PORT}" for ip in ips if ':' not in ip) or f"http://<pi-ip>:{PORT}"
-        log(f"open {where}")
+        ips = [ip for ip in ips if ':' not in ip and not ip.startswith('172.17.')] or ['<pi-ip>']
+        log(f"open {', '.join(f'http://{ip}:{PORT}' for ip in ips)}")
+        self.https_ok = False
+        if HTTPS_PORT:
+            try:
+                httpsd = ThreadingHTTPServer(('0.0.0.0', HTTPS_PORT), Handler)
+                httpsd.daemon_threads = True
+                httpsd.socket = self._https_context().wrap_socket(httpsd.socket, server_side=True)
+                threading.Thread(target=httpsd.serve_forever, daemon=True).start()
+                self.https_ok = True
+                log(f"with microphone: {', '.join(f'https://{ip}:{HTTPS_PORT}' for ip in ips)}"
+                    "  (accept the certificate warning once)")
+            except Exception as e:
+                log(f"https (needed for the mic) not started: {e}")
         if self._generated_pw:
             log(f"password (any user name): {self.password}   "
                 f"set PORTAL_PASSWORD in ~/.bashrc to choose your own")
@@ -465,6 +551,11 @@ class PortalHandler(BaseHTTPRequestHandler):
         # so another web page can't drive the robot with the operator's saved login.
         if self.headers.get('X-Brightly') != '1':
             return self._json({'error': 'missing X-Brightly header'}, 403)
+        if self.path.split('?')[0] == '/api/listen':
+            n = int(self.headers.get('Content-Length') or 0)
+            if not 44 < n <= MAX_AUDIO_BYTES:
+                return self._json({'ok': False, 'error': 'audio missing or too long'}, 400)
+            return self._json(self.portal.listen(self.rfile.read(n)))
         data = self._body()
         if data is None:
             return self._json({'error': 'bad JSON'}, 400)
@@ -473,6 +564,12 @@ class PortalHandler(BaseHTTPRequestHandler):
         if path == '/api/drive':
             ok, err = p.drive.command(data.get('dir'), data.get('speed'))
             self._json({'ok': ok, 'error': err, 'dir': p.drive.dir}, 200 if ok else 409)
+        elif path == '/api/instruct':
+            text = str(data.get('text', '')).strip()[:300]
+            if not text:
+                return self._json({'ok': False, 'error': 'empty'}, 400)
+            r = p.instruct(text, data.get('source', 'portal'))
+            self._json(r, 200 if r.get('ok') else 503)
         elif path == '/api/say':
             text = str(data.get('text', '')).strip()[:300]
             if not text:
@@ -530,6 +627,8 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .pad button{font-size:22px}
 button{background:#232a33;color:var(--text);border:1px solid var(--line);border-radius:8px;cursor:pointer;font:inherit;padding:8px 12px}
 button:active,button.held{background:var(--accent);color:#fff;border-color:var(--accent)}
+button.mic{white-space:nowrap}button.mic.rec{background:var(--bad);border-color:var(--bad);color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
 button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:700;font-size:15px}
 .row{display:flex;gap:8px;align-items:center}.row input[type=text]{flex:1;min-width:0;background:#0f1216;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px}
 input[type=range]{flex:1}
@@ -554,7 +653,10 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:1
    <div class="row"><span>Speed</span><input type="range" id="speed" min="1" max="9" value="5"><b id="speedv">5</b></div>
    <p class="hint">Keys: W A S D or arrows, Space = stop. Releasing stops the rover.</p>
   </div>
-  <div class="panel"><h2>Say this</h2>
+  <div class="panel"><h2>Instruct the robot</h2>
+   <form class="row" id="insf"><button type="button" id="mic" class="mic" title="Hold to talk (or hold M)">🎤 Hold</button><input type="text" id="ins" maxlength="300" placeholder="go forward / what do you see / tell them help is coming" autocomplete="off"><button>Send</button></form>
+   <p id="insres" class="hint" style="text-align:left;margin-top:8px">Hold the mic and speak, or type. It goes to the robot's brain.</p></div>
+  <div class="panel"><h2>Say this (exact words)</h2>
    <form class="row" id="sayf"><input type="text" id="say" maxlength="300" placeholder="Hello, help is on the way." autocomplete="off"><button>Speak</button></form></div>
   <div class="panel"><h2>Vision</h2>
    <div class="row"><button id="look">What do you see?</button><span id="lookres" style="color:var(--muted)">–</span></div></div>
@@ -592,6 +694,58 @@ document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.
 document.addEventListener('keyup',e=>{const k=e.key.toLowerCase();if(keys[k]&&held===keys[k])release()});
 window.addEventListener('blur',release);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
+// instruct (typed or spoken)
+async function instruct(text,source){
+ $('insres').textContent='You: '+text+'  …thinking';
+ const r=await post('/api/instruct',{text,source});
+ $('insres').textContent=r.ok?('You: '+text+'  →  Robot: '+(r.reply||'(done)')+'  ('+r.took_s+'s)'):('Not sent: '+(r.error||'error'));
+}
+$('insf').onsubmit=e=>{e.preventDefault();const t=$('ins').value.trim();if(!t)return;$('ins').value='';instruct(t,'portal text')};
+// microphone: record while held, send 16 kHz WAV to the Pi (whisper.cpp), then instruct
+let rec=null;
+const micBtn=$('mic');
+if(!window.isSecureContext||!navigator.mediaDevices){micBtn.disabled=true;
+ micBtn.title='The browser only allows the mic on https';
+ $('insres').innerHTML='Mic needs the https page: <a id="httpslink" style="color:var(--accent)" href="#">open it here</a> (accept the certificate warning once). Typing works here.';}
+async function micStart(){
+ if(rec||micBtn.disabled)return;
+ rec={chunks:[],len:0};
+ try{
+  rec.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+ }catch(e){$('insres').textContent='Mic blocked: '+e.message;rec=null;return}
+ if(!rec)return;
+ rec.ctx=new (window.AudioContext||window.webkitAudioContext)();
+ const src=rec.ctx.createMediaStreamSource(rec.stream);
+ rec.node=rec.ctx.createScriptProcessor(4096,1,1);
+ rec.node.onaudioprocess=e=>{if(rec&&rec.len<rec.ctx.sampleRate*20){const d=new Float32Array(e.inputBuffer.getChannelData(0));rec.chunks.push(d);rec.len+=d.length}};
+ src.connect(rec.node);rec.node.connect(rec.ctx.destination);
+ micBtn.classList.add('rec');micBtn.textContent='● Listening';$('insres').textContent='Listening… release to send';
+}
+async function micStop(){
+ if(!rec)return;const r=rec;rec=null;
+ micBtn.classList.remove('rec');micBtn.textContent='🎤 Hold';
+ if(!r.ctx){return}
+ r.node.disconnect();r.stream.getTracks().forEach(t=>t.stop());
+ const rate=r.ctx.sampleRate;r.ctx.close();
+ if(r.len<rate*0.3){$('insres').textContent='Too short: hold the mic while you speak.';return}
+ const all=new Float32Array(r.len);let o=0;for(const c of r.chunks){all.set(c,o);o+=c.length}
+ const ratio=rate/16000,n=Math.floor(all.length/ratio),pcm=new Int16Array(n);
+ for(let i=0;i<n;i++){let a=0,s=Math.floor(i*ratio),e2=Math.min(all.length,Math.floor((i+1)*ratio));for(let j=s;j<e2;j++)a+=all[j];const v=a/Math.max(1,e2-s);pcm[i]=Math.max(-1,Math.min(1,v))*32767}
+ const buf=new ArrayBuffer(44+pcm.length*2),dv=new DataView(buf);
+ const w=(p,str)=>{for(let i=0;i<str.length;i++)dv.setUint8(p+i,str.charCodeAt(i))};
+ w(0,'RIFF');dv.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
+ dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);w(36,'data');dv.setUint32(40,pcm.length*2,true);
+ new Int16Array(buf,44).set(pcm);
+ $('insres').textContent='Understanding what you said…';
+ let res;try{res=await (await fetch('/api/listen',{method:'POST',headers:{'Content-Type':'audio/wav','X-Brightly':'1'},body:buf})).json()}catch(e){res={ok:false,error:e.message}}
+ if(!res.ok){$('insres').textContent='Could not understand: '+res.error;return}
+ if(!res.text){$('insres').textContent='Heard nothing clear. Try again, a bit louder.';return}
+ instruct(res.text,'portal voice');
+}
+micBtn.addEventListener('pointerdown',e=>{e.preventDefault();micBtn.setPointerCapture(e.pointerId);micStart()});
+['pointerup','pointercancel','lostpointercapture'].forEach(ev=>micBtn.addEventListener(ev,micStop));
+document.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='m'&&!e.repeat&&!(e.target.tagName==='INPUT'&&e.target.type==='text'))micStart()});
+document.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='m')micStop()});
 // say
 $('sayf').onsubmit=async e=>{e.preventDefault();const t=$('say').value.trim();if(!t)return;$('say').value='';await post('/api/say',{text:t})};
 // look
@@ -617,6 +771,10 @@ async function poll(){
   h+=row('Load / RAM',`${p.load_1m??'–'} / ${p.mem_used_pct??'–'}%`);
   h+=row('Uptime',dur(p.uptime_s));
   h+=row('Battery',esc(s.battery),'');
+  if(s.ears){h+=row('Speech-to-text',esc(s.ears.whisper),s.ears.whisper.startsWith('ok')?'ok':'warn');
+   h+=row('Robot mic',esc(s.ears.robot_mic)+(s.ears.last_heard?'<br>heard: '+esc(s.ears.last_heard.text):''))}
+  if(!s.instruct)h+=row('Brain','not running (portal only)','warn');
+  const hl=$('httpslink');if(hl&&s.https_port)hl.href='https://'+location.hostname+':'+s.https_port+'/';
   if(s.llm&&Array.isArray(s.llm))h+=row('LLM',s.llm.map(x=>esc(x.provider)+' '+(x.available?'ok':'resting '+Math.round(x.resting_for_s)+'s')+' ('+x.used_today+' today)').join('<br>'));
   $('tele').innerHTML=h;
   $('events').innerHTML=(s.events||[]).slice().reverse().map(e=>`<li>${new Date(e.t*1000).toLocaleTimeString()} ${esc(e.text)}</li>`).join('');
@@ -627,13 +785,14 @@ poll();setInterval(poll,1000);
 
 
 # ───────────────────────── entry points ─────────────────────────
-def start_embedded(ser, ser_lock, speak_fn, llm=None):
-    """Called by rover_brain.py --portal. Shares the brain's serial link and voice."""
+def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None):
+    """Called by rover_brain.py --portal. Shares the brain's serial link and voice.
+    instruct: the brain's handle_instruction(text) -> reply (enables the Instruct box and mic)."""
     def send_raw(s):
         with ser_lock:
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
-    portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal')
+    portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal', instruct=instruct)
     portal.start_background()
     return portal
 

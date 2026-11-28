@@ -58,6 +58,13 @@ Main has KK's upload (commit 6e2da09):
 - `brightly_portal.py` (phase 4): browser portal on port 8000, password `$PORTAL_PASSWORD`. Live MJPEG camera (`rpicam-vid`), hold-to-drive buttons and WASD keys (stops 0.6 s after release / tab closed / link lost), "say this" via Piper, "what do you see" via the Coral worker, telemetry (Arduino, camera fps, CPU temp, under-voltage, Wi-Fi dBm, load, LLM status, event log). Runs inside the brain with `rover_brain.py --vision --portal`, or alone with `python3 ~/brightly_portal.py`. Tested here with a fake camera, a fake serial port and Playwright.
 - While the portal holds the camera, `vision_worker.py` reads `/dev/shm/brightly_frame.jpg` instead of calling `rpicam-still`.
 
+**Added late in session 2 (tested on a PC with fakes, not yet on the Pi):**
+- Portal "Instruct the robot" box + 🎤 hold-to-talk (operator speaks on phone → WAV → whisper.cpp on the Pi → `handle_instruction()`). Mic needs `https://<pi-ip>:8443` (self-made cert). "Say this" kept for exact words.
+- `brightly_ears.py`: `transcribe()` (whisper.cpp, offline) + the robot's own ears: `--ears udp` (ESP32-S3 + INMP441 via `firmware/esp32_ears/esp32_ears.ino`) or `--ears usb`. Wake word "rover"/"brightly"; ignores the robot's own voice.
+- `tools/pi/patch_instruct.py`: `handle_instruction()` in the brain (one path for console, portal, ears), speaking flag, `--ears`.
+- KK's `start_rover.sh` keeps the program in a variable (`BRAIN=rover_brain.py`); `--portal` was added with `sed '/BRAIN/ s/--vision/--vision --portal/'`.
+- Where Sriram's parts go and tomorrow's plan: `docs/VOICE_INTEGRATION.md`.
+
 ## What to do next (in order)
 1. KK: install the portal (paste blocks from session 2), run `~/start_rover.sh` with `--portal`, open `http://<pi-ip>:8000` from a phone/laptop on the same Wi-Fi.
 2. Fix the Pi power supply; plug the Coral into a blue USB 3 port; check the vision reason messages.

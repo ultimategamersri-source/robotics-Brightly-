@@ -30,6 +30,8 @@ then open `http://<pi-ip>:8000` on a phone or laptop on the same Wi-Fi (`hostnam
 Log in with any user name and the password in `PORTAL_PASSWORD` (a random one is printed if unset).
 You get the live camera, hold-to-drive buttons (W A S D / arrows; releasing or closing the tab stops the rover),
 a "say this" box, "what do you see", and telemetry. LAN only for now; no internet exposure yet.
+The **Instruct** box and 🎤 mic send commands to the robot's brain; the mic needs `https://<pi-ip>:8443`.
+Voice, the ESP32 microphone and where Sriram's parts go: [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md).
 
 ## Quick start (LLM layer)
 
