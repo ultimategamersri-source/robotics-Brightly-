@@ -226,7 +226,7 @@ def from_env(env: Optional[dict] = None, **kw) -> FailoverLLM:
             env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-2.5-flash"))
     if env.get("LOCAL_LLM_BASE_URL"):
         built["local"] = P.OpenAICompatibleProvider(
-            "local", env["LOCAL_LLM_BASE_URL"], env.get("LOCAL_LLM_MODEL", "llama3.2:1b"))
+            "local", env["LOCAL_LLM_BASE_URL"], env.get("LOCAL_LLM_MODEL", "local"))
 
     order = [n.strip() for n in env.get("LLM_PROVIDER_ORDER", "gemini,nvidia,local").split(",")]
     order += [n for n in built if n not in order]  # anything configured but not listed goes last
