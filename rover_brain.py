@@ -440,21 +440,15 @@ def execute_volume(arg):
 # ─────────────────────────────────────────────
 def connect_arduino():
     print("Connecting to Arduino...")
-    import glob
-    ports = [SERIAL_PORT] + [p for p in sorted(glob.glob('/dev/ttyACM*') + glob.glob('/dev/ttyUSB*'))
-                             if p != SERIAL_PORT]
-    last = None
-    for port in ports:
-        try:
-            ser = serial.Serial(port, BAUD_RATE, timeout=1)
-            time.sleep(2)
-            ser.reset_input_buffer()
-            print(f"  Arduino connected on {port}.")
-            return ser
-        except (serial.SerialException, OSError) as e:
-            last = e
-    print(f"  Arduino not found (tried {', '.join(ports)}; {last})")
-    return None
+    try:
+        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
+        time.sleep(2)
+        ser.reset_input_buffer()
+        print("  Arduino connected.")
+        return ser
+    except serial.SerialException as e:
+        print(f"  Arduino not found ({e})")
+        return None
 
 
 # The Arduino (firmware/rover_motor) stops the motors by itself if it hears nothing
