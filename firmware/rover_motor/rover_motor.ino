@@ -15,8 +15,8 @@
  * If the Pi crashes, Wi-Fi drops, or the USB cable comes out, the rover stops within 0.8 s.
  *
  * WIRING (change the numbers below if your wiring differs):
- *   L298N ENA -> D5 (PWM)     IN1 -> D7     IN2 -> D8      (left side)
- *   L298N ENB -> D6 (PWM)     IN3 -> D9     IN4 -> D10     (right side)
+ *   L298N ENA -> D5 (PWM)     IN1 -> D6     IN2 -> D7      (left side)
+ *   L298N ENB -> D10 (PWM)    IN3 -> D8     IN4 -> D9      (right side)
  *   Remove the two jumpers on ENA and ENB, or speed control will not work.
  *   L298N GND -> Arduino GND -> battery minus (all grounds joined).
  *   Motor battery -> L298N 12V terminal. Do NOT power motors from the Arduino or the Pi.
@@ -24,11 +24,11 @@
 
 // ---------------- configuration ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
-const uint8_t PIN_IN1 = 7;
-const uint8_t PIN_IN2 = 8;
-const uint8_t PIN_ENB = 6;   // right PWM
-const uint8_t PIN_IN3 = 9;
-const uint8_t PIN_IN4 = 10;
+const uint8_t PIN_IN1 = 6;
+const uint8_t PIN_IN2 = 7;
+const uint8_t PIN_ENB = 10;  // right PWM
+const uint8_t PIN_IN3 = 8;
+const uint8_t PIN_IN4 = 9;
 
 // If one side spins the wrong way, flip its flag instead of rewiring.
 const bool INVERT_LEFT  = false;

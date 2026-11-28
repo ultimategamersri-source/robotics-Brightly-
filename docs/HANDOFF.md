@@ -24,7 +24,7 @@ Main has KK's upload (commit 6e2da09):
 - `Interplanetary_Rover_Steering_Fixed (1)sriramcode.ino` (Sriram): ESP32 hotspot dashboard. It drives an L298N directly, streams sensor data, and stops on its own after 600 ms with no command. Its MQ-135 "ppm" values are not calibrated.
 
 **Work done in that session, not on GitHub yet** (the Claude GitHub app had no write access, so the push was refused; it's on branch `claude/project-thread-8p5r6m` locally and in the zip and paste files):
-- `firmware/rover_motor/rover_motor.ino`: one sketch for the Uno or the Mega with the L298N. Pins: ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10. Commands: `F B L R S`, `1-9`, `K` (keep-alive) and `?` (status). **It stops the motors by itself after 800 ms with no input.** Tested only in a PC simulation, not compiled for AVR and not run on hardware.
+- `firmware/rover_motor/rover_motor.ino`: one sketch for the Uno or the Mega with the L298N. Pins: ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10. Commands: `F B L R S`, `1-9`, `K` (keep-alive) and `?` (status). **It stops the motors by itself after 800 ms with no input.** Tested only in a PC simulation, not compiled for AVR and not run on hardware.
 - `rover_brain.py` and `rover_controller.py`: send `K` every 0.25 s while moving, using a serial lock. In `rover_brain.py`, `ask_llm()` tries the cloud first (Gemini, then NVIDIA) and falls back to the local llama-server. With no keys it runs local-only, as before. It can also run cloud-only when llama-server is down.
 - `software/llm/brightly_llm`: a client that uses only the Python standard library and swaps keys automatically.
   - On a failure it puts that provider on pause: 429 for Retry-After or 60 s, a bad key for 1 h (Gemini reports a bad key as 400 `API_KEY_INVALID`), 5xx or network errors for 15 s.
@@ -70,7 +70,7 @@ Main has KK's upload (commit 6e2da09):
 **Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
 
 ## Answers from KK (2026-11-28)
-1. Wiring matches the sketch pins (ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10).
+1. Actual wiring: ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10 (sketch updated to match; first guess was wrong, F and R failed).
 2. No GPS module. Motor battery: 12 V Zebronics lead-acid.
 3. Handover confirmed (future work). Extra rule: the robot goes to the GPS site on its own **only if** the operator disconnects and explicitly tells it to "get it done" out of signal range.
 4. The Uno is wired to the L298N now. A Mega can be wired later if more pins are needed.
