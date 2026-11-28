@@ -69,8 +69,8 @@ Main has KK's upload (commit 6e2da09):
 
 **Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
 
-## Open questions for KK
-1. Does the current Arduino wiring use the same pins as the sketch?
-2. Is there a GPS module and a motor battery?
-3. Is the handover right? A human drives through the portal until the GPS location is shared, then the robot takes over.
-4. Which board is the motor Arduino: the Uno or the Mega?
+## Answers from KK (2026-11-28)
+1. Wiring matches the sketch pins (ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10).
+2. No GPS module. Motor battery: 12 V Zebronics lead-acid.
+3. Handover confirmed (future work). Extra rule: the robot goes to the GPS site on its own **only if** the operator disconnects and explicitly tells it to "get it done" out of signal range.
+4. The Uno is wired to the L298N now. A Mega can be wired later if more pins are needed.
