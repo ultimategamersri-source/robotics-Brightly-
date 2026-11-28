@@ -575,6 +575,7 @@ def init_cloud_llm():
         print("  Cloud LLM: software/llm not found — local only.")
         return
     for env_path in (os.path.join(here, '.env'), os.path.join(here, 'software', 'llm', '.env'),
+                     os.path.expanduser('~/robotics-Brightly-/software/llm/.env'),
                      os.path.expanduser('~/.env')):
         load_dotenv(env_path)
     # The local llama-server is called by ask_llm's own code below, so leave it out here.
