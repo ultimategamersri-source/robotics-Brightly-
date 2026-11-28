@@ -8,7 +8,8 @@
  *   F  forward      B  backward     L  pivot left     R  pivot right     S  stop
  *   1..9  set speed (1 = slowest that still moves, 9 = full)
  *   K  keep-alive: "I'm still here, keep doing what you're doing"
- *   ?  print status
+ *   ?  print status (version and pin numbers)
+ *   T  wheel test: left fwd, left back, right fwd, right back (1.5 s each, uses current speed)
  *
  * SAFETY: the motors stop by themselves if no character arrives for WATCHDOG_MS.
  * The Pi scripts in this repo send K every ~250 ms while moving, so normal use is unchanged.
@@ -95,11 +96,43 @@ void applyDirection(char dir) {
   currentDir = dir;
 }
 
+void printPins() {
+  Serial.print(F("PINS ENA=")); Serial.print(PIN_ENA);
+  Serial.print(F(" IN1=")); Serial.print(PIN_IN1);
+  Serial.print(F(" IN2=")); Serial.print(PIN_IN2);
+  Serial.print(F(" ENB=")); Serial.print(PIN_ENB);
+  Serial.print(F(" IN3=")); Serial.print(PIN_IN3);
+  Serial.print(F(" IN4=")); Serial.println(PIN_IN4);
+}
+
 void printStatus() {
   Serial.print(F("STATUS dir=")); Serial.print(currentDir);
   Serial.print(F(" speed=")); Serial.print(speedLevel);
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
   Serial.print(F(" watchdog_ms=")); Serial.println(WATCHDOG_MS);
+  printPins();
+}
+
+
+// One side at a time, so you can see exactly which wheel does what.
+void testStep(const __FlashStringHelper *label, int left, int right) {
+  Serial.println(label);
+  setMotors(left, right);
+  delay(1500);
+  setMotors(0, 0);
+  delay(500);
+}
+
+void wheelTest() {
+  int pwm = levelToPwm(speedLevel);
+  stopMotors();
+  testStep(F("TEST 1/4 LEFT wheels FORWARD"),  pwm, 0);
+  testStep(F("TEST 2/4 LEFT wheels BACKWARD"), -pwm, 0);
+  testStep(F("TEST 3/4 RIGHT wheels FORWARD"),  0, pwm);
+  testStep(F("TEST 4/4 RIGHT wheels BACKWARD"), 0, -pwm);
+  Serial.println(F("TEST done"));
+  while (Serial.available() > 0) Serial.read();  // drop keep-alives that arrived meanwhile
+  lastRxMs = millis();
 }
 
 void handleChar(char c) {
@@ -128,6 +161,9 @@ void handleChar(char c) {
     case '?':
       printStatus();
       break;
+    case 'T':
+      wheelTest();
+      break;
     default:
       Serial.print(F("ERR unknown ")); Serial.println(c);
   }
@@ -139,7 +175,8 @@ void setup() {
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
-  Serial.println(F("READY rover_motor v1 (F B L R S 1-9 K ?)"));
+  Serial.println(F("READY rover_motor v2 (F B L R S 1-9 K ? T)"));
+  printPins();
 }
 
 void loop() {
