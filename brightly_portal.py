@@ -45,6 +45,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -85,9 +86,15 @@ def blog(kind, text):
 
 # ───────────────────────── camera ─────────────────────────
 class Camera:
-    """Runs rpicam-vid and keeps the newest JPEG frame in memory."""
+    """Runs rpicam-vid ONLY while someone watches (or a look/snapshot needs a frame), at low CPU
+    priority, and keeps the newest JPEG frame in memory. Idle camera = more CPU for the voice."""
+    IDLE_STOP_S = 15            # stop the camera this long after the last viewer left
 
     def __init__(self):
+        self.clients = 0
+        self.want_until = 0.0
+        self._wake = threading.Event()
+        self.idle = True
         self.frame = None
         self.frame_id = 0
         self.cond = threading.Condition()
@@ -98,12 +105,43 @@ class Camera:
             'rpicam-vid', '-t', '0', '-n', '--codec', 'mjpeg',
             '--width', str(CAM_W), '--height', str(CAM_H),
             '--framerate', str(CAM_FPS), '--quality', str(CAM_QUALITY), '-o', '-']
+        if shutil.which('nice'):
+            self._cmd = ['nice', '-n', '10'] + self._cmd    # voice and brain go first
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
+    def wanted(self):
+        return self.clients > 0 or time.time() < self.want_until
+
+    def want(self, seconds):
+        """Keep the camera on for at least `seconds` (look / snapshot)."""
+        self.want_until = max(self.want_until, time.time() + seconds)
+        self._wake.set()
+
+    def wait_fresh_frame(self, timeout=4.0):
+        """Turn the camera on if needed and wait for a frame newer than now."""
+        self.want(timeout + 10)
+        with self.cond:
+            # running: 2 new frames; just switched on: 6 frames so the exposure has settled
+            need = self.frame_id + (2 if self.fps > 0 else 6)
+            self.cond.wait_for(lambda: self.frame_id >= need, timeout=timeout)
+        return self.frame
+
+    def _stop_when_unwanted(self, proc):
+        while proc.poll() is None:
+            if not self.wanted():
+                proc.terminate()
+                return
+            time.sleep(1)
+
     def _run(self):
         while True:
+            while not self.wanted():
+                self.idle = True
+                self._wake.wait(1)
+                self._wake.clear()
+            self.idle = False
             try:
                 proc = subprocess.Popen(self._cmd, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE)
@@ -112,8 +150,12 @@ class Camera:
                 log(f"camera: {self.error}")
                 return
             threading.Thread(target=self._drain_stderr, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._stop_when_unwanted, args=(proc,), daemon=True).start()
             self._read_frames(proc.stdout)
             proc.wait()
+            self.fps = 0.0
+            if not self.wanted():
+                continue                   # stopped on purpose: nobody is watching
             if not self.error:
                 self.error = f"camera stopped (exit {proc.returncode})"
             log(f"camera: {self.error}; retrying in 3 s")
@@ -365,6 +407,7 @@ class Portal:
 
     def look(self):
         with self._look_lock:
+            self.camera.wait_fresh_frame()
             path = self.camera.save_frame()
             cmd = [CORAL_PYTHON, VISION_WORKER] + (['--image', path] if path else [])
             t0 = time.time()
@@ -401,7 +444,8 @@ class Portal:
                         'last_cmd_age_s': round(time.time() - d.last_cmd_at, 1) if d.last_cmd else None,
                         'error': d.error},
             'camera': {'ok': self.camera.frame is not None and self.camera.fps > 0,
-                       'fps': round(self.camera.fps, 1), 'error': self.camera.error},
+                       'fps': round(self.camera.fps, 1), 'error': self.camera.error,
+                       'idle': self.camera.idle and not self.camera.wanted()},
             'pi': pi_telemetry(),
             'battery': 'not measured yet (no voltage sensor)',
             'llm': llm,
@@ -596,7 +640,7 @@ class PortalHandler(BaseHTTPRequestHandler):
         elif path == '/stream.mjpg':
             self._stream()
         elif path == '/snapshot.jpg':
-            f = self.portal.camera.frame
+            f = self.portal.camera.wait_fresh_frame()
             if not f:
                 return self._json({'error': 'no camera frame yet'}, 503)
             self.send_response(200)
@@ -673,6 +717,15 @@ class PortalHandler(BaseHTTPRequestHandler):
 
     def _stream(self):
         cam = self.portal.camera
+        cam.clients += 1
+        cam._wake.set()
+        try:
+            self._stream_frames(cam)
+        finally:
+            cam.clients -= 1
+            cam.want(Camera.IDLE_STOP_S)    # keep it warm a little in case they come back
+
+    def _stream_frames(self, cam):
         self.send_response(200)
         self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
         self.send_header('Cache-Control', 'no-store')
@@ -781,6 +834,7 @@ function startCam(){cam.src='/stream.mjpg?'+Date.now()}
 cam.onload=()=>{$('cammsg').style.display='none'};
 cam.onerror=()=>{$('cammsg').style.display='flex';$('cammsg').textContent='Camera stream lost, retrying…';setTimeout(startCam,2000)};
 startCam();
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cam.removeAttribute('src')}else startCam()});
 // drive: repeat every 200 ms while held; server stops after 600 ms of silence
 let held=null,timer=null;
 const speed=()=>+$('speed').value;
@@ -911,7 +965,7 @@ async function poll(){
   h+=row('Arduino',a.connected?(a.error?'error: '+esc(a.error):'connected'):'not connected',a.connected&&!a.error?'ok':'bad');
   h+=row('Moving',a.moving==='S'?'stopped':a.moving+' @ speed '+a.speed);
   h+=row('Last cmd',a.last_cmd?esc(a.last_cmd)+` (${a.last_cmd_age_s}s ago)`:'–');
-  h+=row('Camera',c.ok?c.fps+' fps':esc(c.error||'no frames'),c.ok?'ok':'bad');
+  h+=row('Camera',c.ok?c.fps+' fps':c.idle?'off (nobody watching, saves CPU)':esc(c.error||'starting…'),c.ok||c.idle?'ok':'warn');
   h+=row('CPU temp',p.cpu_temp_c!=null?p.cpu_temp_c+' °C':'–',p.cpu_temp_c>75?'bad':p.cpu_temp_c>65?'warn':'');
   const uv=p.undervoltage_now?'UNDER-VOLTAGE NOW':p.undervoltage_since_boot?'dipped since boot':'ok';
   h+=row('Pi power',uv,p.undervoltage_now?'bad':p.undervoltage_since_boot?'warn':'ok');
