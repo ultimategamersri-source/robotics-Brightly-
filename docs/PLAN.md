@@ -95,8 +95,10 @@ Verified: 14 offline tests pass. A live call to Gemini with a fake key showed it
 which the client treats as a bad key. NVIDIA was not reachable from the build machine, so it has only been checked against its
 documented OpenAI-compatible format. The local llama-server path is untested. Default model names are set by env vars in case they change.
 
-## 5. Open questions for KK
+## 5. Answers from KK (2026-11-28)
 
-1. If your current wiring uses different Arduino pins, tell me which, or edit the pin numbers at the top of the sketch.
-2. Do you have a GPS module and a motor battery?
-3. Handover: is this right? A human drives through the portal until GPS is shared, and then the robot takes over.
+1. The wiring matches the sketch pins, and the **Uno** is the motor board (the Mega is spare).
+2. There's no GPS yet. The motor battery is a **12 V Zebronics lead-acid**.
+3. The handover is confirmed but for later. The robot drives to the GPS location on its own only when the operator disconnects and tells it to finish the job outside signal range.
+
+Still open: the motors' voltage rating (with 12 V in, they see about 10 V at full PWM).

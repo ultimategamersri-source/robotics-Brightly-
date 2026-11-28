@@ -1,18 +1,20 @@
 # Brightly rover: handoff for the next session
 
-Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, 3:30 PM IST.
+Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, 3:40 PM IST.
 
 ## The goal
 A service and rescue robot that acts like C-3PO (polite, talks, guides people) and R2-D2 (helps in emergencies). It has three modes:
 1. **Institutional:** the online chatbot on the school sites https://schooltesting3.netlify.app/ and https://modern-web-management.netlify.app/ (password `aaaa`).
 2. **Standby:** talks to visitors, shows them where to go, and does what the instructor tells it.
-3. **Crisis:** helps and rescues people, and works offline using what runs on the Pi itself. A **human support portal** on the web shows the camera and telemetry, and a human operates the robot until there is signal and the GPS location is shared. Then the robot takes over talking and moving. (This handover reading is assumed and still waiting on KK's confirmation.)
+3. **Crisis:** helps and rescues people, and works offline using what runs on the Pi itself. A **human support portal** on the web shows the camera and telemetry, and a human operates the robot until there is signal and the GPS location is shared. Then the robot takes over talking and moving. (Confirmed by KK, but it's for **later**. The robot heads for the GPS location on its own **only** when the operator disconnects and tells it to finish the job outside signal range. Until then the human operator is in charge.)
 
 Accuracy matters. Say what was tested and what wasn't.
 
 ## Hardware
 - **KK has:** Raspberry Pi 4B, Pi camera (CSI, `rpicam-*`), Google Coral USB Edge TPU, a speaker (ALSA card 2), Arduino Uno and Mega, L298N driver, and a 4x4 chassis with 4 motors.
-- **KK doesn't have:** a microphone (commands are typed for now). It's unknown whether there is a GPS module or a motor battery.
+- **Motor battery:** a 12 V Zebronics lead-acid battery feeding the L298N. Lead-acid can give very high current, so add an inline fuse (about 3 to 5 A). The motors' voltage rating is unknown; if they are 3–6 V TT motors, lower `MAX_PWM` in the sketch.
+- **The Uno is already wired as the motor board** with the sketch's pins (ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10, confirmed by KK). The Mega is spare.
+- **KK doesn't have:** a microphone (commands are typed for now) or a GPS module.
 - **Sriram's (a friend, not available, don't plan tests that need these):** ESP32-S3, DHT22, MQ-135, MPU6050, HC-SR04, INMP441 mic, MAX98357A amp.
 
 ## Repo: github.com/ultimategamersri-source/robotics-Brightly- (public)
@@ -23,7 +25,7 @@ Main has KK's upload (commit 6e2da09):
 - `jarvissriramcode.ino` (Sriram): ESP32 voice assistant on Gemini Live, with tools and Google Sheet memory. It has a hard-coded key and Wi-Fi password, and KK accepted that risk.
 - `Interplanetary_Rover_Steering_Fixed (1)sriramcode.ino` (Sriram): ESP32 hotspot dashboard. It drives an L298N directly, streams sensor data, and stops on its own after 600 ms with no command. Its MQ-135 "ppm" values are not calibrated.
 
-**Work done in that session, not on GitHub yet** (the Claude GitHub app had no write access, so the push was refused; it's on branch `claude/project-thread-8p5r6m` locally and in the zip and paste files):
+**Work merged to `main` in PR #1 (2026-11-28):**
 - `firmware/rover_motor/rover_motor.ino`: one sketch for the Uno or the Mega with the L298N. Pins: ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10. Commands: `F B L R S`, `1-9`, `K` (keep-alive) and `?` (status). **It stops the motors by itself after 800 ms with no input.** Tested only in a PC simulation, not compiled for AVR and not run on hardware.
 - `rover_brain.py` and `rover_controller.py`: send `K` every 0.25 s while moving, using a serial lock. In `rover_brain.py`, `ask_llm()` tries the cloud first (Gemini, then NVIDIA) and falls back to the local llama-server. With no keys it runs local-only, as before. It can also run cloud-only when llama-server is down.
 - `software/llm/brightly_llm`: a client that uses only the Python standard library and swaps keys automatically.
@@ -58,8 +60,8 @@ Main has KK's upload (commit 6e2da09):
    - Run `python3 -m brightly_llm --both "hi"`.
    - If Gemini rejects `thinkingLevel`, remove that line.
    - Once latency is known, lower `LLM_TIMEOUT_S` (`rover_brain.py` defaults it to 8 s so the robot falls back to the local model quickly).
-2. **Flash `rover_motor.ino`** (check the pins and remove the ENA/ENB jumpers). Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 ~/rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then run `python3 ~/rover_brain.py --vision`.
-3. **Fix GitHub write access** (the Claude GitHub app needs write access at https://github.com/apps/claude/installations/select_target), or KK uploads the zip with GitHub's web "Add files". Then open a PR from `claude/project-thread-8p5r6m`.
+2. **Flash `rover_motor.ino` to the Uno** from the Pi with arduino-cli (`--fqbn arduino:avr:uno`, port `/dev/ttyACM0`; steps are in `docs/TODAY.md`). Remove the ENA/ENB jumpers. Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 ~/rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then run `python3 ~/rover_brain.py --vision`.
+3. GitHub access now works (PR #1 merged). Open new PRs from a `claude/...` branch.
 4. **Build the support portal on the Pi (LAN):** an `rpicam-vid` MJPEG stream, drive buttons that send keep-alives, a "say this" box that speaks through Piper, and telemetry (mode, last command, LLM `status()`, Wi-Fi strength, CPU temperature, Coral detections).
 5. **Add a mode state machine** (institutional, standby, crisis):
    - Institutional: a chat HTTP API for the school sites.
@@ -70,7 +72,5 @@ Main has KK's upload (commit 6e2da09):
 **Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
 
 ## Open questions for KK
-1. Does the current Arduino wiring use the same pins as the sketch?
-2. Is there a GPS module and a motor battery?
-3. Is the handover right? A human drives through the portal until the GPS location is shared, then the robot takes over.
-4. Which board is the motor Arduino: the Uno or the Mega?
+1. What voltage are the motors rated for? With 12 V in and about 2 V lost in the L298N, they get roughly 10 V at full speed.
+2. Later, which GPS module should be bought? A NEO-6M or NEO-M8N on the Pi's serial port is the usual choice.

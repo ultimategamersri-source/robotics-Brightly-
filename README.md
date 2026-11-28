@@ -4,6 +4,7 @@ Brightly is a service and rescue rover (a talking guide in the spirit of a proto
 with three modes: institutional (web chatbot), standby (talks to and guides people, follows instructors)
 and crisis (assists people, with a human support portal).
 
+* **Start here today:** [docs/TODAY.md](docs/TODAY.md)
 * Plan, hardware inventory and build order: [docs/PLAN.md](docs/PLAN.md)
 * LLM layer with Gemini/NVIDIA key swap: [software/llm](software/llm)
 
