@@ -65,6 +65,10 @@ Main has KK's upload (commit 6e2da09):
 - KK's `start_rover.sh` keeps the program in a variable (`BRAIN=rover_brain.py`); `--portal` was added with `sed '/BRAIN/ s/--vision/--vision --portal/'`.
 - Where Sriram's parts go and tomorrow's plan: `docs/VOICE_INTEGRATION.md`.
 
+**Later still in session 2:**
+- KK chose **tablet ears** over the ESP32 mic: `/ears` page in the portal (hands-free, wake word, ignores the robot's own voice via `is_busy`). `tools/pi/patch_tablet.py` passes `_robot_is_talking` to the portal.
+- **The Pi keeps shutting down suddenly.** Most likely power (under-voltage was seen earlier). `tools/pi/powerlog.sh` logs throttled/temp/volts every 5 s to `~/power_log.txt` to catch it. KK still hasn't said how the Pi is powered.
+
 ## What to do next (in order)
 1. KK: install the portal (paste blocks from session 2), run `~/start_rover.sh` with `--portal`, open `http://<pi-ip>:8000` from a phone/laptop on the same Wi-Fi.
 2. Fix the Pi power supply; plug the Coral into a blue USB 3 port; check the vision reason messages.

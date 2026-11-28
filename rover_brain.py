@@ -1026,7 +1026,8 @@ def main():
             import brightly_portal
             _portal = brightly_portal.start_embedded(
                 ser, _ser_lock, speak, CLOUD_LLM,
-                instruct=lambda text: handle_instruction(ser, text, 'portal'))
+                instruct=lambda text: handle_instruction(ser, text, 'portal'),
+                is_busy=_robot_is_talking)
         except Exception as e:
             print(f"  Portal failed to start: {e}")
     if '--ears' in sys.argv:
