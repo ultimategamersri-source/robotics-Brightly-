@@ -49,7 +49,7 @@ Main has KK's upload (commit 6e2da09):
   - The second run, with gemini-3.8-flash and NVIDIA model `nvidia/riva-translate-4b-instruct-v2`, had **both calls time out (read timeout, 20 s)**. The connection worked but no answer came back in time.
   - Likely causes: Gemini 3 thinking slowly by default (`GEMINI_THINKING_LEVEL=low` was added for this), and the NVIDIA pick is a **translation** model, not a chat model, so a general instruct model should be chosen.
   - Still to check: rerun with `LLM_TIMEOUT_S=60` to see the real latency.
-- KK pasted both API keys in plain text in the chat. Suggest making new keys at some point. KK has said the keys are free and he isn't worried.
+- KK pasted both API keys in plain text in the chat. Suggest making new keys at some point. KK has said the keys are free and isn't worried.
 
 ## What to do next (in order)
 1. **Get both LLMs answering.**
