@@ -25,6 +25,12 @@ Press Ctrl+C while it moves: it should stop within 1 s. If the port isn't found,
 **4. Run the brain.** Start llama-server as you do now, then run `python3 rover_brain.py --vision` from the repo folder.
 Each reply shows which LLM answered (`[LLM: gemini]`). Turn off Wi-Fi and ask again: it should fall back to the local model.
 
+**5. Support portal (phase 4).** Run the brain with `--portal` (or `python3 brightly_portal.py` on its own),
+then open `http://<pi-ip>:8000` on a phone or laptop on the same Wi-Fi (`hostname -I` shows the IP).
+Log in with any user name and the password in `PORTAL_PASSWORD` (a random one is printed if unset).
+You get the live camera, hold-to-drive buttons (W A S D / arrows; releasing or closing the tab stops the rover),
+a "say this" box, "what do you see", and telemetry. LAN only for now; no internet exposure yet.
+
 ## Quick start (LLM layer)
 
 ```bash

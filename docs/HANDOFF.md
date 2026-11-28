@@ -1,6 +1,6 @@
 # Brightly rover: handoff for the next session
 
-Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, 3:30 PM IST.
+Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, evening IST (session 2).
 
 ## The goal
 A service and rescue robot that acts like C-3PO (polite, talks, guides people) and R2-D2 (helps in emergencies). It has three modes:
@@ -39,33 +39,33 @@ Main has KK's upload (commit 6e2da09):
 - Never commit keys; use `.env`, which is git-ignored.
 - KK wants **every file also given as a copy-paste block for PuTTY**, using `cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`.
 
-## Pi layout and live test status (as of 2026-11-28 3:15 PM IST)
-- The Pi user is `pixel` (hostname MrSanDisk), and KK connects with PuTTY. The **main code KK runs lives in `~`**: `~/rover_brain.py`, `~/rover_controller.py`, `~/vision_worker.py`, `~/vision_live.py`, `~/test_vision.py` and `~/start_rover.sh` (contents not seen yet). Also in `~`: `~/Coral` (pyenv), `~/coral_models`, `~/llama.cpp`, `~/whisper.cpp` (so speech-to-text is possible once a mic arrives) and `~/models`.
-- `~/robotics-Brightly-` holds the key-swap package (`software/llm`) and the sketch. `~/rover_brain.py` loads `brightly_llm` from `~/robotics-Brightly-/software/llm` and reads `.env` from there.
-- The paste file `pi-paste/15_UPDATE_MAIN_CODE.txt` updates `~/rover_brain.py` and `~/rover_controller.py` (keeping the original as `.bak`) plus the llm package. KK may not have pasted it yet. Check with `grep -c init_cloud_llm ~/rover_brain.py`, where 0 means it's still the old version.
-- Live results:
-  - The unit tests pass on the Pi.
-  - The first `--both` run showed both keys are valid. Gemini returned 404 (gemini-2.5-flash is not available to new users; use gemini-3.8-flash) and NVIDIA returned 410 (llama-3.1-8b-instruct was retired).
-  - The second run, with gemini-3.8-flash and NVIDIA model `nvidia/riva-translate-4b-instruct-v2`, had **both calls time out (read timeout, 20 s)**. The connection worked but no answer came back in time.
-  - Likely causes: Gemini 3 thinking slowly by default (`GEMINI_THINKING_LEVEL=low` was added for this), and the NVIDIA pick is a **translation** model, not a chat model, so a general instruct model should be chosen.
-  - Still to check: rerun with `LLM_TIMEOUT_S=60` to see the real latency.
-- KK pasted both API keys in plain text in the chat. Suggest making new keys at some point. KK has said the keys are free and isn't worried.
+## Status after session 2 (2026-11-28, evening)
+**Working on the real robot (tested by KK):**
+- Motors: Uno + L298N + 12 V lead-acid. **Real wiring: ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10.** Sketch `rover_motor v2` is flashed; all four directions work; `?` prints version + pins; `T` (Serial Monitor) tests one side at a time.
+- `~/rover_controller.py` drives it; it now reconnects after a USB drop and finds `ttyACM0`/`ttyACM1`.
+- Cloud LLMs: keys and models are exported in `~/.bashrc` (not in `.env`): `GEMINI_MODEL` = Gemini 3.5 Flash Lite (KK picked it; exact id not seen by Claude), `NVIDIA_MODEL=minimaxai/minimax-m3.1-flash`, `GEMINI_THINKING_LEVEL=low`, `LLM_TIMEOUT_S=10`. Env vars win over `.env`.
+  - Gemini 3.5-flash and 3.8-flash returned **503 "high demand"** (shown by `software/llm/tools/gemini_diag.py`); the earlier "read timeouts" were the same overload.
+  - NVIDIA minimax answers in ~11-15 s; Gemini when healthy ~3-4 s.
+- `~/start_rover.sh` starts llama-server (Qwen 0.5B) then `rover_brain.py --vision`. Always use it (quitting the brain kills llama-server).
+- Voice: `speak()` now streams Piper into aplay (starts after sentence 1), queues replies in order, caches new replies. Tested on PC with fakes; KK applied it, sounded OK as far as known.
+
+**Problems seen:**
+- **Pi under-voltage** (`throttled=0x50000`, all USB devices dropped at once). Needs the official 5.1 V 3 A supply, or a 5 A buck converter if powered from the battery. Not fixed yet.
+- Vision always said "I don't see anything clearly" in 1.5 s. Coral was missing from `lsusb` at one point. `vision_worker.py` now prints the reason on stderr (`VISION: ...`) and the brain shows it. Not yet re-tested on the Pi.
+- KK said the Uno port is reliable, so **don't add port auto-detection to `rover_brain.py`** (it was added and reverted at KK's request).
+
+**Added in session 2, not yet run on the Pi:**
+- `brightly_portal.py` (phase 4): browser portal on port 8000, password `$PORTAL_PASSWORD`. Live MJPEG camera (`rpicam-vid`), hold-to-drive buttons and WASD keys (stops 0.6 s after release / tab closed / link lost), "say this" via Piper, "what do you see" via the Coral worker, telemetry (Arduino, camera fps, CPU temp, under-voltage, Wi-Fi dBm, load, LLM status, event log). Runs inside the brain with `rover_brain.py --vision --portal`, or alone with `python3 ~/brightly_portal.py`. Tested here with a fake camera, a fake serial port and Playwright.
+- While the portal holds the camera, `vision_worker.py` reads `/dev/shm/brightly_frame.jpg` instead of calling `rpicam-still`.
 
 ## What to do next (in order)
-1. **Get both LLMs answering.**
-   - Paste `15_UPDATE_MAIN_CODE.txt`.
-   - In `.env`: add `GEMINI_THINKING_LEVEL=low` and `LLM_TIMEOUT_S=60`, and set `NVIDIA_MODEL` to a general chat/instruct model taken from `curl -s https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer $NVIDIA_API_KEY"` (look for llama, qwen, mistral or gemma with "instruct" in the name).
-   - Run `python3 -m brightly_llm --both "hi"`.
-   - If Gemini rejects `thinkingLevel`, remove that line.
-   - Once latency is known, lower `LLM_TIMEOUT_S` (`rover_brain.py` defaults it to 8 s so the robot falls back to the local model quickly).
-2. **Flash `rover_motor.ino`** (check the pins and remove the ENA/ENB jumpers). Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 ~/rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then run `python3 ~/rover_brain.py --vision`.
-3. **Fix GitHub write access** (the Claude GitHub app needs write access at https://github.com/apps/claude/installations/select_target), or KK uploads the zip with GitHub's web "Add files". Then open a PR from `claude/project-thread-8p5r6m`.
-4. **Build the support portal on the Pi (LAN):** an `rpicam-vid` MJPEG stream, drive buttons that send keep-alives, a "say this" box that speaks through Piper, and telemetry (mode, last command, LLM `status()`, Wi-Fi strength, CPU temperature, Coral detections).
-5. **Add a mode state machine** (institutional, standby, crisis):
-   - Institutional: a chat HTTP API for the school sites.
-   - Crisis: cached offline phrases, person detection, and operator control.
-6. **Put the portal on the internet** (Tailscale or Cloudflare Tunnel, with a login) and build the handover logic.
-7. **Later:** a USB mic with whisper.cpp for voice, the ESP32 as a sensor board, GPS, encoders, then autonomy (ROS 2 could be reconsidered then).
+1. KK: install the portal (paste blocks from session 2), run `~/start_rover.sh` with `--portal`, open `http://<pi-ip>:8000` from a phone/laptop on the same Wi-Fi.
+2. Fix the Pi power supply; plug the Coral into a blue USB 3 port; check the vision reason messages.
+3. Quick commands: add `forward`, `backward`, `move backward`, `left`, `right` (offered, not done).
+4. Mode state machine (institutional / standby / crisis); institutional = chat HTTP API for the school sites.
+5. Portal on the internet (Tailscale or Cloudflare Tunnel) + handover logic (robot goes to the GPS site on its own only if the operator disconnects and says "get it done"). Needs a GPS module (KK has none) and a battery-voltage sensor.
+6. Later: USB mic + whisper.cpp, ESP32 sensor board, encoders, autonomy (ROS 2 then).
+- Merge branch `claude/practical-wozniak-pm2xy4` into `main` when KK asks (PR not opened yet).
 
 **Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
 
