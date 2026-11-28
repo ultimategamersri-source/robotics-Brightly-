@@ -252,7 +252,9 @@ def init_vision():
             output = result.stdout.strip()
             json.loads(output)  # just validate it parses
             VISION_ENABLED = True
-            print(f" ready! (worker test ok)")
+            warn = [l[7:].strip() for l in result.stderr.splitlines()
+                    if l.startswith('VISION:') and 'nothing recognised' not in l]
+            print(" ready! (worker test ok)" if not warn else f" started, but: {warn[0]}")
         else:
             err = result.stderr.strip()[:200]
             print(f" worker failed: {err}")
@@ -276,9 +278,14 @@ def capture_and_detect():
             [CORAL_PYTHON, VISION_WORKER],
             capture_output=True, timeout=30, text=True
         )
+        reason = ' '.join(l[7:].strip() for l in result.stderr.splitlines()
+                          if l.startswith('VISION:'))
         if result.returncode == 0:
             data = json.loads(result.stdout.strip())
+            if not data and reason:
+                print(f"  [vision: {reason}]")
             return [(d['label'], d['score']) for d in data]
+        print(f"  [vision worker failed: {reason or result.stderr.strip()[-200:]}]")
     except Exception as e:
         print(f"  [vision err: {e}]")
     return []
@@ -964,6 +971,12 @@ def main():
 
     ser = connect_arduino()
     start_keepalive(ser)
+    if '--portal' in sys.argv:
+        try:
+            import brightly_portal
+            brightly_portal.start_embedded(ser, _ser_lock, speak, CLOUD_LLM)
+        except Exception as e:
+            print(f"  Portal failed to start: {e}")
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")

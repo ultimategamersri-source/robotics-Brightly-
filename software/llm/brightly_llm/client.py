@@ -220,11 +220,11 @@ def from_env(env: Optional[dict] = None, **kw) -> FailoverLLM:
     built = {}
     if env.get("NVIDIA_API_KEY"):
         built["nvidia"] = P.nvidia_provider(
-            env["NVIDIA_API_KEY"], env.get("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct"))
+            env["NVIDIA_API_KEY"], env.get("NVIDIA_MODEL", "minimaxai/minimax-m3.1-flash"))
     if env.get("GEMINI_API_KEY"):
         budget = env.get("GEMINI_THINKING_BUDGET", "").strip()
         built["gemini"] = P.GeminiProvider(
-            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.8-flash"),
+            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             int(budget) if budget else None,
             env.get("GEMINI_THINKING_LEVEL", "").strip() or None)
     if env.get("LOCAL_LLM_BASE_URL"):

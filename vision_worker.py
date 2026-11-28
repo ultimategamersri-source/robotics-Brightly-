@@ -11,8 +11,17 @@ Called by rover_brain.py as:
 Output format (one line of JSON):
     [{"label": "person", "score": 0.87}, {"label": "bottle", "score": 0.72}]
     or [] if nothing detected
+
+When the result is [] because something FAILED (Coral missing, camera busy...), the reason
+is written to stderr as one line starting with "VISION:" so rover_brain can show it.
+
+Frame source, in this order:
+    --image PATH                  a JPEG file you pass in
+    /dev/shm/brightly_frame.jpg   the support portal's live frame, if under 3 s old
+                                  (the portal holds the camera, so rpicam-still can't)
+    rpicam-still                  otherwise
 """
-import os, sys, subprocess, json
+import os, sys, subprocess, json, time
 import numpy as np
 from PIL import Image
 from pycoral.utils.edgetpu import make_interpreter
@@ -21,6 +30,8 @@ from pycoral.adapters import common, detect
 MODEL_PATH  = os.path.expanduser('~/coral_models/ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite')
 LABELS_PATH = os.path.expanduser('~/coral_models/coco_labels.txt')
 THRESHOLD   = 0.50
+PORTAL_FRAME = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
+PORTAL_FRAME_MAX_AGE_S = 3.0
 
 # Classes that MobileNet often confuses with "person"
 PERSON_CONFUSION = {'cat', 'dog', 'bird', 'bear', 'horse'}
@@ -41,25 +52,56 @@ def load_labels(path):
     return labels
 
 
-def capture_frame():
-    """Grab one JPEG via rpicam-still, return as PIL Image (RGB) or None."""
+def why(msg):
+    """Explain an empty result on stderr (stdout stays pure JSON)."""
+    print(f"VISION: {msg}", file=sys.stderr)
+
+
+def load_jpeg(path):
+    try:
+        return Image.open(path).convert('RGB')
+    except Exception as e:
+        why(f"could not read image {path}: {e}")
+        return None
+
+
+def capture_frame(image_path=None):
+    """Return a PIL Image (RGB) or None (with the reason on stderr)."""
+    if image_path:
+        return load_jpeg(image_path)
+    try:
+        if time.time() - os.path.getmtime(PORTAL_FRAME) < PORTAL_FRAME_MAX_AGE_S:
+            return load_jpeg(PORTAL_FRAME)
+    except OSError:
+        pass
     try:
         result = subprocess.run(
             ['rpicam-still', '-n', '--immediate',
              '--width', '640', '--height', '480',
              '-e', 'jpg', '-o', '-'],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=10
         )
-        if result.returncode == 0 and len(result.stdout) > 100:
-            arr = np.frombuffer(result.stdout, dtype=np.uint8)
-            import cv2
-            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-            if bgr is not None:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                return Image.fromarray(rgb)
-    except Exception:
-        pass
+    except FileNotFoundError:
+        why("rpicam-still is not installed")
+        return None
+    except subprocess.TimeoutExpired:
+        why("rpicam-still timed out (camera busy or not detected)")
+        return None
+    if result.returncode != 0 or len(result.stdout) <= 100:
+        err = result.stderr.decode(errors='replace').strip().splitlines()
+        last = err[-1] if err else f"exit code {result.returncode}"
+        why(f"camera capture failed: {last[:160]}")
+        return None
+    try:
+        arr = np.frombuffer(result.stdout, dtype=np.uint8)
+        import cv2
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is not None:
+            return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        why("camera returned an image OpenCV could not decode")
+    except Exception as e:
+        why(f"decoding the camera image failed: {e}")
     return None
 
 
@@ -76,7 +118,13 @@ def fix_person_confusion(results):
 
 def main():
     # Check files exist
+    image_path = None
+    if '--image' in sys.argv:
+        i = sys.argv.index('--image')
+        image_path = sys.argv[i + 1] if i + 1 < len(sys.argv) else None
+
     if not os.path.isfile(MODEL_PATH) or not os.path.isfile(LABELS_PATH):
+        why(f"model or labels missing: {MODEL_PATH} / {LABELS_PATH}")
         print('[]')
         return
 
@@ -87,12 +135,13 @@ def main():
         interpreter = make_interpreter(MODEL_PATH)
         interpreter.allocate_tensors()
         model_w, model_h = common.input_size(interpreter)
-    except Exception:
+    except Exception as e:
+        why(f"Coral Edge TPU not available (is it plugged into a blue USB 3 port?): {e}")
         print('[]')
         return
 
     # Capture frame
-    img = capture_frame()
+    img = capture_frame(image_path)
     if img is None:
         print('[]')
         return
@@ -116,6 +165,8 @@ def main():
 
     # Fix person/animal confusion
     results = fix_person_confusion(results)
+    if not results:
+        why(f"camera and Coral worked; nothing recognised above {int(THRESHOLD*100)}% confidence")
 
     print(json.dumps(results))
 
