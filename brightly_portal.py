@@ -20,6 +20,12 @@ like a typed command (quick commands, then the LLM). Speech is turned into text 
 whisper.cpp (brightly_ears.py), so it also works without internet.
 "Say this" is still there for speaking an exact sentence through the speaker.
 
+Logs tab: every line the robot printed, everything it heard, said, saw and did, and every
+internet drop, saved on the Pi (~/brightly_logs, see brightly_log.py). Open it after reconnecting
+to see what happened while you were away; missed events are highlighted.
+Offline banner: brightly_net.py notices a lost internet within ~5 s; the page turns red and the
+brain answers with the local model straight away.
+
 Tablet ears: put a tablet on the robot and open  https://<pi-ip>:8443/ears  on it, tap Start.
 The tablet's own microphone becomes the robot's ears (hands-free, always listening): it hears
 "Rover, ..." / "Brightly, ...", the Pi turns it into text and the brain acts on it. It ignores
@@ -66,6 +72,15 @@ VISION_WORKER = os.path.expanduser('~/vision_worker.py')
 
 def log(msg):
     print(f"  [portal] {msg}", flush=True)
+
+
+def blog(kind, text):
+    """Save to the robot's log (brightly_log.py) without printing."""
+    try:
+        import brightly_log
+        brightly_log.event(kind, text, src='portal')
+    except Exception:
+        pass
 
 
 # ───────────────────────── camera ─────────────────────────
@@ -232,6 +247,7 @@ class Drive:
     def _note(self, text):
         self.last_cmd = text
         self.last_cmd_at = time.time()
+        blog('did', f'portal drive: {text}')
 
     def _supervise(self):
         while True:
@@ -341,9 +357,11 @@ class Portal:
         self.password = password or os.environ.get('PORTAL_PASSWORD') or secrets.token_urlsafe(6)
         self._generated_pw = not (password or os.environ.get('PORTAL_PASSWORD'))
 
-    def event(self, text):
+    def event(self, text, kind=None):
         self.events.append({'t': time.time(), 'text': text})
         del self.events[:-30]
+        if kind:
+            blog(kind, f'[portal] {text}')
 
     def look(self):
         with self._look_lock:
@@ -364,7 +382,7 @@ class Portal:
             self.last_look = {'t': time.time(), 'objects': objs, 'note': reason,
                               'took_s': round(time.time() - t0, 1)}
             self.event('look: ' + (', '.join(f"{o['label']} {int(o['score']*100)}%" for o in objs)
-                                   or (reason or 'nothing')))
+                                   or (reason or 'nothing')), 'saw')
             return self.last_look
 
     def status(self):
@@ -393,7 +411,16 @@ class Portal:
             'instruct': self.instruct_fn is not None,
             'ears': self._ears_status(),
             'tablet_last': self.tablet_last,
+            'net': self._net_status(),
         }
+
+    @staticmethod
+    def _net_status():
+        try:
+            import brightly_net
+            return brightly_net.MONITOR.status() if brightly_net.MONITOR else None
+        except Exception:
+            return None
 
     def _ears_status(self):
         try:
@@ -412,7 +439,6 @@ class Portal:
                                           '~/start_rover.sh (rover_brain.py --portal)'}
         with self._instruct_lock:
             self.event(f'instruct ({source}): {text}')
-            print(f"\n  [portal] instruction ({source}): {text}", flush=True)
             t0 = time.time()
             try:
                 reply = self.instruct_fn(text)
@@ -439,9 +465,10 @@ class Portal:
             command = brightly_ears.strip_wake_word(text)
             self.tablet_last = {'t': time.time(), 'text': text, 'command': command}
             if command is None:
+                blog('heard', f'[tablet] heard (ignored, no wake word): {text}')
                 return {'ok': True, 'heard': text, 'ignored': 'no wake word (say "Rover, ...")',
                         'took_s': r.get('took_s')}
-            self.event(f'tablet heard: {text}')
+            self.event(f'tablet heard: {text}', 'heard')
             out = self.instruct(command, 'tablet')
             out.update({'heard': text, 'command': command, 'stt_s': r.get('took_s')})
             return out
@@ -461,7 +488,7 @@ class Portal:
         if err:
             return {'ok': False, 'error': err}
         if log_event:
-            self.event(f'heard operator: {text or "(nothing)"}')
+            self.event(f'heard operator: {text or "(nothing)"}', 'heard')
         return {'ok': True, 'text': text, 'took_s': round(took, 1)}
 
     def _https_context(self):
@@ -584,6 +611,18 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == '/api/logs':
+            from urllib.parse import parse_qs
+            q = parse_qs(self.path.partition('?')[2])
+            try:
+                import brightly_log
+            except ImportError as e:
+                return self._json({'error': f'brightly_log.py missing: {e}'}, 503)
+            day = (q.get('day') or [''])[0]
+            day = day if re.fullmatch(r'\d{4}-\d{2}-\d{2}', day or '') else time.strftime('%Y-%m-%d')
+            since = int((q.get('since') or ['-1'])[0] or -1)
+            self._json({'day': day, 'today': time.strftime('%Y-%m-%d'),
+                        'days': brightly_log.days(), 'events': brightly_log.get(day, since)})
         elif path == '/api/busy':
             self._json({'busy': bool(self.portal.is_busy())})
         elif path == '/api/status':
@@ -625,8 +664,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             if not text:
                 return self._json({'ok': False, 'error': 'empty'}, 400)
             p.speak(text)
-            p.event(f'say: {text}')
-            log(f'say: {text}')
+            p.event(f'say: {text}', 'said')
             self._json({'ok': True})
         elif path == '/api/look':
             self._json(p.look())
@@ -662,7 +700,7 @@ PAGE = r'''<!doctype html>
 <title>Brightly Portal</title>
 <style>
 :root{--bg:#0f1216;--panel:#181d23;--line:#2a313a;--text:#e6e9ee;--muted:#8b95a3;--accent:#4aa3ff;--ok:#3ecf8e;--warn:#f5b041;--bad:#ff5d5d}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
 header h1{font-size:17px;margin:0;font-weight:600}.pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
 .pill.ok{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--bad);border-color:var(--bad)}
@@ -687,9 +725,29 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:1
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 #events{font-size:13px;color:var(--muted);max-height:160px;overflow:auto;margin:0;padding-left:18px}
 .hint{font-size:12px;color:var(--muted);text-align:center;margin:0}
+nav.tabs{display:flex;gap:6px}nav.tabs button{padding:5px 12px;font-size:14px}nav.tabs button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--bad);color:#fff;font-size:11px;line-height:18px}
+#netbanner{display:none;background:#5a1d1d;color:#ffd7d7;border-bottom:1px solid var(--bad);padding:8px 16px;font-weight:600}
+#netbanner.on{display:block}#rebanner{display:none;background:#1d3a5a;color:#d7ebff;padding:8px 16px}#rebanner.on{display:flex;gap:12px;align-items:center}
+#logs{max-width:1300px;margin:0 auto;padding:16px}
+.lbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.chip{padding:4px 10px;border-radius:99px;font-size:13px}.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.lbar input,.lbar select{background:#0f1216;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font:inherit;font-size:14px}
+#loglist{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#0b0e12;border:1px solid var(--line);border-radius:10px;height:calc(100vh - 210px);min-height:300px;overflow:auto;padding:8px 10px}
+.ev{display:grid;grid-template-columns:72px 58px 1fr;gap:8px;padding:2px 4px;border-left:3px solid transparent;white-space:pre-wrap;overflow-wrap:anywhere}
+.ev time{color:var(--muted)}.ev b{font-weight:600;font-size:12px}.ev.missed{border-left-color:var(--warn);background:#2a2412}
+.k-heard b{color:#4aa3ff}.k-said b{color:#b48cff}.k-saw b{color:#3ecf8e}.k-did b{color:#f5b041}.k-llm b{color:#8bd5ff}.k-net b{color:#ff8a8a}.k-error b,.k-error span{color:#ff8a8a}.k-system b{color:var(--muted)}
 </style></head><body>
-<header><h1>Brightly support portal</h1><span id="mode" class="pill">…</span><span id="link" class="pill">connecting</span><a class="pill" href="/ears" style="margin-left:auto;color:var(--accent);text-decoration:none" title="open this on the tablet mounted on the robot">Tablet ears ↗</a></header>
-<main>
+<header><h1>Brightly support portal</h1><span id="mode" class="pill">…</span><span id="link" class="pill">connecting</span><nav class="tabs" style="margin-left:auto"><button id="tabc" class="on">Control</button><button id="tabl">Logs<span id="lbadge" class="badge" hidden>0</span></button></nav><a class="pill" href="/ears" style="color:var(--accent);text-decoration:none" title="open this on the tablet mounted on the robot">Tablet ears ↗</a></header>
+<div id="netbanner"></div>
+<div id="rebanner"><span id="retext"></span><button id="reshow">Show in Logs</button><button id="rehide">✕</button></div>
+<section id="logs" hidden>
+ <div class="lbar" id="chips"></div>
+ <div class="lbar"><input id="lsearch" type="search" placeholder="search the logs" style="flex:1;min-width:160px"><select id="lday"></select>
+  <label style="font-size:14px;color:var(--muted)"><input type="checkbox" id="lfollow" checked> follow live</label></div>
+ <div id="loglist"></div>
+</section>
+<main id="control">
  <section class="stack">
   <div class="cam panel" style="padding:0"><img id="cam" alt="camera"><div id="cammsg" class="msg">Starting camera…</div></div>
  </section>
@@ -802,13 +860,53 @@ $('sayf').onsubmit=async e=>{e.preventDefault();const t=$('say').value.trim();if
 $('look').onclick=async()=>{$('lookres').textContent='looking…';const r=await post('/api/look');
  const o=(r.objects||[]).map(x=>x.label+' '+Math.round(x.score*100)+'%').join(', ');
  $('lookres').textContent=o||('nothing — '+(r.note||'no reason given'))};
+// tabs
+function showTab(t){$('control').hidden=t!=='control';$('logs').hidden=t!=='logs';$('tabc').classList.toggle('on',t==='control');$('tabl').classList.toggle('on',t==='logs');
+ if(t==='logs'){unread=0;$('lbadge').hidden=true;renderLogs();}}
+$('tabc').onclick=()=>showTab('control');$('tabl').onclick=()=>showTab('logs');
+// logs: everything heard / said / saw / did, saved on the Pi
+const KINDS=['heard','said','saw','did','llm','net','error','system'];
+let L={day:null,today:null,last:-1,all:[],filter:'all',unread:0,missedFrom:null,loading:false};let unread=0;
+function chipBar(){const c={all:L.all.length};KINDS.forEach(k=>c[k]=0);L.all.forEach(e=>c[e.kind]=(c[e.kind]||0)+1);
+ $('chips').innerHTML=['all',...KINDS].map(k=>`<button class="chip${L.filter===k?' on':''}" data-k="${k}">${k==='all'?'All':k==='llm'?'LLM':k[0].toUpperCase()+k.slice(1)} ${c[k]||0}</button>`).join('');
+ $('chips').querySelectorAll('button').forEach(b=>b.onclick=()=>{L.filter=b.dataset.k;renderLogs()})}
+function evHtml(e){const t=new Date(e.t*1000).toLocaleTimeString([], {hour12:false});
+ const missed=L.missedFrom!==null&&L.day===L.today&&e.seq>L.missedFrom;
+ return `<div class="ev k-${e.kind}${missed?' missed':''}"><time>${t}</time><b>${e.kind}</b><span>${esc(e.text)}</span></div>`}
+function visible(e){const q=$('lsearch').value.trim().toLowerCase();return (L.filter==='all'||e.kind===L.filter)&&(!q||e.text.toLowerCase().includes(q))}
+function renderLogs(){if($('logs').hidden)return;chipBar();const box=$('loglist');
+ box.innerHTML=L.all.filter(visible).slice(-4000).map(evHtml).join('')||'<p class="hint">Nothing logged yet.</p>';
+ if($('lfollow').checked)box.scrollTop=box.scrollHeight}
+$('lsearch').oninput=renderLogs;
+$('lday').onchange=()=>{L.day=$('lday').value;L.last=-1;L.all=[];fetchLogs()};
+async function fetchLogs(){if(L.loading)return;L.loading=true;
+ try{const r=await (await fetch('/api/logs?day='+(L.day||'')+'&since='+L.last,{cache:'no-store'})).json();
+  if(!L.day){L.day=r.day}L.today=r.today;
+  const sel=$('lday');if(sel.options.length!==r.days.length){sel.innerHTML=r.days.map(d=>`<option${d===L.day?' selected':''}>${d}</option>`).join('')}
+  if(r.events.length){L.all.push(...r.events);if(L.all.length>20000)L.all.splice(0,L.all.length-20000);L.last=L.all[L.all.length-1].seq;
+   if($('logs').hidden){unread+=r.events.length;$('lbadge').textContent=unread>999?'999+':unread;$('lbadge').hidden=false}
+   else{const box=$('loglist'),atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<40;
+    if(L.filter==='all'&&!$('lsearch').value&&box.children.length&&box.firstElementChild.className.startsWith('ev')){chipBar();box.insertAdjacentHTML('beforeend',r.events.filter(visible).map(evHtml).join(''));}
+    else renderLogs();
+    if($('lfollow').checked&&atEnd)box.scrollTop=box.scrollHeight}}
+ }catch(e){}finally{L.loading=false}}
+fetchLogs();setInterval(()=>{if(L.day===L.today||L.day===null)fetchLogs()},1500);
+// reconnect catch-up
+let lostAt=null,lostSeq=null;
+function linkLost(){if(lostAt===null){lostAt=new Date();lostSeq=L.last}}
+async function linkBack(){if(lostAt===null)return;const since=lostAt,seq=lostSeq;lostAt=null;
+ await fetchLogs();const n=L.all.filter(e=>e.seq>seq).length;L.missedFrom=seq;
+ $('retext').textContent=`Reconnected. ${n} event${n===1?'':'s'} happened while you were away (since ${since.toLocaleTimeString()}).`;
+ $('rebanner').classList.add('on');renderLogs()}
+$('reshow').onclick=()=>{$('rebanner').classList.remove('on');showTab('logs')};$('rehide').onclick=()=>$('rebanner').classList.remove('on');
 // telemetry
 function row(k,v,cls){return `<dt>${k}</dt><dd class="${cls||''}">${v}</dd>`}
 function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function dur(s){if(s==null)return'–';const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}h ${m}m`:`${m}m ${s%60}s`}
 async function poll(){
  try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;const s=await r.json();
-  $('link').textContent='online';$('link').className='pill ok';$('mode').textContent=s.mode;
+  $('link').textContent='online';$('link').className='pill ok';$('mode').textContent=s.mode;linkBack();
+  const nb=$('netbanner');if(s.net&&!s.net.online){nb.classList.add('on');nb.textContent=`NO INTERNET since ${new Date(s.net.since*1000).toLocaleTimeString()} (${dur(s.net.for_s)}). The robot is using its offline brain. Everything is being logged.`}else nb.classList.remove('on');
   const a=s.arduino,p=s.pi,c=s.camera;let h='';
   h+=row('Arduino',a.connected?(a.error?'error: '+esc(a.error):'connected'):'not connected',a.connected&&!a.error?'ok':'bad');
   h+=row('Moving',a.moving==='S'?'stopped':a.moving+' @ speed '+a.speed);
@@ -817,6 +915,7 @@ async function poll(){
   h+=row('CPU temp',p.cpu_temp_c!=null?p.cpu_temp_c+' °C':'–',p.cpu_temp_c>75?'bad':p.cpu_temp_c>65?'warn':'');
   const uv=p.undervoltage_now?'UNDER-VOLTAGE NOW':p.undervoltage_since_boot?'dipped since boot':'ok';
   h+=row('Pi power',uv,p.undervoltage_now?'bad':p.undervoltage_since_boot?'warn':'ok');
+  if(s.net)h+=row('Internet',s.net.online?'online':'OFFLINE '+dur(s.net.for_s),s.net.online?'ok':'bad');
   h+=row('Wi-Fi',p.wifi?`${p.wifi.signal_dbm} dBm (${p.wifi.iface})`:'–',p.wifi&&p.wifi.signal_dbm<-75?'warn':'');
   h+=row('Load / RAM',`${p.load_1m??'–'} / ${p.mem_used_pct??'–'}%`);
   h+=row('Uptime',dur(p.uptime_s));
@@ -829,7 +928,7 @@ async function poll(){
   if(s.llm&&Array.isArray(s.llm))h+=row('LLM',s.llm.map(x=>esc(x.provider)+' '+(x.available?'ok':'resting '+Math.round(x.resting_for_s)+'s')+' ('+x.used_today+' today)').join('<br>'));
   $('tele').innerHTML=h;
   $('events').innerHTML=(s.events||[]).slice().reverse().map(e=>`<li>${new Date(e.t*1000).toLocaleTimeString()} ${esc(e.text)}</li>`).join('');
- }catch(e){$('link').textContent='LINK LOST';$('link').className='pill bad'}
+ }catch(e){$('link').textContent='LINK LOST';$('link').className='pill bad';linkLost()}
 }
 poll();setInterval(poll,1000);
 </script></body></html>'''
@@ -961,6 +1060,16 @@ def _open_serial():
 
 
 def main():
+    try:
+        import brightly_log
+        brightly_log.install('portal')
+    except Exception as e:
+        log(f"logs not saved: {e}")
+    try:
+        import brightly_net
+        brightly_net.start()
+    except Exception as e:
+        log(f"internet watch off: {e}")
     ser = _open_serial()
     lock = threading.Lock()
 

@@ -95,6 +95,30 @@ Verified: 14 offline tests pass. A live call to Gemini with a fake key showed it
 which the client treats as a bad key. NVIDIA was not reachable from the build machine, so it has only been checked against its
 documented OpenAI-compatible format. The local llama-server path is untested. Default model names are set by env vars in case they change.
 
+## 6. Future features (noted 2026-11-28, NOT started: for information only)
+
+**Remembering everyday people by face.** The robot should recognise regular people (staff,
+students) and greet them by name, and in a crisis tell the operator who it has found.
+* How it could work: Coral face *detection* (a face model in `~/coral_models`), then a face
+  *embedding* model on each face crop; store one small vector per person (not photos) on the Pi;
+  match new faces against the stored vectors. All on the Pi, offline.
+* Must have **consent**: people choose to be enrolled, can ask to be deleted, data never leaves
+  the Pi. Faces are personal data (India's DPDP Act 2023 needs clear consent; a school needs
+  parents' consent for students). Unknown faces: detect only, never store.
+* Hardware: nothing new (Pi camera + Coral). Better with the pan/tilt below.
+
+**360° view with servo motors (pan/tilt camera).**
+* Two servos (pan + tilt) holding the Pi camera; "look around" sweeps 0-360 (or 0-180 + body turn)
+  and the portal shows a stitched strip / one frame per angle; vision runs on each.
+* **Uno gotcha:** the Arduino `Servo` library takes over timer 1, which **stops PWM on pins 9 and
+  10**, and ENB (right motor speed) is on pin 10. Options: a **PCA9685** 16-channel servo board
+  on I2C (A4/A5) (recommended), or move to the **Mega**, or move ENB to pin 3 or 11.
+* Servos need their own 5-6 V supply (not the Uno's 5 V pin, not the Pi), grounds joined.
+* Until then: "look around" can turn the whole robot in steps and grab a frame at each step.
+
+**Crisis connectivity idea:** if the building Wi-Fi itself dies, the Pi could start its own
+Wi-Fi hotspot so operators nearby can still open the portal (it needs no internet).
+
 ## 5. Open questions for KK
 
 1. If your current wiring uses different Arduino pins, tell me which, or edit the pin numbers at the top of the sketch.

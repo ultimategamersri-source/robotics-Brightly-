@@ -32,6 +32,8 @@ You get the live camera, hold-to-drive buttons (W A S D / arrows; releasing or c
 a "say this" box, "what do you see", and telemetry. LAN only for now; no internet exposure yet.
 The **Instruct** box and 🎤 mic send commands to the robot's brain; the mic needs `https://<pi-ip>:8443`.
 Voice, the ESP32 microphone and where Sriram's parts go: [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md).
+The **Logs** tab shows everything the robot heard, said, saw and did (saved in `~/brightly_logs`), and a red
+banner appears within ~5 s if the internet drops; the brain then answers with the local model at once.
 
 ## Quick start (LLM layer)
 

@@ -69,6 +69,13 @@ Main has KK's upload (commit 6e2da09):
 - KK chose **tablet ears** over the ESP32 mic: `/ears` page in the portal (hands-free, wake word, ignores the robot's own voice via `is_busy`). `tools/pi/patch_tablet.py` passes `_robot_is_talking` to the portal.
 - **The Pi keeps shutting down suddenly.** Most likely power (under-voltage was seen earlier). `tools/pi/powerlog.sh` logs throttled/temp/volts every 5 s to `~/power_log.txt` to catch it. KK still hasn't said how the Pi is powered.
 
+**Crisis logging + offline switch (end of session 2, tested on a PC with fakes):**
+- `brightly_log.py`: every printed line + errors + portal actions saved to `~/brightly_logs/<day>.jsonl` (fsync every 1 s), sorted into heard/said/saw/did/llm/net/error/system. Portal **Logs tab** (filters, search, day picker, live follow); after a link drop it says "N events happened while you were away" and highlights them.
+- `brightly_net.py`: internet check every 3 s (TCP to 1.1.1.1/8.8.8.8/9.9.9.9:443); 2 fails = OFFLINE → brain skips the cloud and uses the local llama-server at once, says "I've lost the internet...", portal shows a red banner. 2 OKs = back.
+- `tools/pi/patch_logs.py` wires both into the brain. Patch order on the Pi: patch_voice → patch_phase4 → patch_instruct → patch_tablet → patch_logs.
+- **Pi power: KK uses a Samsung Galaxy Tab A9 charger** (about 5 V 2 A for a Pi): cause of the sudden shutdowns. Needs the official 5.1 V 3 A supply. KK's Pi was missing patch_voice (fixed with the install block).
+- Future, info only (not to build yet): face recognition of everyday people, pan/tilt servos for 360° view; see PLAN.md section 6.
+
 ## What to do next (in order)
 1. KK: install the portal (paste blocks from session 2), run `~/start_rover.sh` with `--portal`, open `http://<pi-ip>:8000` from a phone/laptop on the same Wi-Fi.
 2. Fix the Pi power supply; plug the Coral into a blue USB 3 port; check the vision reason messages.
