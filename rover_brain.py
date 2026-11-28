@@ -669,6 +669,26 @@ def init_cloud_llm():
         print("  Cloud LLM: no NVIDIA_API_KEY / GEMINI_API_KEY in .env — local only.")
 
 
+# LOGS-NET v1
+_net = None
+
+
+def _log_only(kind, text):
+    """Put something in the logs without printing it."""
+    try:
+        import brightly_log
+        brightly_log.event(kind, text, src='brain')
+    except Exception:
+        pass
+
+
+def _net_changed(online):
+    if online:
+        speak("I'm back online.")
+    else:
+        speak("I've lost the internet connection. Switching to my offline brain.")
+
+
 def _ask_cloud(user_message, history):
     from brightly_llm import AllProvidersFailed
     msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -688,10 +708,15 @@ def _ask_cloud(user_message, history):
 
 
 def ask_llm(user_message, history):
-    if CLOUD_LLM is not None:
+    offline = _net is not None and not _net.online
+    if CLOUD_LLM is not None and offline:
+        print("  [LLM: no internet -> local model straight away]")
+    if CLOUD_LLM is not None and not offline:
         text = _ask_cloud(user_message, history)
         if text:
             return text
+        if _net is not None:
+            _net.check_now()            # cloud failed: is the internet gone?
     prompt = SYSTEM_PROMPT + "\n\n"
     for turn in history[-2:]:
         prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
@@ -710,14 +735,16 @@ def ask_llm(user_message, history):
                                  headers={'Content-Type': 'application/json'})
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
-            return json.loads(resp.read().decode()).get('content', '').strip()
+            text = json.loads(resp.read().decode()).get('content', '').strip()
+        print("  [LLM: local]")
+        return text
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors='replace')[:200]
         print(f"  [LLM HTTP {e.code}: {body}]")
         return "Got it. [CMD:NORMAL:S:0]"
     except Exception as e:
-        print(f"  [LLM err: {e}]")
-        return "Got it. [CMD:NORMAL:S:0]"
+        print(f"  [LLM err: local model not answering: {e}]")
+        return "Sorry, I can't think right now: my offline brain is not running. [CMD:NORMAL:S:0]"
 
 
 # ─────────────────────────────────────────────
@@ -964,6 +991,8 @@ def handle_instruction(ser, user_input, source='console'):
     with _brain_lock:
         if source != 'console':
             print(f"\nYou ({source}): {user_input}")
+        else:
+            _log_only('heard', f"You (console): {user_input}")
         words = re.sub(r'[^\w ]', '', user_input).strip().upper()
         if words in EMERGENCY_STOP:
             execute_movement(ser, 'NORMAL', 'S', 0)
@@ -986,12 +1015,17 @@ def handle_instruction(ser, user_input, source='console'):
         _history.append({'user': user_input, 'bot': reply})
         _history = _history[-8:]
         if source != 'console':
-            print("You: ", end='', flush=True)
+            sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
         return reply
 
 
 def main():
-    global SPEAK_ENABLED
+    global SPEAK_ENABLED, _net
+    try:
+        import brightly_log
+        brightly_log.install('brain')
+    except Exception as e:
+        print(f"  Logs: not saved ({e})")
     if '--mute' in sys.argv:
         SPEAK_ENABLED = False
 
@@ -1000,6 +1034,12 @@ def main():
     print("\n=== ROVER-1 BRAIN v6.0 (vision subprocess + quick cmd fixes) ===\n")
 
     init_cloud_llm()
+    try:
+        import brightly_net
+        _net = brightly_net.start(on_change=_net_changed)
+        print("  Internet watch: on (offline -> local model at once)")
+    except Exception as e:
+        print(f"  Internet watch: off ({e})")
     local_ok = check_server()
     if not local_ok and CLOUD_LLM is None:
         print("ERROR: llama-server not responding after 30s, and no cloud keys set.")
