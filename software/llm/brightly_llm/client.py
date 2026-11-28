@@ -224,7 +224,7 @@ def from_env(env: Optional[dict] = None, **kw) -> FailoverLLM:
     if env.get("GEMINI_API_KEY"):
         budget = env.get("GEMINI_THINKING_BUDGET", "").strip()
         built["gemini"] = P.GeminiProvider(
-            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-2.5-flash"),
+            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.8-flash"),
             int(budget) if budget else None)
     if env.get("LOCAL_LLM_BASE_URL"):
         built["local"] = P.OpenAICompatibleProvider(
