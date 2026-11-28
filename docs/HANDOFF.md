@@ -76,6 +76,8 @@ Main has KK's upload (commit 6e2da09):
 - **Pi power: KK uses a Samsung Galaxy Tab A9 charger** (about 5 V 2 A for a Pi): cause of the sudden shutdowns. Needs the official 5.1 V 3 A supply. KK's Pi was missing patch_voice (fixed with the install block).
 - Future, info only (not to build yet): face recognition of everyday people, pan/tilt servos for 360° view; see PLAN.md section 6.
 
+**Voice speed (end of session 2):** KK said the voice got slow. Cause: every new reply started a new Piper process that loads the ~120 MB ryan-high model (1-3 s, worse when throttled by the weak charger and with the camera encoding MJPEG). `tools/pi/patch_voice_fast.py`: one Piper stays loaded (`--output_dir` in /dev/shm, one WAV per sentence, played as soon as complete), warmed at boot, caches replies, logs "[voice] first sound after X s", falls back to the old way if Piper can't. `BRIGHTLY_VOICE` picks a voice (ryan-medium suggested, own cache folder). Portal camera now runs only while watched (+15 s), at `nice 10`. Tested with a fake Piper only; real Piper `--output_dir` behaviour not verified here.
+
 ## What to do next (in order)
 1. KK: install the portal (paste blocks from session 2), run `~/start_rover.sh` with `--portal`, open `http://<pi-ip>:8000` from a phone/laptop on the same Wi-Fi.
 2. Fix the Pi power supply; plug the Coral into a blue USB 3 port; check the vision reason messages.
