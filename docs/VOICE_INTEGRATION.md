@@ -41,7 +41,24 @@ the robot's own mic, goes through **one function**: `handle_instruction()` in `r
   `cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base.en`
   (`tiny.en` is faster but makes more mistakes).
 
-## Part 2: the robot's own ears (Sriram's ESP32-S3 + INMP441)
+## Part 1b: tablet ears (chosen by KK on 2026-11-28, no extra hardware)
+
+A tablet mounted on the robot opens **`https://<pi-ip>:8443/ears`** and taps **Start listening**.
+The tablet's own microphone is then the robot's ears, hands-free:
+
+* the page finds speech by loudness (sensitivity slider, live level meter), cuts each sentence,
+  and sends it to the Pi (`/api/hear`);
+* the Pi runs whisper.cpp, keeps only sentences with the wake word ("Rover, …" / "Brightly, …"),
+  and hands the rest to `handle_instruction()`; the robot's answer shows big on the tablet;
+* while the robot is talking (and 0.7 s after) the page stops listening, so it doesn't obey its
+  own voice (`tools/pi/patch_tablet.py` gives the portal that "robot is talking" signal);
+* the page asks the tablet to keep the screen on (Wake Lock), so leave it open in front.
+
+Tested here with Chromium's fake microphone playing a test sound: two sentences in, two
+"Turning left!" commands out to the (fake) Arduino. Not yet tried on a real tablet.
+The ESP32 route below is now optional (a fallback, or for a robot without a tablet).
+
+## Part 2: the robot's own ears (Sriram's ESP32-S3 + INMP441, optional now)
 
 | Sriram's part | What it does for Brightly | Connects to | Code |
 |---|---|---|---|
@@ -89,7 +106,9 @@ obey its own voice; clips with less than 0.25 s of loud sound (bumps, clicks) ar
    nothing, the page now says why.
 4. **Power**: official 5.1 V 3 A supply for the Pi (or a 5 A buck converter from the battery).
    The portal shows "Pi power" in red while it is too low.
-5. **If Sriram's kit is in your hands**: ESP32-S3 + INMP441 (Part 2 steps 1-4).
+5. **Tablet ears**: open `https://<pi-ip>:8443/ears` on the tablet on the robot, Start, say
+   "Rover, move forward". Adjust the sensitivity slider so the bar crosses the orange line only
+   when someone talks. (ESP32 + INMP441 is optional now.)
 6. **Next code I can write once you say go**: HC-SR04 front stop on the Uno, battery voltage on
    the portal, extra quick commands (`forward`, `backward`, `left`, `right`), then the mode state
    machine (institutional / standby / crisis).
