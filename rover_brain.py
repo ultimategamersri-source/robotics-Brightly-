@@ -451,16 +451,46 @@ def connect_arduino():
         return None
 
 
+# The Arduino (firmware/rover_motor) stops the motors by itself if it hears nothing
+# for 0.8 s. While the rover is moving, a background thread sends 'K' (keep-alive)
+# every 0.25 s. If this script crashes or the USB cable comes out, the rover stops.
+_ser_lock = threading.Lock()
+_moving = threading.Event()
+KEEPALIVE_S = 0.25
+
+
+def _keepalive_loop(ser):
+    while True:
+        time.sleep(KEEPALIVE_S)
+        if _moving.is_set():
+            try:
+                with _ser_lock:
+                    ser.write(b'K')
+            except Exception as e:
+                print(f"  [keep-alive err: {e}]")
+                _moving.clear()
+
+
+def start_keepalive(ser):
+    if ser is not None:
+        threading.Thread(target=_keepalive_loop, args=(ser,), daemon=True).start()
+
+
 def send_to_arduino(ser, speed_char, direction):
     if ser is None:
         return
-    ser.reset_input_buffer()
-    if direction != 'S':
-        ser.write(speed_char.encode())
-        time.sleep(0.12)
+    with _ser_lock:
         ser.reset_input_buffer()
-    ser.write(direction.encode())
-    time.sleep(0.1)
+        if direction != 'S':
+            ser.write(speed_char.encode())
+            time.sleep(0.12)
+            ser.reset_input_buffer()
+        ser.write(direction.encode())
+        if direction == 'S':
+            _moving.clear()
+        else:
+            _moving.set()
+        time.sleep(0.1)
 
 
 def execute_movement(ser, speed, direction, secs):
@@ -524,7 +554,63 @@ def warmup_server():
         print(f" failed: {e}")
 
 
+# ─────────────────────────────────────────────
+# CLOUD LLM (Gemini -> NVIDIA key swap, software/llm), local llama-server as backup
+# ─────────────────────────────────────────────
+CLOUD_LLM = None
+_TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
+
+
+def init_cloud_llm():
+    """Use Gemini/NVIDIA when keys are in .env; otherwise stay local-only."""
+    global CLOUD_LLM
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, 'software', 'llm'),
+              os.path.expanduser('~/robotics-Brightly-/software/llm')):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+    try:
+        from brightly_llm import from_env, load_dotenv
+    except ImportError:
+        print("  Cloud LLM: software/llm not found — local only.")
+        return
+    for env_path in (os.path.join(here, '.env'), os.path.join(here, 'software', 'llm', '.env'),
+                     os.path.expanduser('~/robotics-Brightly-/software/llm/.env'),
+                     os.path.expanduser('~/.env')):
+        load_dotenv(env_path)
+    # The local llama-server is called by ask_llm's own code below, so leave it out here.
+    env = {k: v for k, v in os.environ.items() if k != 'LOCAL_LLM_BASE_URL'}
+    try:
+        CLOUD_LLM = from_env(env, timeout_s=float(env.get('LLM_TIMEOUT_S', '8')))
+        names = ', '.join(x['provider'] for x in CLOUD_LLM.status())
+        print(f"  Cloud LLM: {names} (local llama-server is the backup)")
+    except RuntimeError:
+        print("  Cloud LLM: no NVIDIA_API_KEY / GEMINI_API_KEY in .env — local only.")
+
+
+def _ask_cloud(user_message, history):
+    from brightly_llm import AllProvidersFailed
+    msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for turn in history[-4:]:
+        msgs.append({"role": "user", "content": turn['user']})
+        msgs.append({"role": "assistant", "content": turn['bot']})
+    msgs.append({"role": "user", "content": user_message})
+    try:
+        r = CLOUD_LLM.chat(msgs, max_tokens=300, temperature=0.3)
+    except AllProvidersFailed as e:
+        print(f"  [cloud LLM unavailable: {e}] -> local")
+        return None
+    m = _TAG_END.match(r.text)
+    text = (m.group(1) if m else r.text.splitlines()[0]).replace('\n', ' ').strip()
+    print(f"  [LLM: {r.provider}{' after ' + ','.join(r.failed_over_from) if r.failed_over_from else ''}]")
+    return text
+
+
 def ask_llm(user_message, history):
+    if CLOUD_LLM is not None:
+        text = _ask_cloud(user_message, history)
+        if text:
+            return text
     prompt = SYSTEM_PROMPT + "\n\n"
     for turn in history[-2:]:
         prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
@@ -795,16 +881,19 @@ def main():
 
     print("\n=== ROVER-1 BRAIN v6.0 (vision subprocess + quick cmd fixes) ===\n")
 
-    if not check_server():
-        print("ERROR: llama-server not responding after 30s.")
+    init_cloud_llm()
+    local_ok = check_server()
+    if not local_ok and CLOUD_LLM is None:
+        print("ERROR: llama-server not responding after 30s, and no cloud keys set.")
         sys.exit(1)
 
-    print("LLM server: online")
+    print("LLM server: online" if local_ok else "LLM server: OFFLINE — cloud only, no offline backup")
     voice_check()
     set_volume(_current_volume)
     print(f"  Volume: {_current_volume}%")
     build_voice_cache()
-    warmup_server()
+    if local_ok:
+        warmup_server()
 
     if vision_requested:
         init_vision()
@@ -812,6 +901,7 @@ def main():
         print("  Vision: skipped (run with --vision to enable)")
 
     ser = connect_arduino()
+    start_keepalive(ser)
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")
