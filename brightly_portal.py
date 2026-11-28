@@ -496,8 +496,10 @@ class PortalHandler(BaseHTTPRequestHandler):
         try:
             while True:
                 with cam.cond:
-                    cam.cond.wait_for(lambda: cam.frame_id != last, timeout=5)
-                    if cam.frame_id == last:
+                    # frame_id starts at 0 with no frame yet, so also wait for a real frame
+                    cam.cond.wait_for(lambda: cam.frame is not None and cam.frame_id != last,
+                                      timeout=5)
+                    if cam.frame is None or cam.frame_id == last:
                         continue
                     frame, last = cam.frame, cam.frame_id
                 self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: '
