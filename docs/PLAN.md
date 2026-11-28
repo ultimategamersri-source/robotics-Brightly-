@@ -25,8 +25,7 @@ and a **Google Apps Script URL** hard-coded, and this repo is **public**. Anyone
 | `jarvissriramcode.ino` | Sriram | ESP32-S3 | "Jarvis" voice assistant using the Gemini Live API over WebSocket, with an INMP441 mic and MAX98357A speaker. Tools: appliances, Google-Sheet memory, web search, news, weather, gold rate and music. | **No**, needs his board, mic and amp |
 | `software/llm/` | new | Pi or any PC | Gemini/NVIDIA client with automatic key swap (section 4). | **Yes** |
 
-**Missing:** the Arduino sketch that `rover_brain.py` and `rover_controller.py` talk to. Please push it, so the
-serial protocol and motor pins can be checked and a stop-if-silent failsafe added.
+**Added in this PR:** `firmware/rover_motor/rover_motor.ino`, the Arduino sketch these Python scripts talk to (it was not in the repo).
 
 ## 2. Hardware
 
@@ -42,27 +41,25 @@ HC-SR04 ultrasonic, INMP441 I2S mic, MAX98357A I2S amp.
 Things in the code worth knowing:
 * There are two drive paths: Pi to Arduino to L298N (KK's), and the ESP32 driving an L298N directly (Sriram's). Use KK's for now.
   Later the ESP32 can be the sensor board only and report to the Pi.
-* In `rover_brain.py`, a move with `SECS=0` ("keep going") runs until another command arrives. If the Pi script crashes, the motors keep going,
-  unless the Arduino sketch stops them on its own. Sriram's ESP32 sketch already does this with a 600 ms timeout; the Arduino sketch should too.
+* Before this PR, a "keep going" move ran until another command arrived, so a crash left the motors running. The new sketch's 0.8 s auto-stop fixes that.
 * The MQ-135 values (`co2_ppm`, `nh3_ratio`, `voc_ratio`, `smoke_ratio`) are straight-line scalings of one raw reading, not calibrated measurements.
   They are fine as "air got worse" signals, but should not be shown as real ppm in crisis mode.
 * `jarvissriramcode.ino` uses model `models/gemini-3.8-live`. It is Gemini-only and has no key swap.
 
 ## 3. Build order (everything before phase 6 uses only KK's parts)
 
-**Phase 1: Cloud brain with offline fallback (this PR + one small change).**
-`software/llm` tries Gemini, then NVIDIA, and then KK's existing local llama.cpp server as the offline fallback
-(`LOCAL_LLM_BASE_URL=http://localhost:8080/v1`; llama-server provides an OpenAI-style `/v1/chat/completions`).
-Next step: change `ask_llm()` in `rover_brain.py` to call this client, so ROVER-1 uses the cloud when it is online and the Pi's own model when it isn't.
+**Phase 1: Cloud brain with offline backup (done, needs a test on the Pi).**
+`rover_brain.py` now asks Gemini first, then NVIDIA (`software/llm`), and falls back to the Pi's local llama-server
+when both fail or there is no internet. With no keys in `.env`, it behaves exactly as before (local only).
 
-**Phase 2: Safe driving.**
-Push the Arduino sketch and add a stop-if-no-command-for-~600 ms failsafe. The Pi then repeats the command while moving.
-Test with the wheels off the ground.
+**Phase 2: Safe driving (done, needs flashing).**
+`firmware/rover_motor/rover_motor.ino` is one sketch for the Uno or the Mega, with the same `F B L R S 1-9` commands as before.
+It stops the motors by itself after 0.8 s with no message from the Pi. `rover_brain.py` and `rover_controller.py` send a
+keep-alive `K` every 0.25 s while moving, so timed and "keep going" moves still work, but a crash or a pulled cable stops the rover.
 
-**Phase 3: Support portal on the Pi (local network).**
+**Phase 3: Support portal on the Pi (local network), next.**
 Live camera stream (`rpicam-vid` MJPEG), drive buttons, a "say this" box that speaks with Piper,
 and telemetry: mode, last command, LLM provider health (`FailoverLLM.status()`), Wi-Fi strength, CPU temperature and Coral detections.
-Sriram's dashboard is a good reference for the layout and the 600 ms failsafe idea.
 
 **Phase 4: Modes.**
 * *Institutional:* a small HTTP chat API on the Pi (or a cloud host) behind the two school sites' chatbots.
@@ -71,8 +68,16 @@ Sriram's dashboard is a good reference for the layout and the 600 ms failsafe id
 
 **Phase 5: Portal over the internet and handover** (Tailscale or Cloudflare Tunnel, with a login).
 
-**Phase 6 (needs Sriram's parts):** ESP32 as a sensor board (sonar obstacle stop, IMU tilt and tip-over alarm, temperature and air quality) feeding the portal;
-I2S mic for voice; GPS for location sharing.
+**Phase 6 (needs Sriram's parts or new ones):** ESP32 as a sensor board (sonar obstacle stop, IMU tilt and tip-over alarm, temperature and air quality),
+I2S mic for voice, GPS for location sharing, then autonomous driving.
+
+### ROS 2: not yet
+Stay with plain Python + serial until the three modes work end to end. Revisit at phase 6.
+* ROS 2's big win is navigation (Nav2, SLAM). That needs wheel encoders or odometry plus lidar or depth sensing, and the rover has none yet,
+  so ROS 2 would add work now without making it drive any smarter.
+* Current ROS 2 releases (Jazzy) officially target Ubuntu 24.04, not Raspberry Pi OS. Moving means reinstalling the Pi or using Docker,
+  and redoing Piper, the camera stack and the Coral setup (pycoral already needs its own older Python).
+* What you have now (serial protocol, LLM client, portal, modes) is split into clear pieces. Each piece can become a ROS 2 node later without being rewritten.
 
 ## 4. LLM key-swap client (`software/llm`)
 
@@ -92,6 +97,6 @@ documented OpenAI-compatible format. The local llama-server path is untested. De
 
 ## 5. Open questions for KK
 
-1. Can you push the Arduino sketch (and say whether it runs on the Uno or the Mega)?
+1. If your current wiring uses different Arduino pins, tell me which, or edit the pin numbers at the top of the sketch.
 2. Do you have a GPS module and a motor battery?
 3. Handover: is this right? A human drives through the portal until GPS is shared, and then the robot takes over.

@@ -139,10 +139,13 @@ class GeminiProvider(Provider):
 
     BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    def __init__(self, api_key: str, model: str):
+    def __init__(self, api_key: str, model: str, thinking_budget: Optional[int] = None):
         self.name = "gemini"
         self.model = model
         self._api_key = api_key
+        # Gemini 2.5 "thinking" tokens count against maxOutputTokens, so short robot replies
+        # can come back empty. thinking_budget=0 turns thinking off on gemini-2.5-flash.
+        self.thinking_budget = thinking_budget
 
     def complete(self, messages, max_tokens, temperature, timeout, transport):
         system_parts = [{"text": m["content"]} for m in messages if m["role"] == "system"]
@@ -153,6 +156,8 @@ class GeminiProvider(Provider):
         ]
         body = {"contents": contents,
                 "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}}
+        if self.thinking_budget is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
         if system_parts:
             body["systemInstruction"] = {"parts": system_parts}
         # Key goes in a header, not the URL, so it never shows up in logs of URLs.
