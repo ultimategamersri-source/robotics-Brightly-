@@ -1,6 +1,6 @@
 # Brightly rover: handoff for the next session
 
-Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28.
+Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, 3:30 PM IST.
 
 ## The goal
 A service and rescue robot that acts like C-3PO (polite, talks, guides people) and R2-D2 (helps in emergencies). It has three modes:
@@ -29,7 +29,7 @@ Main has KK's upload (commit 6e2da09):
 - `software/llm/brightly_llm`: a client that uses only the Python standard library and swaps keys automatically.
   - On a failure it puts that provider on pause: 429 for Retry-After or 60 s, a bad key for 1 h (Gemini reports a bad key as 400 `API_KEY_INVALID`), 5xx or network errors for 15 s.
   - Optional daily caps per provider, an optional usage-state file, and `status()` for the portal.
-  - Settings come from env vars in `software/llm/.env`: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `LLM_PROVIDER_ORDER`, `GEMINI_MODEL` (default gemini-2.5-flash), `NVIDIA_MODEL` (meta/llama-3.1-8b-instruct), `GEMINI_THINKING_BUDGET=0`, `*_DAILY_LIMIT`.
+  - Settings come from env vars in `software/llm/.env`: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `LLM_PROVIDER_ORDER`, `GEMINI_MODEL` (default gemini-3.8-flash), `NVIDIA_MODEL` (the old default meta/llama-3.1-8b-instruct was retired on 2026-08-26, so this must be set), `GEMINI_THINKING_LEVEL=low` (Gemini 3.x) or `GEMINI_THINKING_BUDGET=0` (2.5 only), `LLM_TIMEOUT_S`, `*_DAILY_LIMIT`.
   - Tests: 14 offline tests pass (`python3 -m unittest` in `software/llm`). The NVIDIA endpoint was never reached live.
 - `docs/PLAN.md`: inventory, phases, the ROS 2 decision, and open questions. `README.md` has the run steps.
 
@@ -39,15 +39,35 @@ Main has KK's upload (commit 6e2da09):
 - Never commit keys; use `.env`, which is git-ignored.
 - KK wants **every file also given as a copy-paste block for PuTTY**, using `cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`.
 
+## Pi layout and live test status (as of 2026-11-28 3:15 PM IST)
+- The Pi user is `pixel` (hostname MrSanDisk), and KK connects with PuTTY. The **main code KK runs lives in `~`**: `~/rover_brain.py`, `~/rover_controller.py`, `~/vision_worker.py`, `~/vision_live.py`, `~/test_vision.py` and `~/start_rover.sh` (contents not seen yet). Also in `~`: `~/Coral` (pyenv), `~/coral_models`, `~/llama.cpp`, `~/whisper.cpp` (so speech-to-text is possible once a mic arrives) and `~/models`.
+- `~/robotics-Brightly-` holds the key-swap package (`software/llm`) and the sketch. `~/rover_brain.py` loads `brightly_llm` from `~/robotics-Brightly-/software/llm` and reads `.env` from there.
+- The paste file `pi-paste/15_UPDATE_MAIN_CODE.txt` updates `~/rover_brain.py` and `~/rover_controller.py` (keeping the original as `.bak`) plus the llm package. KK may not have pasted it yet. Check with `grep -c init_cloud_llm ~/rover_brain.py`, where 0 means it's still the old version.
+- Live results:
+  - The unit tests pass on the Pi.
+  - The first `--both` run showed both keys are valid. Gemini returned 404 (gemini-2.5-flash is not available to new users; use gemini-3.8-flash) and NVIDIA returned 410 (llama-3.1-8b-instruct was retired).
+  - The second run, with gemini-3.8-flash and NVIDIA model `nvidia/riva-translate-4b-instruct-v2`, had **both calls time out (read timeout, 20 s)**. The connection worked but no answer came back in time.
+  - Likely causes: Gemini 3 thinking slowly by default (`GEMINI_THINKING_LEVEL=low` was added for this), and the NVIDIA pick is a **translation** model, not a chat model, so a general instruct model should be chosen.
+  - Still to check: rerun with `LLM_TIMEOUT_S=60` to see the real latency.
+- KK pasted both API keys in plain text in the chat. Suggest making new keys at some point. KK has said the keys are free and he isn't worried.
+
 ## What to do next (in order)
-1. **KK tests on hardware:** flash `rover_motor.ino` (check the pins and remove the ENA/ENB jumpers). Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then put the keys in `.env`, run `python3 -m brightly_llm --both "hi"`, then `python3 rover_brain.py --vision`.
-2. **Fix GitHub write access**, then push the branch and open a PR. Install the Claude app with write access at https://github.com/apps/claude/installations/select_target. The other way is for KK to upload the zip contents through GitHub's web "Add files".
-3. **Build the support portal on the Pi (LAN):** an `rpicam-vid` MJPEG stream, drive buttons that send keep-alives, a "say this" box that speaks through Piper, and telemetry (mode, last command, LLM `status()`, Wi-Fi strength, CPU temperature, Coral detections).
-4. **Add a mode state machine** (institutional, standby, crisis):
+1. **Get both LLMs answering.**
+   - Paste `15_UPDATE_MAIN_CODE.txt`.
+   - In `.env`: add `GEMINI_THINKING_LEVEL=low` and `LLM_TIMEOUT_S=60`, and set `NVIDIA_MODEL` to a general chat/instruct model taken from `curl -s https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer $NVIDIA_API_KEY"` (look for llama, qwen, mistral or gemma with "instruct" in the name).
+   - Run `python3 -m brightly_llm --both "hi"`.
+   - If Gemini rejects `thinkingLevel`, remove that line.
+   - Once latency is known, lower `LLM_TIMEOUT_S` (`rover_brain.py` defaults it to 8 s so the robot falls back to the local model quickly).
+2. **Flash `rover_motor.ino`** (check the pins and remove the ENA/ENB jumpers). Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 ~/rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then run `python3 ~/rover_brain.py --vision`.
+3. **Fix GitHub write access** (the Claude GitHub app needs write access at https://github.com/apps/claude/installations/select_target), or KK uploads the zip with GitHub's web "Add files". Then open a PR from `claude/project-thread-8p5r6m`.
+4. **Build the support portal on the Pi (LAN):** an `rpicam-vid` MJPEG stream, drive buttons that send keep-alives, a "say this" box that speaks through Piper, and telemetry (mode, last command, LLM `status()`, Wi-Fi strength, CPU temperature, Coral detections).
+5. **Add a mode state machine** (institutional, standby, crisis):
    - Institutional: a chat HTTP API for the school sites.
    - Crisis: cached offline phrases, person detection, and operator control.
-5. **Put the portal on the internet** (Tailscale or Cloudflare Tunnel, with a login) and build the handover logic.
-6. **Later (needs Sriram's parts or new ones):** the ESP32 as a sensor board for the Pi, a mic for voice, GPS, encoders, then autonomy (possibly ROS 2 at that point).
+6. **Put the portal on the internet** (Tailscale or Cloudflare Tunnel, with a login) and build the handover logic.
+7. **Later:** a USB mic with whisper.cpp for voice, the ESP32 as a sensor board, GPS, encoders, then autonomy (ROS 2 could be reconsidered then).
+
+**Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
 
 ## Open questions for KK
 1. Does the current Arduino wiring use the same pins as the sketch?
