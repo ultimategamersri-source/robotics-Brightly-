@@ -18,22 +18,24 @@ Then start the robot with `~/start_rover.sh` (it runs `rover_brain.py --vision -
 
 ## The console (portal)
 
-* **Top bar:** power ON/OFF (off = no moving, talking or obeying), mode **Standby** (answers & guides) or
-  **Crisis** (rescue operations: calm personality, looks for people, red theme), internet and GPS status.
-* **Control:** camera, hold-to-drive (stops 0.6 s after release), instruct by voice or text, say exact words, telemetry.
-* **Map & guide:** 2D floor plan you can edit (walls, places, home spot) and a 3D view; "Guide to" buttons;
-  the robot's position from its motor commands; GPS panel; calibration. "Take me to the office room" by voice
-  or text plans a route and drives it, on the map and on the real robot.
-* **Brain:** edit the personality prompt for each mode; see exactly what is sent to the AI; natural or instant voice.
-* **Memory:** facts the robot uses when answering; also "Rover, remember that ..." / "forget ...".
-* **Logs:** everything heard, said, seen and done, saved on the Pi; after a disconnect it shows what you missed.
-* **Tablet ears** (`/ears`): a tablet on the robot listens hands-free for "Rover, ...".
+A home screen with big tiles; each opens one simple page:
+
+* **Drive:** camera, arrows (tap = small step, hold = keep moving), obstacle sensor view, what the Arduino says.
+* **Talk:** hold-to-talk mic or typing, "Try saying" examples, say exact words, this conversation, 🎤 Mic check.
+* **Map & guide:** floor plan (2D/3D, editable), "take someone to…", robot position, calibration, GPS.
+* **Teach:** short-term memory (this conversation) and long-term facts (pin, switch on/off, examples).
+* **Personality:** how it talks in Standby and Crisis, with example personalities.
+* **Health**, **Logs**, **Settings** (voice, robot microphone, crisis options), **Checks & help** (44-step test
+  list saved on the robot, and the guides). Power ON/OFF and Standby/Crisis are always at the top.
+
+Guides: [docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
+[docs/TEST_SHEET.md](docs/TEST_SHEET.md) (printable test list) · [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md) (voice, microphones).
 
 ## First-time hardware setup
 
-**Arduino:** flash `firmware/rover_motor/rover_motor.ino` (pins at the top must match the wiring; remove the
-ENA/ENB jumpers). Wheels off the ground, Serial Monitor 9600 "No line ending": `?`, `T` (wheel test), `F` (stops by
-itself after ~1 s). **Drive from the Pi:** `python3 ~/rover_controller.py`.
+**Arduino:** flash `firmware/rover_motor/rover_motor.ino` (v3: motors + 3 ultrasonic sensors; pin map in
+docs/PARTS_GUIDE.md). Wheels off the ground, Serial Monitor 9600 "No line ending": `?`, `T` (wheel test), `F` (stops by
+itself after ~1 s), `D` lines = distances. **Drive from the Pi:** `python3 ~/rover_controller.py` (`D` shows distances).
 **AI keys:** export `GEMINI_API_KEY` / `NVIDIA_API_KEY` (and model names) in `~/.bashrc` or put them in
 `software/llm/.env`; check with `cd software/llm && python3 -m brightly_llm --both "hi"`.
 **GPS (optional):** see `brightly_gps.py` for the wiring (Pi pins 1, 6, 8, 10) and the raspi-config step.

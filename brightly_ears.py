@@ -125,7 +125,7 @@ def strip_wake_word(text):
 
 
 # ───────────────────────── audio sources ─────────────────────────
-def udp_chunks(port=UDP_PORT):
+def udp_chunks(port=UDP_PORT, stop=None):
     """Yield raw PCM chunks sent by the ESP32 (any packet size)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -133,7 +133,7 @@ def udp_chunks(port=UDP_PORT):
     sock.settimeout(1.0)
     print(f"  [ears] listening for the ESP32 mic on UDP port {port}", flush=True)
     sender = None
-    while True:
+    while not (stop and stop.is_set()):
         try:
             data, addr = sock.recvfrom(4096)
         except socket.timeout:
@@ -143,17 +143,23 @@ def udp_chunks(port=UDP_PORT):
             sender = addr
             print(f"  [ears] audio arriving from {addr[0]}", flush=True)
         yield data
+    sock.close()
 
 
-def usb_chunks(device=USB_DEVICE):
+def usb_chunks(device=USB_DEVICE, stop=None):
     cmd = ['arecord', '-q', '-D', device, '-f', 'S16_LE', '-r', str(RATE), '-c', '1', '-t', 'raw']
     print(f"  [ears] recording from USB mic ({device})", flush=True)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-    while True:
-        data = proc.stdout.read(CHUNK_SAMPLES * 2)
-        if not data:
-            raise RuntimeError(f"arecord stopped (exit {proc.wait()}); check: arecord -l")
-        yield data
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        while not (stop and stop.is_set()):
+            data = proc.stdout.read(CHUNK_SAMPLES * 2)
+            if not data:
+                err = proc.stderr.read().decode(errors='replace').strip().splitlines()
+                raise RuntimeError(f"arecord stopped ({err[-1] if err else 'exit ' + str(proc.wait())}); "
+                                   "check the device with: arecord -l")
+            yield data
+    finally:
+        proc.kill()
 
 
 def _rms(pcm):
@@ -218,31 +224,40 @@ def utterances(chunks, is_busy=lambda: False):
 
 # ───────────────────────── listener ─────────────────────────
 class Ears:
-    def __init__(self, source, on_instruction, is_busy=lambda: False):
+    def __init__(self, source, on_instruction, is_busy=lambda: False, device=None):
         self.source = source
+        self.device = device or USB_DEVICE
         self.on_instruction = on_instruction
         self.is_busy = is_busy
         self.last_heard = None         # for the portal's telemetry
         self.error = None
+        self._stop = threading.Event()
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
         return self
+
+    def stop(self):
+        self._stop.set()
 
     def _run(self):
         if not WHISPER_BIN or not WHISPER_MODEL:
             self.error = whisper_status()
             print(f"  [ears] disabled: {self.error}", flush=True)
             return
-        while True:
+        while not self._stop.is_set():
             try:
-                chunks = udp_chunks() if self.source == 'udp' else usb_chunks()
+                chunks = (udp_chunks(stop=self._stop) if self.source == 'udp'
+                          else usb_chunks(self.device, stop=self._stop))
                 for pcm in utterances(chunks, self.is_busy):
+                    if self._stop.is_set():
+                        break
                     self._handle(pcm)
             except Exception as e:
                 self.error = str(e)
-                print(f"  [ears] {e}; restarting in 3 s", flush=True)
-                time.sleep(3)
+                print(f"  [ears] {e}; trying again in 5 s", flush=True)
+                self._stop.wait(5)
+        print(f"  [ears] {self.source} microphone stopped", flush=True)
 
     def _handle(self, pcm):
         path = '/dev/shm/brightly_ears.wav' if os.path.isdir('/dev/shm') else '/tmp/brightly_ears.wav'

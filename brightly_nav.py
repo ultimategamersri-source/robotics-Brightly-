@@ -85,7 +85,7 @@ def default_map():
 
 
 def _atomic_write(path, data):
-    tmp = path + '.tmp'
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
@@ -243,6 +243,9 @@ class Nav:
         self._grid_lock = threading.Lock()
         self.tracker = Tracker(self)
         self.driver = None              # fn(direction, level): sends to the Arduino (set by the brain)
+        self.obstacle_fn = None         # fn() -> (clear, text) from the ultrasonic sensors (set by the brain)
+        self.block_wait_s = 20          # wait this long for a blocked path to clear, then give up
+        self._fail = None
         self.on_event = None            # fn(kind, text): 'arrived', 'cancelled', 'error' (brain speaks)
         self.state = {'status': 'idle', 'target': None, 'path': [], 'index': 0,
                       'message': 'Ready', 'started': None, 'eta_s': None}
@@ -514,14 +517,45 @@ class Nav:
             self._drive('S', lvl)
         return not self._cancel.is_set() and self._wait(0.35)
 
+    def _path_clear(self):
+        if self.obstacle_fn is None:
+            return True, ''
+        try:
+            return self.obstacle_fn()
+        except Exception:
+            return True, ''
+
+    def _wait_until_clear(self, why):
+        """Something is in front: ask politely and wait (up to block_wait_s). True = clear again."""
+        self.state.update(status='waiting', message=f"Something is in the way ({why})")
+        if self.on_event:
+            self.on_event('blocked', why)
+        end, clear_since = time.time() + self.block_wait_s, None
+        while time.time() < end:
+            if self._cancel.wait(0.2):
+                return False
+            clear, why = self._path_clear()
+            if clear:
+                clear_since = clear_since or time.time()
+                if time.time() - clear_since >= 1.0:
+                    return True
+            else:
+                clear_since = None
+        self._fail = f"the way was blocked for {self.block_wait_s} s ({why})"
+        return False
+
     def _drive_to(self, goal, lvl):
-        """Drive straight until the tracked position has covered the distance to `goal`."""
+        """Drive straight until the tracked position has covered the distance to `goal`,
+        pausing whenever the ultrasonic sensors see something in the way."""
         p0 = self.tracker.pose()
         dist = math.hypot(goal[0] - p0['x'], goal[1] - p0['y'])
         if dist < 0.05:
             return True
         self.state.update(status='driving', message=f"Driving {dist:.1f} m")
         limit = time.time() + dist / max(0.05, self.tracker.speed_mps(lvl)) * 2 + 2
+        clear, why = self._path_clear()
+        if not clear and not self._wait_until_clear(why):
+            return False
         self._drive('F', lvl)
         try:
             while not self._cancel.is_set() and time.time() < limit:
@@ -529,6 +563,15 @@ class Nav:
                 left = dist - math.hypot(p['x'] - p0['x'], p['y'] - p0['y'])
                 if left <= 0.01:
                     break
+                clear, why = self._path_clear()
+                if not clear:
+                    self._drive('S', lvl)
+                    if not self._wait_until_clear(why):
+                        return False
+                    self.state.update(status='driving', message=f"Driving {left:.1f} m")
+                    limit = time.time() + left / max(0.05, self.tracker.speed_mps(lvl)) * 2 + 2
+                    self._drive('F', lvl)
+                    continue
                 self._cancel.wait(min(0.02, left / max(0.05, self.tracker.speed_mps(lvl))))
         finally:
             self._drive('S', lvl)
@@ -536,6 +579,7 @@ class Nav:
 
     def _run(self, place, path, lvl):
         ok = True
+        self._fail = None
         try:
             for i in range(1, len(path)):
                 self.state['index'] = i
@@ -556,6 +600,10 @@ class Nav:
             self.state.update(status='arrived', message=f"Arrived at the {place['name']}", index=len(path) - 1)
             if self.on_event:
                 self.on_event('arrived', place['name'])
+        elif self._fail and not self._cancel.is_set():
+            self.state.update(status='error', message=f"Stopped: {self._fail}")
+            if self.on_event:
+                self.on_event('error', self._fail)
 
     # ---- calibration ----
     def calibrate_run(self, kind, seconds=2.0):

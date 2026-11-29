@@ -22,6 +22,7 @@ RECONNECT_TRIES = 10           # about 10 s of retrying before giving up
 LINK_ERRORS = (serial.SerialException, OSError, termios.error)
 
 _lock = threading.Lock()
+_last_dist = ['(no distances yet: firmware v3 with ultrasonic sensors sends them)']
 _moving = threading.Event()
 _ser = None                    # current serial.Serial, or None while disconnected
 
@@ -97,7 +98,9 @@ def send_command(cmd):
             time.sleep(0.15)
             while _ser.in_waiting:
                 line = _ser.readline().decode('utf-8', errors='replace').strip()
-                if line:
+                if line.startswith('D '):          # distance stream (v3): shown only by the D command
+                    _last_dist[0] = line
+                elif line:
                     print(f"  Arduino: {line}")
             return True
         except LINK_ERRORS:
@@ -118,7 +121,7 @@ def main():
     print()
     print("Commands: F B L R S = move/stop")
     print("          1-9 = set speed")
-    print("          ? = Arduino status")
+    print("          ? = Arduino status   D = distances   + / - = obstacle guard on/off")
     print("          5F 9B 3L = speed+move in one shot")
     print("          Q = quit\n")
 
@@ -133,8 +136,13 @@ def main():
             elif len(cmd) == 2 and cmd[0] in '123456789' and cmd[1] in 'FBLRS':
                 if send_command(cmd[0]):
                     send_command(cmd[1])
-            elif cmd in ('F', 'B', 'L', 'R', 'S', '?'):
+            elif cmd in ('F', 'B', 'L', 'R', 'S', '?', '+', '-'):
                 send_command(cmd)
+            elif cmd == 'D':
+                send_command('K')
+                d = _last_dist[0].split()
+                print("  Distances (cm, -1 = nothing in range): " +
+                      (f"front {d[1]}, left {d[2]}, right {d[3]}" if len(d) == 4 else _last_dist[0]))
             elif len(cmd) == 1 and cmd in '123456789':
                 send_command(cmd)
             elif cmd == '':

@@ -8,7 +8,7 @@ file has run on the real Pi or ESP32 yet.
 ```
  OPERATOR (phone / laptop)                      ROBOT
  ─────────────────────────                      ─────────────────────────────────────────────
- portal  https://<pi>:8443                       ESP32-S3 + INMP441 mic  ──UDP 5005──┐
+ portal  http://<pi>:8000                        ESP32-S3 + INMP441 mic  ──UDP 5005──┐
    🎤 Hold  ──WAV──►  /api/listen ─┐              (or a USB mic on the Pi)           │
    [type]   ─────►   /api/instruct │                                                  ▼
                                    ▼                                         brightly_ears.py
@@ -32,8 +32,12 @@ the robot's own mic, goes through **one function**: `handle_instruction()` in `r
 | Speech to text on the Pi (whisper.cpp, offline) | `brightly_ears.py` → `transcribe()` | tested with a fake whisper |
 | Brain hook | `tools/pi/patch_instruct.py` adds `handle_instruction()` | tested |
 
-* Browsers only allow the microphone on **https**, so the portal also serves `https://<pi-ip>:8443`
-  with a self-made certificate. Accept the warning once. Plain `http://…:8000` still works for
+* Browsers only allow a microphone on "secure" pages. The portal is plain `http://<pi-ip>:8000`, so on
+  each device that should use its mic (phone, laptop, tablet) set Chrome's flag once:
+  `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → Enabled → `http://<pi-ip>:8000` → Relaunch.
+  The portal's **Talk → 🎤 Mic check** says exactly what is wrong (flag, permission, no mic, speech-to-text)
+  and records a 3-second test. (The old self-signed https on :8443 is now off by default: it only
+  showed a warning / blank page on the tablet.)
   everything except the mic.
 * The operator does **not** need to say the wake word; the portal mic always means "instruction".
 * Needs a whisper model on the Pi. Check with `python3 ~/brightly_ears.py file /dev/null`
@@ -63,7 +67,7 @@ Tested with Chromium's fake microphone; not yet on the real tablet.
 |---|---|---|---|
 | **INMP441 mic** | the robot hears people | ESP32-S3: WS→GPIO 4, SCK→GPIO 5, SD→GPIO 6, L/R→GND, VDD→3.3 V (same pins as `jarvissriramcode.ino`) | `firmware/esp32_ears/esp32_ears.ino` (written, untested) |
 | **ESP32-S3** | sends the mic audio to the Pi over Wi-Fi (UDP port 5005) | home Wi-Fi | same sketch: fill in Wi-Fi name, password, Pi IP |
-| — | Pi side: finds speech, wake word, whisper, sends the command to the brain | Pi | `brightly_ears.py`, started by `rover_brain.py --ears udp` |
+| — | Pi side: finds speech, wake word, whisper, sends the command to the brain | Pi | `brightly_ears.py`, switched on in Portal → Settings → Robot's own microphone → ESP32 |
 | MAX98357A amp | not needed now (the Pi's speaker talks) | — | could give the ESP32 its own voice later |
 
 Steps when you have the parts:
@@ -75,7 +79,7 @@ Steps when you have the parts:
    heard and `>>> would send to the brain: 'turn left'`. Nothing moves in this test.
    * Nothing detected? Lower the threshold: `EARS_THRESHOLD=400 python3 ~/brightly_ears.py udp`
      (or raise `GAIN` in the sketch). Triggers on noise? Raise it to 1500.
-4. Then add `--ears udp` to the brain line in `~/start_rover.sh`.
+4. Then Portal → Settings → Robot's own microphone → **ESP32 + INMP441** (no restart needed).
 
 Rules built in: only sentences containing **"rover"** or **"brightly"** are obeyed (change with
 `EARS_WAKE`); the ears ignore sound while the robot is talking and for 0.7 s after, so it doesn't
@@ -83,7 +87,7 @@ obey its own voice; clips with less than 0.25 s of loud sound (bumps, clicks) ar
 
 **No ESP32 yet?** Any cheap USB microphone works the same way: plug it into the Pi, find it with
 `arecord -l`, then `EARS_USB_DEVICE=plughw:<card>,0 python3 ~/brightly_ears.py usb`, and use
-`--ears usb` in `start_rover.sh`.
+Portal → Settings → Robot's own microphone → **USB microphone** with that device name (see docs/PARTS_GUIDE.md part 3).
 
 ## Part 3: Sriram's other parts (not started, suggested places)
 
@@ -99,13 +103,13 @@ obey its own voice; clips with less than 0.25 s of loud sound (bumps, clicks) ar
 
 1. **Install today's update** (the paste block in the chat: `brightly_ears.py`, new portal,
    `patch_instruct.py`), get a whisper model, restart with `~/start_rover.sh`.
-2. **Test the operator mic**: on your phone open `https://<pi-ip>:8443`, accept the warning,
+2. **Test the operator mic**: set the Chrome flag on your phone (above), open `http://<pi-ip>:8000` → Talk → Mic check,
    hold 🎤, say "move forward". Check how long whisper takes (shown after the reply).
 3. **Coral + vision**: Coral in a blue USB 3 port, press "What do you see?". If it still sees
    nothing, the page now says why.
 4. **Power**: official 5.1 V 3 A supply for the Pi (or a 5 A buck converter from the battery).
    The portal shows "Pi power" in red while it is too low.
-5. **Tablet ears**: open `https://<pi-ip>:8443/ears` on the tablet on the robot, Start, say
+5. **Tablet ears**: Chrome flag on the tablet, open `http://<pi-ip>:8000/ears`, Start, say
    "Rover, move forward". Adjust the sensitivity slider so the bar crosses the orange line only
    when someone talks. (ESP32 + INMP441 is optional now.)
 6. **Next code I can write once you say go**: HC-SR04 front stop on the Uno, battery voltage on

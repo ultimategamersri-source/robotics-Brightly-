@@ -35,7 +35,7 @@ label{color:var(--muted);font-size:14px;display:flex;gap:10px;align-items:center
   <ol>
     <li>Open this page in <b>Chrome</b> (not Samsung Internet).</li>
     <li>In Chrome's address bar type: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code></li>
-    <li>Set it to <b>Enabled</b>, and in the box type: <code id="origin"></code></li>
+    <li>Set it to <b>Enabled</b>, and in the box type exactly: <code id="origin"></code> (with the :8000, no / at the end)</li>
     <li>Tap <b>Relaunch</b>, come back to this page and tap Start.</li>
   </ol>
   <span class="hint">Why: browsers only allow microphones on "secure" pages. This tells Chrome to trust only your robot's address on your own network. If the Pi's address ever changes, update the box.</span>
@@ -94,7 +94,8 @@ document.addEventListener('visibilitychange',keepAwake);
 async function start(){
  if(!window.isSecureContext||!navigator.mediaDevices){state('error','The microphone needs one Chrome setting');$('help').classList.add('on');return}
  try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
- catch(e){state('error','Microphone blocked');$('heard').textContent=e.message+' (allow the microphone for this page in Chrome\'s site settings)';return}
+ catch(e){state('error',e.name==='NotAllowedError'?'Microphone permission is blocked':'Microphone problem');
+  $('heard').textContent=e.name==='NotAllowedError'?'In Chrome tap the icon left of the address (ⓘ or the lock) → Permissions → Microphone → Allow, then reload this page.':e.message;return}
  ctx=new (window.AudioContext||window.webkitAudioContext)();
  node=ctx.createScriptProcessor(2048,1,1);node.onaudioprocess=process;
  ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination);

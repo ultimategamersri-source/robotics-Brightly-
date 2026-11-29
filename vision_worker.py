@@ -30,6 +30,8 @@ from pycoral.adapters import common, detect
 MODEL_PATH  = os.path.expanduser('~/coral_models/ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite')
 LABELS_PATH = os.path.expanduser('~/coral_models/coco_labels.txt')
 THRESHOLD   = 0.50
+# A "person" needs more confidence: MobileNet sometimes calls a red board or a coat a person at ~0.5
+PERSON_MIN  = float(os.environ.get('VISION_PERSON_MIN', '0.62'))
 PORTAL_FRAME = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
 PORTAL_FRAME_MAX_AGE_S = 3.0
 
@@ -76,9 +78,9 @@ def capture_frame(image_path=None):
         pass
     try:
         result = subprocess.run(
-            ['rpicam-still', '-n', '--immediate',
-             '--width', '640', '--height', '480',
-             '-e', 'jpg', '-o', '-'],
+            ['rpicam-still', '-n', '-t', '800',      # 0.8 s so exposure/white balance settle
+             '--width', '640', '--height', '480',     # (--immediate gave dark first frames ->
+             '-e', 'jpg', '-o', '-'],                 #  false "person" detections)
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=10
         )
@@ -157,6 +159,8 @@ def main():
     seen = set()
     for obj in objs[:8]:
         label = labels.get(obj.id, f'object_{obj.id}')
+        if label == 'person' and obj.score < PERSON_MIN:
+            continue
         if label not in seen:
             results.append({'label': label, 'score': round(obj.score, 2)})
             seen.add(label)

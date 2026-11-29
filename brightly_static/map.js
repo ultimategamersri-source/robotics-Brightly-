@@ -67,7 +67,7 @@ export function initMap({ api, toast, esc, $, dur }) {
       NS.trail.forEach(([x, y], i) => { const [a, b] = P(x, y); i ? c.lineTo(a, b) : c.moveTo(a, b); }); c.stroke(); c.setLineDash([]);
     }
     // planned route
-    const active = NS && ['starting', 'turning', 'driving'].includes(NS.status);
+    const active = NS && ['starting', 'turning', 'driving', 'waiting'].includes(NS.status);
     if (NS?.path?.length > 1 && !E && (active || NS.status === 'arrived')) {
       c.lineWidth = 3; c.strokeStyle = accent; c.globalAlpha = active ? 0.9 : 0.35; c.setLineDash([10, 7]); c.beginPath();
       const start = active && disp ? [disp.x, disp.y] : NS.path[0];
@@ -210,9 +210,9 @@ export function initMap({ api, toast, esc, $, dur }) {
   $('navstop').onclick = async () => { await api('nav', { action: 'stop' }); toast('Guiding stopped'); pollNav(); };
   $('posehome').onclick = async () => { const r = await api('nav', { action: 'home' }); if (r.ok !== false) { disp = { ...r.pose }; toast('Robot placed at the home spot'); } };
   $('poseset').onclick = () => { if (E) return; poseMode = true; setView('2d'); $('maphint').textContent = 'Press where the robot really is, then drag the way it faces.'; };
-  const label = { idle: 'Idle', starting: 'Starting', turning: 'Turning', driving: 'Driving', arrived: 'Arrived', cancelled: 'Stopped', error: 'Problem' };
+  const label = { idle: 'Idle', starting: 'Starting', turning: 'Turning', driving: 'Driving', waiting: 'Waiting', arrived: 'Arrived', cancelled: 'Stopped', error: 'Problem' };
   function renderSide() {
-    const s = NS, active = ['starting', 'turning', 'driving'].includes(s.status);
+    const s = NS, active = ['starting', 'turning', 'driving', 'waiting'].includes(s.status);
     const left = active && s.started && s.eta_s ? Math.max(0, s.eta_s - (Date.now() / 1000 - s.started)) : null;
     const prog = s.path?.length > 1 ? Math.min(1, (s.status === 'arrived' ? 1 : (s.index - 1) / (s.path.length - 1))) : 0;
     $('navstatus').innerHTML = `<b>${label[s.status] || esc(s.status)}</b>${s.target ? ` · ${esc(s.target)}` : ''}<br><span style="color:var(--muted)">${esc(s.message || '')}${left != null ? ` · about ${dur(left)} left` : ''}</span>`

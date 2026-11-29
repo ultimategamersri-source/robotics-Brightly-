@@ -55,7 +55,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get('PORTAL_PORT', '8000'))
-HTTPS_PORT = int(os.environ.get('PORTAL_HTTPS_PORT', '8443'))   # 0 = no https
+HTTPS_PORT = int(os.environ.get('PORTAL_HTTPS_PORT', '0'))   # off by default (self-made certificate confused the tablet)
 CERT_DIR = os.path.expanduser('~/.brightly')
 MAX_AUDIO_BYTES = 2_000_000      # about 60 s of 16 kHz mono
 CAM_W, CAM_H, CAM_FPS = 640, 480, 15
@@ -156,12 +156,13 @@ class Camera:
         self.want_until = max(self.want_until, time.time() + seconds)
         self._wake.set()
 
-    def wait_fresh_frame(self, timeout=4.0):
+    def wait_fresh_frame(self, timeout=5.0):
         """Turn the camera on if needed and wait for a frame newer than now."""
         self.want(timeout + 10)
         with self.cond:
-            # running: 2 new frames; just switched on: 6 frames so the exposure has settled
-            need = self.frame_id + (2 if self.fps > 0 else 6)
+            # running: 2 new frames; just switched on: ~25 frames (1.5 s) so exposure and colour
+            # settle (dark first frames made the Coral "see" people that weren't there)
+            need = self.frame_id + (2 if self.fps > 0 else 25)
             self.cond.wait_for(lambda: self.frame_id >= need, timeout=timeout)
         return self.frame
 
@@ -435,8 +436,9 @@ def pi_telemetry():
 # ───────────────────────── the portal ─────────────────────────
 class Portal:
     def __init__(self, drive, speak, llm=None, mode='standalone', password=None, instruct=None,
-                 is_busy=None, preview=None):
+                 is_busy=None, preview=None, extra=None):
         self.drive = drive
+        self.extra = extra or {}        # brain hooks: session, clear_session, voices, voice_now, link
         self.preview_fn = preview       # brain's build_system_prompt(message) -> full prompt
         self.speak = speak
         self.llm = llm
@@ -492,13 +494,20 @@ class Portal:
                 llm = self.llm.status()
             except Exception as e:
                 llm = str(e)
+        link = self.extra.get('link')
+        ard = {'connected': d.connected, 'moving': d.dir, 'speed': d.speed, 'last_cmd': d.last_cmd,
+               'last_cmd_age_s': round(time.time() - d.last_cmd_at, 1) if d.last_cmd else None,
+               'error': d.error}
+        if link is not None and hasattr(link, 'status'):
+            ls = link.status()
+            ard.update({'link_ok': ls['connected'], 'firmware': ls['firmware'], 'distances': ls['distances'],
+                        'limits': ls['limits'], 'last_stop': ls['last_stop'], 'replies': ls['replies']})
+            if not ls['connected']:
+                ard['error'] = ard['error'] or 'USB link lost: waiting for the Arduino to come back'
         return {
             'mode': self.mode,
             'portal_uptime_s': int(time.time() - self.started),
-            'arduino': {'connected': d.connected, 'moving': d.dir, 'speed': d.speed,
-                        'last_cmd': d.last_cmd,
-                        'last_cmd_age_s': round(time.time() - d.last_cmd_at, 1) if d.last_cmd else None,
-                        'error': d.error},
+            'arduino': ard,
             'camera': {'ok': self.camera.frame is not None and self.camera.fps > 0,
                        'fps': round(self.camera.fps, 1), 'error': self.camera.error,
                        'idle': self.camera.idle and not self.camera.wanted()},
@@ -906,7 +915,70 @@ def _api_prompt_preview(p, q):
 
 
 def _api_memory(p, q):
-    return {'items': _need(_state, 'state').list_memory()}
+    st = _need(_state, 'state')
+    return {'items': st.list_memory(), 'last_used': st.last_used}
+
+
+def _api_session(p, q):
+    fn = p.extra.get('session')
+    return fn() if fn else {'turns': [], 'note': 'the brain is not running'}
+
+
+def _api_session_set(p, d):
+    fn = p.extra.get('clear_session')
+    if fn and d.get('action') == 'clear':
+        fn('cleared from the portal')
+    return {'ok': True}
+
+
+def _api_voices(p, q):
+    voices = p.extra.get('voices')
+    now = p.extra.get('voice_now')
+    return {'voices': voices() if voices else [], 'current': now() if now else None}
+
+
+CHECKS_PATH = os.path.join(os.path.expanduser(os.environ.get('BRIGHTLY_DATA', '~/brightly_data')), 'checks.json')
+
+
+def _api_checks(p, q):
+    try:
+        with open(CHECKS_PATH) as f:
+            return {'results': json.load(f)}
+    except (OSError, ValueError):
+        return {'results': {}}
+
+
+def _api_checks_set(p, d):
+    res = _api_checks(p, {})['results']
+    cid = str(d.get('id', ''))[:40]
+    if not cid:
+        raise ValueError('missing id')
+    if d.get('status') in ('pass', 'fail', 'skip'):
+        res[cid] = {'status': d['status'], 'note': str(d.get('note', ''))[:300], 't': round(time.time())}
+    else:
+        res.pop(cid, None)
+    os.makedirs(os.path.dirname(CHECKS_PATH), exist_ok=True)
+    tmp = CHECKS_PATH + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(res, f, indent=1)
+    os.replace(tmp, CHECKS_PATH)
+    return {'ok': True, 'results': res}
+
+
+DOCS_DIRS = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docs'),
+             os.path.expanduser('~/robotics-Brightly-/docs')]
+
+
+def _api_doc(p, q):
+    name = os.path.basename(q.get('name', ''))
+    if not re.fullmatch(r'[A-Za-z0-9_-]+\.md', name):
+        raise ValueError('bad document name')
+    for d in DOCS_DIRS:
+        path = os.path.join(d, name)
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8') as f:
+                return {'name': name, 'text': f.read()}
+    return {'name': name, 'text': f'# {name}\n\nNot found on the robot. Run the install again (it copies the guides).'}
 
 
 def _api_memory_set(p, d):
@@ -916,10 +988,13 @@ def _api_memory_set(p, d):
         item = st.add_memory(d.get('text', ''), d.get('category', 'info'), d.get('modes', 'both'), 'portal')
         blog('system', f'[portal] memory added: {item["text"]}')
     elif act == 'update':
-        item = st.update_memory(d['id'], **{k: d[k] for k in ('text', 'category', 'modes', 'enabled') if k in d})
+        item = st.update_memory(d['id'], **{k: d[k] for k in ('text', 'category', 'modes', 'enabled', 'pinned') if k in d})
     elif act == 'delete':
         st.delete_memory(d['id'])
         blog('system', '[portal] memory deleted')
+    elif act == 'examples':
+        n = st.load_examples()
+        blog('system', f'[portal] {n} example memories added (switched off)')
     elif act == 'import':
         items = d.get('items') or []
         if d.get('replace'):
@@ -1002,13 +1077,14 @@ def _api_gps(p, q):
 
 
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
-           'map': _api_map, 'nav': _api_nav, 'gps': _api_gps}
+           'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
+           'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc}
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
-            'map': _api_map_set, 'nav': _api_nav_set}
+            'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set}
 
 
 # ───────────────────────── entry points ─────────────────────────
-def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=None, preview=None):
+def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=None, preview=None, extra=None):
     """Called by rover_brain.py --portal. Shares the brain's serial link and voice.
     instruct: the brain's handle_instruction(text) -> reply (enables the Instruct box and mic)."""
     def send_raw(s):
@@ -1016,7 +1092,7 @@ def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=Non
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
     portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal', instruct=instruct,
-                    is_busy=is_busy, preview=preview)
+                    is_busy=is_busy, preview=preview, extra=extra)
     portal.start_background()
     return portal
 

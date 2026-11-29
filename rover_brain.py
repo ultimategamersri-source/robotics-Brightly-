@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
 ROVER-1 BRAIN v7 (Brightly)
+v7.1 (2026-11-29):
+  - Arduino link with a reader: replies + ultrasonic distances (firmware v3) reach the portal,
+    OBSTACLE/BLOCKED stops update the map, reconnects to the same port after a USB drop
+  - Guiding waits at obstacles and says "excuse me"; gives up after 20 s
+  - Voice: thinking beep the moment it starts thinking, shorter first chunk, pick the Piper voice
+  - Short-term (session) memory: cleared after a quiet spell / mode change; long-term pinned facts
+  - Crisis person scan confirms with a second look before announcing (fewer false alarms)
+  - Robot microphone (USB / ESP32) can be switched on from the portal settings
 v7 (2026-11-29):
   - Power on/off and modes (standby = answers & guides, crisis = rescue) from the portal or by voice
   - Personality prompt per mode editable in the portal; command rules stay fixed underneath
@@ -21,6 +29,8 @@ v6 notes:
 import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib
 import urllib.request, urllib.error
 import difflib
+import glob
+from collections import deque
 
 SERIAL_PORT = '/dev/ttyACM0'
 BAUD_RATE   = 9600
@@ -434,8 +444,8 @@ def _piper_sentences(sentences, timeout_first=20):
 
 def _split_sentences(text):
     parts = [x for x in re.split(r'(?<=[.!?])\s+', text.strip()) if x.strip()] or [text]
-    if len(parts[0]) > 50:          # long first sentence: speak up to the first comma first
-        m = re.match(r'^(.{12,}?[,;:])\s+(.+)$', parts[0])
+    if len(parts[0]) > 30:          # say the first few words sooner: split at the first comma
+        m = re.match(r'^(.{8,}?[,;:])\s+(.+)$', parts[0])
         if m:
             parts = [m.group(1), m.group(2)] + parts[1:]
     return parts
@@ -568,6 +578,79 @@ def precache_phrase(text):
     except Exception as e:
         print(f"  [cache fail '{text[:30]}': {e}]")
         return None
+
+
+VOICE_DIR = os.path.expanduser('~/piper/piper')
+CHIME_WAV = ('/dev/shm' if os.path.isdir('/dev/shm') else '/tmp') + '/brightly_chime.wav'
+
+
+def list_voices():
+    """Piper voice files the robot can use (portal Settings)."""
+    return sorted(os.path.basename(v) for v in glob.glob(os.path.join(VOICE_DIR, '*.onnx'))
+                  if os.path.isfile(v + '.json'))
+
+
+def _cache_dir_for(voice):
+    base = os.path.expanduser('~/piper/cache')
+    return base if os.path.basename(voice) == 'en_US-ryan-high.onnx' else base + '/' + os.path.basename(voice).rsplit('.', 1)[0]
+
+
+def apply_voice_model(name):
+    """Switch the Piper voice (file name in ~/piper/piper). Restarts the loaded Piper in the background."""
+    global PIPER_VOICE, CACHE_DIR, _piper_ok, _piper_proc
+    path = os.path.join(VOICE_DIR, os.path.basename(name)) if name else \
+        os.path.expanduser(os.environ.get('BRIGHTLY_VOICE', '~/piper/piper/en_US-ryan-high.onnx'))
+    if not os.path.isfile(path):
+        print(f"  [voice] {path} not found; keeping {os.path.basename(PIPER_VOICE)}")
+        return False
+    if path == PIPER_VOICE and _piper_ok is not None:
+        return True
+    with _piper_lock:
+        if _piper_proc is not None:
+            try:
+                _piper_proc.kill()
+            except Exception:
+                pass
+        _piper_proc = None
+        PIPER_VOICE, CACHE_DIR, _piper_ok = path, _cache_dir_for(path), None
+    print(f"  [voice] using {os.path.basename(path)} (loading in the background)")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    threading.Thread(target=_voice_background_setup, daemon=True).start()
+    return True
+
+
+def _make_chime():
+    """A short two-note beep, played the moment the robot starts thinking."""
+    import math as _m
+    rate, frames = 22050, bytearray()
+    for freq, dur in ((880, 0.07), (1320, 0.09)):
+        n = int(rate * dur)
+        for i in range(n):
+            env = min(1.0, i / 200, (n - i) / 400)
+            v = int(7000 * env * _m.sin(2 * _m.pi * freq * i / rate))
+            frames += v.to_bytes(2, 'little', signed=True)
+    with _wave.open(CHIME_WAV, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+def thinking_sound():
+    if not SPEAK_ENABLED or _muted or _speaking.is_set():
+        return
+    if _STATE is not None and (not _STATE.power or not _STATE.s.get('thinking_sound', True)):
+        return
+    try:
+        if not os.path.isfile(CHIME_WAV):
+            _make_chime()
+        subprocess.Popen(['aplay', '-q', CHIME_WAV], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def PIPER_VOICE_SET(path):
+    """At start-up: use the voice chosen in the portal (before Piper loads)."""
+    global PIPER_VOICE, CACHE_DIR
+    PIPER_VOICE, CACHE_DIR = path, _cache_dir_for(path)
 
 
 def voice_check():
@@ -789,17 +872,151 @@ def execute_volume(arg):
 # ─────────────────────────────────────────────
 # ARDUINO
 # ─────────────────────────────────────────────
+class SerialLink:
+    """USB link to the Arduino, used like serial.Serial (callers hold _ser_lock while writing).
+    A reader thread takes everything the Arduino sends: replies (shown in the portal), the
+    ultrasonic distances (firmware v3 'D front left right') and OBSTACLE/BLOCKED stops.
+    If the USB drops (weak power), it re-opens the SAME port when it comes back."""
+
+    LIMITS = {'front': 25, 'left': 15, 'right': 15}     # cm, same as the firmware
+
+    def __init__(self, port, baud):
+        self.port, self.baud = port, baud
+        self.ser = None
+        self.error = None
+        self.connected = False
+        self.firmware = None
+        self.lines = deque(maxlen=40)
+        self.dist = {'front': None, 'left': None, 'right': None}
+        self.dist_t = 0.0
+        self.last_stop = None
+        self.on_stop = None             # fn(line) when the Arduino stopped by itself
+
+    def open(self):
+        try:
+            s = serial.Serial(self.port, self.baud, timeout=0.5)
+        except (serial.SerialException, OSError) as e:
+            self.error = str(e)
+            return False
+        time.sleep(2)                   # the Uno restarts when the port opens (its READY line is kept)
+        self.ser, self.connected, self.error = s, True, None
+        try:
+            s.write(b'?')               # ask for STATUS (version) in case READY came too early
+        except (serial.SerialException, OSError):
+            pass
+        return True
+
+    def start(self):
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    # --- the parts of serial.Serial the rest of the code uses ---
+    def write(self, data):
+        s = self.ser
+        if s is None:
+            raise serial.SerialException('Arduino not connected (USB dropped?)')
+        try:
+            return s.write(data)
+        except (serial.SerialException, OSError) as e:
+            self._drop(e)
+            raise serial.SerialException(str(e))
+
+    def reset_input_buffer(self):
+        pass                            # the reader thread consumes everything
+
+    def close(self):
+        try:
+            if self.ser:
+                self.ser.close()
+        except Exception:
+            pass
+
+    # --- reader ---
+    def _drop(self, e):
+        if self.connected:
+            print(f"\n  [arduino] USB link lost ({e}); reconnecting to {self.port} when it is back")
+        self.connected = False
+        _moving.clear()
+        _nav_note('S', 6)
+        try:
+            if self.ser:
+                self.ser.close()
+        except Exception:
+            pass
+        self.ser = None
+
+    def _reader(self):
+        while True:
+            s = self.ser
+            if s is None:
+                time.sleep(2)
+                if os.path.exists(self.port) and self.open():
+                    print(f"\n  [arduino] reconnected on {self.port}")
+                continue
+            try:
+                raw = s.readline()
+            except (serial.SerialException, OSError, TypeError, AttributeError) as e:
+                self._drop(e)
+                continue
+            if raw:
+                self._handle(raw.decode('utf-8', 'replace').strip())
+
+    def _handle(self, line):
+        if not line:
+            return
+        if line.startswith('D '):
+            parts = line.split()
+            if len(parts) == 4:
+                try:
+                    vals = [int(x) for x in parts[1:]]
+                except ValueError:
+                    return
+                self.dist = {k: (v if v > 0 else None) for k, v in zip(('front', 'left', 'right'), vals)}
+                self.dist_t = time.time()
+            return
+        self.lines.append((time.time(), line))
+        if line.startswith('READY'):
+            self.firmware = line.replace('READY ', '')
+        elif line.startswith('STATUS') and not self.firmware:
+            self.firmware = 'rover_motor ' + (line.split()[1] if len(line.split()) > 1 and line.split()[1].startswith('v') else 'v2 or older')
+        elif line.startswith(('OBSTACLE', 'BLOCKED')):
+            self.last_stop = {'t': time.time(), 'text': line}
+            _moving.clear()
+            _nav_note('S', 6)
+            print(f"\n  [arduino] {line}")
+            if self.on_stop:
+                try:
+                    self.on_stop(line)
+                except Exception:
+                    pass
+        elif line.startswith('WATCHDOG'):
+            _nav_note('S', 6)
+
+    def has_distances(self):
+        return time.time() - self.dist_t < 2
+
+    def path_clear(self):
+        """(clear, text) for driving forward. No sensors / old firmware = always clear."""
+        if not self.has_distances():
+            return True, ''
+        near = [f"{k} {v} cm" for k, v in self.dist.items() if v is not None and v < self.LIMITS[k]]
+        return (not near), ', '.join(near)
+
+    def status(self):
+        return {'connected': self.connected, 'port': self.port, 'firmware': self.firmware,
+                'error': self.error, 'distances': self.dist if self.has_distances() else None,
+                'limits': self.LIMITS, 'last_stop': self.last_stop,
+                'replies': [l for _, l in list(self.lines)[-8:]]}
+
+
 def connect_arduino():
     print("Connecting to Arduino...")
-    try:
-        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
-        time.sleep(2)
-        ser.reset_input_buffer()
-        print("  Arduino connected.")
-        return ser
-    except serial.SerialException as e:
-        print(f"  Arduino not found ({e})")
-        return None
+    link = SerialLink(SERIAL_PORT, BAUD_RATE)
+    if link.open():
+        link.start()
+        print(f"  Arduino connected on {SERIAL_PORT}.")
+        return link
+    print(f"  Arduino not found ({link.error})")
+    return None
 
 
 # The Arduino (firmware/rover_motor) stops the motors by itself if it hears nothing
@@ -838,12 +1055,18 @@ def send_to_arduino(ser, speed_char, direction):
         _nav_note(direction, lvl)          # no Arduino: the map runs as a simulation
         return
     with _ser_lock:
-        ser.reset_input_buffer()
-        if direction != 'S':
-            ser.write(speed_char.encode())
-            time.sleep(0.12)
+        try:
             ser.reset_input_buffer()
-        ser.write(direction.encode())
+            if direction != 'S':
+                ser.write(speed_char.encode())
+                time.sleep(0.12)
+                ser.reset_input_buffer()
+            ser.write(direction.encode())
+        except (serial.SerialException, OSError) as e:
+            print(f"  [arduino] command {direction} not sent: {e}")
+            _moving.clear()
+            _nav_note('S', lvl)
+            return
         _nav_note(direction, lvl)
         if direction == 'S':
             _moving.clear()
@@ -1278,7 +1501,22 @@ def dispatch(ser, user_input, reply, action_source_pairs):
 # ─────────────────────────────────────────────
 # INSTRUCT-HOOK v1
 _brain_lock = threading.Lock()
-_history = []
+_history = []                 # SHORT-TERM memory: this conversation's last turns
+_last_turn_t = 0.0
+
+
+def session_info():
+    timeout = int(_STATE.s.get('session_timeout_s', 300)) if _STATE is not None else 300
+    idle = time.time() - _last_turn_t if _last_turn_t else None
+    return {'turns': [dict(t) for t in _history], 'idle_s': round(idle) if idle is not None else None,
+            'timeout_s': timeout, 'expired': bool(_history) and idle is not None and idle > timeout}
+
+
+def clear_session(reason='cleared'):
+    global _history
+    if _history:
+        print(f"  [memory] short-term memory cleared ({reason})")
+    _history = []
 
 
 _WAKE_WORDS = re.compile(r"\b(wake up|turn on|power on|switch on|robot on|start up)\b", re.I)
@@ -1300,6 +1538,9 @@ def handle_instruction(ser, user_input, source='console'):
             print(f"\nYou ({source}): {user_input}")
         else:
             _log_only('heard', f"You (console): {user_input}")
+        global _last_turn_t
+        if session_info()['expired']:
+            clear_session('quiet for a while: new conversation')
         try:
             reply = _run_instruction(ser, user_input, source)
         except Exception as e:
@@ -1307,8 +1548,9 @@ def handle_instruction(ser, user_input, source='console'):
             reply = "Sorry, something went wrong."
             speak(reply)
         if reply:
-            _history.append({'user': user_input, 'bot': reply})
+            _history.append({'user': user_input, 'bot': reply, 't': round(time.time())})
             _history = _history[-8:]
+            _last_turn_t = time.time()
         if source != 'console':
             sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
         return reply
@@ -1381,7 +1623,10 @@ def _run_instruction(ser, user_input, source):
         return reply
 
     print("ROVER-1: ...", end='\r', flush=True)
+    thinking_sound()
+    t_ai = time.time()
     llm_reply = ask_llm(text, _history) or ''
+    _log_only('llm', f'[timing] AI answered in {time.time() - t_ai:.1f}s')
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
         llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
@@ -1407,6 +1652,7 @@ def _on_state_change(changes, source):
             print(f"\n  [state] robot switched OFF ({source}): no moving, talking or obeying")
             speak("Going to sleep.", force=True)
     if 'mode' in changes:
+        clear_session('mode changed')
         if changes['mode'] == 'crisis':
             print(f"\n  [state] CRISIS MODE ({source})")
             speak("Crisis mode. I am here to help. Please stay calm.")
@@ -1415,6 +1661,10 @@ def _on_state_change(changes, source):
             speak("Back to standby mode.")
     if 'voice_engine' in changes:
         print(f"\n  [state] voice: {changes['voice_engine']}")
+    if 'voice_model' in changes:
+        apply_voice_model(changes['voice_model'])
+    if 'robot_mic' in changes or 'robot_mic_device' in changes:
+        apply_robot_mic()
 
 
 def _nav_event(kind, text):
@@ -1423,9 +1673,35 @@ def _nav_event(kind, text):
         speak(f"Here we are: the {text}.")
     elif kind == 'cancelled':
         print(f"\n  [nav] guiding stopped ({text})")
+    elif kind == 'blocked':
+        print(f"\n  [nav] waiting: something is in the way ({text})")
+        speak("Excuse me, please let me pass.")
     elif kind == 'error':
         print(f"\n  [nav] problem while guiding: {text}")
-        speak("Sorry, I had a problem while guiding.")
+        speak("Sorry, I can't get through. " if 'blocked' in text else "Sorry, I had a problem while guiding.")
+
+
+_ears = None
+
+
+def apply_robot_mic():
+    """Start/stop the robot's own microphone (portal Settings): off, usb (USB mic) or esp32."""
+    global _ears
+    want = _STATE.s.get('robot_mic', 'off') if _STATE is not None else 'off'
+    if _ears is not None:
+        _ears.stop()
+        _ears = None
+    if want == 'off':
+        return
+    try:
+        import brightly_ears
+        src = 'udp' if want == 'esp32' else 'usb'
+        device = _STATE.s.get('robot_mic_device', 'default')
+        _ears = brightly_ears.Ears(src, lambda text: handle_instruction(_SER, text, 'robot mic'),
+                                   is_busy=_robot_is_talking, device=device).start()
+        print(f"  [ears] robot microphone: {want}" + (f" ({device})" if src == 'usb' else ''))
+    except Exception as e:
+        print(f"  [ears] could not start the robot microphone: {e}")
 
 
 def _crisis_scan_loop():
@@ -1439,12 +1715,19 @@ def _crisis_scan_loop():
         if _robot_is_talking() or _brain_lock.locked():
             continue
         people = [score for label, score in capture_and_detect() if label == 'person']
-        if people:
-            print(f"\n  [crisis] person detected by the camera ({int(max(people) * 100)}%)")
-            st.alert(f"Person detected by the camera ({int(max(people) * 100)}%)", 'person')
-            if time.time() - last_spoken > 45:
-                last_spoken = time.time()
-                speak("I can see you. Stay calm, help is on the way. Are you hurt?")
+        if not people:
+            continue
+        time.sleep(1.0)                 # second look: one odd frame (glare, a red board...) is not a person
+        again = [score for label, score in capture_and_detect() if label == 'person']
+        if not again:
+            print(f"\n  [crisis] possible person ({int(max(people) * 100)}%) not confirmed on a second look: ignored")
+            continue
+        sure = int(min(max(people), max(again)) * 100)
+        print(f"\n  [crisis] person detected by the camera (confirmed twice, {sure}%)")
+        st.alert(f"Person detected by the camera ({sure}%, confirmed)", 'person')
+        if time.time() - last_spoken > 45:
+            last_spoken = time.time()
+            speak("I can see you. Stay calm, help is on the way. Are you hurt?")
 
 
 def main():
@@ -1495,6 +1778,10 @@ def main():
         sys.exit(1)
 
     print("LLM server: online" if local_ok else "LLM server: OFFLINE — cloud only, no offline backup")
+    if _STATE is not None and _STATE.s.get('voice_model'):
+        p = os.path.join(VOICE_DIR, _STATE.s['voice_model'])
+        if os.path.isfile(p):
+            PIPER_VOICE_SET(p)
     voice_check()
     set_volume(_current_volume)
     print(f"  Volume: {_current_volume}%")
@@ -1513,6 +1800,10 @@ def main():
         _NAV.set_driver(lambda d, lvl: send_to_arduino(ser, str(lvl), d))
         if ser is None:
             print("  Map: no Arduino, so guiding runs as a simulation on the map")
+        else:
+            _NAV.obstacle_fn = ser.path_clear
+    if ser is not None and _STATE is not None:
+        ser.on_stop = lambda line: _STATE.alert(f"Stopped for an obstacle: {line.split(':', 1)[-1].strip()}", 'obstacle')
     threading.Thread(target=_crisis_scan_loop, daemon=True).start()
     _portal = None
     if '--portal' in sys.argv:
@@ -1522,7 +1813,10 @@ def main():
                 ser, _ser_lock, speak, CLOUD_LLM,
                 instruct=lambda text: handle_instruction(ser, text, 'portal'),
                 is_busy=_robot_is_talking,
-                preview=lambda mode=None: build_system_prompt('', mode=mode))
+                preview=lambda mode=None: build_system_prompt('', mode=mode),
+                extra={'session': session_info, 'clear_session': clear_session,
+                       'voices': list_voices, 'voice_now': lambda: os.path.basename(PIPER_VOICE),
+                       'link': ser})
         except Exception as e:
             print(f"  Portal failed to start: {e}")
     if '--ears' in sys.argv:
@@ -1536,6 +1830,8 @@ def main():
                 _portal.ears = _ears
         except Exception as e:
             print(f"  Ears failed to start: {e}")
+    if _STATE is not None and '--ears' not in sys.argv:
+        apply_robot_mic()
     if _portal is not None:
         cam = _portal.camera
         _frame_provider = lambda: cam.save_frame() if cam.wait_fresh_frame() is not None else None
