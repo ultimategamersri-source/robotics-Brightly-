@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-BRIGHTLY support portal (phase 4): live camera, drive buttons, "say this", telemetry.
-Python standard library only. Runs on the Pi, opened from a browser on the same network.
+BRIGHTLY support portal v2: camera, driving, instructions, power + modes, map & guiding (2D/3D),
+GPS, editable prompts, memory, logs. Python standard library only; the web page itself is in
+~/brightly_static (served from the Pi, works with no internet).
 
 Two ways to run it (use ONE, they can't both own the Arduino):
   Inside the brain (normal):  python3 ~/rover_brain.py --vision --portal
@@ -69,10 +70,46 @@ PIPER_BIN = os.path.expanduser('~/piper/piper/piper')
 PIPER_VOICE = os.path.expanduser('~/piper/piper/en_US-ryan-high.onnx')
 CORAL_PYTHON = os.path.expanduser('~/Coral/bin/python3')
 VISION_WORKER = os.path.expanduser('~/vision_worker.py')
+STATIC_DIR = next((d for d in (os.environ.get('BRIGHTLY_STATIC', ''),
+                               os.path.join(os.path.dirname(os.path.abspath(__file__)), 'brightly_static'),
+                               os.path.expanduser('~/brightly_static')) if d and os.path.isdir(d)), None)
+CONTENT_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+                 '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
+                 '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8'}
 
 
 def log(msg):
     print(f"  [portal] {msg}", flush=True)
+
+
+def _state():
+    try:
+        import brightly_state
+        return brightly_state.STATE
+    except Exception:
+        return None
+
+
+def _nav():
+    try:
+        import brightly_nav
+        return brightly_nav.NAV
+    except Exception:
+        return None
+
+
+def _gps():
+    try:
+        import brightly_gps
+        return brightly_gps.GPS_UNIT
+    except Exception:
+        return None
+
+
+def _note_motor(direction, level):
+    nav = _nav()
+    if nav is not None:
+        nav.note_motor(direction, level)
 
 
 def blog(kind, text):
@@ -227,7 +264,8 @@ class Drive:
 
     def __init__(self, send_raw, connected):
         self._send_raw = send_raw          # callable(str) -> None, may raise
-        self.connected = connected
+        self.connected = connected         # False = simulation: only the map moves
+        self.auto = False                  # True = driven by the guide (no browser hold needed)
         self.dir = 'S'
         self.speed = 6
         self.last_cmd = None
@@ -238,6 +276,8 @@ class Drive:
         threading.Thread(target=self._supervise, daemon=True).start()
 
     def _send(self, s):
+        if not self.connected:
+            return True                    # simulation
         try:
             self._send_raw(s)
             self.error = None
@@ -247,13 +287,19 @@ class Drive:
             self.dir = 'S'
             return False
 
-    def command(self, direction, speed=None):
+    def command(self, direction, speed=None, auto=False):
         direction = (direction or 'S').upper()[:1]
         if direction not in 'FBLRS':
             return False, 'bad direction'
-        if not self.connected:
-            return False, 'Arduino not connected'
+        st = _state()
+        if st is not None and not st.power and direction != 'S':
+            return False, 'the robot is switched OFF'
+        if not auto:
+            nav = _nav()
+            if nav is not None and nav.active:
+                nav.cancel('operator took over', quiet=True)
         with self._lock:
+            self.auto = auto and direction != 'S'
             self.last_hold = time.time()
             if speed is not None:
                 speed = max(1, min(9, int(speed)))
@@ -261,6 +307,7 @@ class Drive:
                 changed = self.dir != 'S'
                 ok = self._send('S')
                 self.dir = 'S'
+                _note_motor('S', self.speed)
                 if changed:
                     self._note('S')
                 return ok, self.error
@@ -273,18 +320,21 @@ class Drive:
             else:
                 out = 'K'                   # same command held: just keep it alive
             ok = self._send(out)
-            if ok and direction != self.dir:
+            if ok and out != 'K':
+                _note_motor(direction, self.speed)
+            if ok and direction != self.dir and not auto:
                 self._note(f"{direction} speed {self.speed}")
             self.dir = direction if ok else 'S'
             return ok, self.error
 
     def stop(self, why='stop'):
         with self._lock:
-            if self.connected:
-                self._send('S')
+            self._send('S')
             if self.dir != 'S':
+                _note_motor('S', self.speed)
                 self._note(f"S ({why})")
             self.dir = 'S'
+            self.auto = False
 
     def _note(self, text):
         self.last_cmd = text
@@ -295,6 +345,11 @@ class Drive:
         while True:
             time.sleep(KEEPALIVE_S)
             if self.dir == 'S':
+                continue
+            if self.auto:                  # the guide drives: just keep the Arduino awake
+                with self._lock:
+                    if self.dir != 'S':
+                        self._send('K')
                 continue
             if time.time() - self.last_hold > HOLD_TIMEOUT_S:
                 self.stop('released / link lost')
@@ -380,8 +435,9 @@ def pi_telemetry():
 # ───────────────────────── the portal ─────────────────────────
 class Portal:
     def __init__(self, drive, speak, llm=None, mode='standalone', password=None, instruct=None,
-                 is_busy=None):
+                 is_busy=None, preview=None):
         self.drive = drive
+        self.preview_fn = preview       # brain's build_system_prompt(message) -> full prompt
         self.speak = speak
         self.llm = llm
         self.instruct_fn = instruct     # brain's handle_instruction(text) -> reply, or None
@@ -456,7 +512,26 @@ class Portal:
             'ears': self._ears_status(),
             'tablet_last': self.tablet_last,
             'net': self._net_status(),
+            'state': self._state_summary(),
+            'gps': self._gps_summary(),
         }
+
+    @staticmethod
+    def _state_summary():
+        st = _state()
+        if st is None:
+            return None
+        return {'power': st.power, 'mode': st.mode, 'voice_engine': st.s.get('voice_engine'),
+                'alerts': st.alerts[-5:], 'memory_count': len(st.memory)}
+
+    @staticmethod
+    def _gps_summary():
+        g = _gps()
+        if g is None:
+            return None
+        s = g.status()
+        s.pop('track_m', None)
+        return s
 
     @staticmethod
     def _net_status():
@@ -478,6 +553,9 @@ class Portal:
                 'last_heard': e.last_heard if e else None}
 
     def instruct(self, text, source='portal'):
+        st = _state()
+        if st is not None and not st.power and not re.search(r'\b(wake up|turn on|power on|switch on)\b', text, re.I):
+            return {'ok': False, 'error': 'the robot is switched OFF (use the power button)'}
         if not self.instruct_fn:
             return {'ok': False, 'error': 'the brain is not running: start the robot with '
                                           '~/start_rover.sh (rover_brain.py --portal)'}
@@ -494,6 +572,9 @@ class Portal:
 
     def hear(self, wav_bytes):
         """Tablet ears: always-on listening. Only obeys sentences with the wake word."""
+        st = _state()
+        if st is not None and not st.power:
+            return {'ok': True, 'ignored': 'robot is switched off'}
         if self.is_busy():
             return {'ok': True, 'ignored': 'robot was talking'}
         if not self._hear_lock.acquire(blocking=False):
@@ -630,13 +711,17 @@ class PortalHandler(BaseHTTPRequestHandler):
         if not self._authorised():
             return
         path = self.path.split('?')[0]
-        if path == '/':
-            body = PAGE.encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        if path in ('/', '/index.html'):
+            self._static('index.html')
+        elif path == '/ears':
+            self._static('ears.html')
+        elif path.startswith('/static/'):
+            self._static(path[len('/static/'):])
+        elif path.startswith('/api/') and path[5:] in API_GET:
+            try:
+                self._json(API_GET[path[5:]](self.portal, self._query()))
+            except Exception as e:
+                self._json({'ok': False, 'error': f'{type(e).__name__}: {e}'}, 500)
         elif path == '/stream.mjpg':
             self._stream()
         elif path == '/snapshot.jpg':
@@ -648,13 +733,6 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(f)))
             self.end_headers()
             self.wfile.write(f)
-        elif path == '/ears':
-            body = EARS_PAGE.encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
         elif path == '/api/logs':
             from urllib.parse import parse_qs
             q = parse_qs(self.path.partition('?')[2])
@@ -668,7 +746,9 @@ class PortalHandler(BaseHTTPRequestHandler):
             self._json({'day': day, 'today': time.strftime('%Y-%m-%d'),
                         'days': brightly_log.days(), 'events': brightly_log.get(day, since)})
         elif path == '/api/busy':
-            self._json({'busy': bool(self.portal.is_busy())})
+            st = _state()
+            self._json({'busy': bool(self.portal.is_busy()), 'power': st.power if st else True,
+                        'mode': st.mode if st else 'standby'})
         elif path == '/api/status':
             self._json(self.portal.status())
         else:
@@ -702,11 +782,20 @@ class PortalHandler(BaseHTTPRequestHandler):
             if not text:
                 return self._json({'ok': False, 'error': 'empty'}, 400)
             r = p.instruct(text, data.get('source', 'portal'))
-            self._json(r, 200 if r.get('ok') else 503)
+            self._json(r, 200 if r.get('ok') else 409)
+        elif path[5:] in API_POST:
+            try:
+                r = API_POST[path[5:]](p, data)
+                self._json(r, 200 if r.get('ok', True) else 409)
+            except (ValueError, KeyError, TypeError) as e:
+                self._json({'ok': False, 'error': str(e)}, 400)
         elif path == '/api/say':
             text = str(data.get('text', '')).strip()[:300]
             if not text:
                 return self._json({'ok': False, 'error': 'empty'}, 400)
+            st = _state()
+            if st is not None and not st.power:
+                return self._json({'ok': False, 'error': 'the robot is switched OFF'}, 409)
             p.speak(text)
             p.event(f'say: {text}', 'said')
             self._json({'ok': True})
@@ -714,6 +803,32 @@ class PortalHandler(BaseHTTPRequestHandler):
             self._json(p.look())
         else:
             self._json({'error': 'not found'}, 404)
+
+    def _query(self):
+        from urllib.parse import parse_qs
+        return {k: v[0] for k, v in parse_qs(self.path.partition('?')[2]).items()}
+
+    def _static(self, rel):
+        if STATIC_DIR is None:
+            body = (b'<h1>Brightly portal</h1><p>The page files (brightly_static) are missing. '
+                    b'Run the install again.</p>')
+            self.send_response(500)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        full = os.path.realpath(os.path.join(STATIC_DIR, rel))
+        if not full.startswith(os.path.realpath(STATIC_DIR) + os.sep) or not os.path.isfile(full):
+            return self._json({'error': 'not found'}, 404)
+        with open(full, 'rb') as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', CONTENT_TYPES.get(os.path.splitext(full)[1], 'application/octet-stream'))
+        self.send_header('Cache-Control', 'max-age=86400' if '/vendor/' in full else 'no-cache')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _stream(self):
         cam = self.portal.camera
@@ -746,344 +861,154 @@ class PortalHandler(BaseHTTPRequestHandler):
             return
 
 
-# ───────────────────────── page ─────────────────────────
-PAGE = r'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Brightly Portal</title>
-<style>
-:root{--bg:#0f1216;--panel:#181d23;--line:#2a313a;--text:#e6e9ee;--muted:#8b95a3;--accent:#4aa3ff;--ok:#3ecf8e;--warn:#f5b041;--bad:#ff5d5d}
-*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
-header h1{font-size:17px;margin:0;font-weight:600}.pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--muted)}
-.pill.ok{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--bad);border-color:var(--bad)}
-main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px;max-width:1300px;margin:0 auto}
-@media(max-width:900px){main{grid-template-columns:1fr}}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
-.cam{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:4/3}
-.cam img{width:100%;height:100%;object-fit:contain;display:block}
-.cam .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:20px}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px;font-weight:600}
-.pad{display:grid;grid-template-columns:repeat(3,72px);grid-template-rows:repeat(3,64px);gap:8px;justify-content:center;margin:6px 0 12px;touch-action:none;user-select:none;-webkit-user-select:none}
-.pad button{font-size:22px}
-button{background:#232a33;color:var(--text);border:1px solid var(--line);border-radius:8px;cursor:pointer;font:inherit;padding:8px 12px}
-button:active,button.held{background:var(--accent);color:#fff;border-color:var(--accent)}
-button.mic{white-space:nowrap}button.mic.rec{background:var(--bad);border-color:var(--bad);color:#fff}
-button:disabled{opacity:.45;cursor:not-allowed}
-button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:700;font-size:15px}
-.row{display:flex;gap:8px;align-items:center}.row input[type=text]{flex:1;min-width:0;background:#0f1216;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px}
-input[type=range]{flex:1}
-.stack>*+*{margin-top:14px}
-dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0;font-size:14px}dt{color:var(--muted)}dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
-#events{font-size:13px;color:var(--muted);max-height:160px;overflow:auto;margin:0;padding-left:18px}
-.hint{font-size:12px;color:var(--muted);text-align:center;margin:0}
-nav.tabs{display:flex;gap:6px}nav.tabs button{padding:5px 12px;font-size:14px}nav.tabs button.on{background:var(--accent);border-color:var(--accent);color:#fff}
-.badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--bad);color:#fff;font-size:11px;line-height:18px}
-#netbanner{display:none;background:#5a1d1d;color:#ffd7d7;border-bottom:1px solid var(--bad);padding:8px 16px;font-weight:600}
-#netbanner.on{display:block}#rebanner{display:none;background:#1d3a5a;color:#d7ebff;padding:8px 16px}#rebanner.on{display:flex;gap:12px;align-items:center}
-#logs{max-width:1300px;margin:0 auto;padding:16px}
-.lbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
-.chip{padding:4px 10px;border-radius:99px;font-size:13px}.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}
-.lbar input,.lbar select{background:#0f1216;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font:inherit;font-size:14px}
-#loglist{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#0b0e12;border:1px solid var(--line);border-radius:10px;height:calc(100vh - 210px);min-height:300px;overflow:auto;padding:8px 10px}
-.ev{display:grid;grid-template-columns:72px 58px 1fr;gap:8px;padding:2px 4px;border-left:3px solid transparent;white-space:pre-wrap;overflow-wrap:anywhere}
-.ev time{color:var(--muted)}.ev b{font-weight:600;font-size:12px}.ev.missed{border-left-color:var(--warn);background:#2a2412}
-.k-heard b{color:#4aa3ff}.k-said b{color:#b48cff}.k-saw b{color:#3ecf8e}.k-did b{color:#f5b041}.k-llm b{color:#8bd5ff}.k-net b{color:#ff8a8a}.k-error b,.k-error span{color:#ff8a8a}.k-system b{color:var(--muted)}
-</style></head><body>
-<header><h1>Brightly support portal</h1><span id="mode" class="pill">…</span><span id="link" class="pill">connecting</span><nav class="tabs" style="margin-left:auto"><button id="tabc" class="on">Control</button><button id="tabl">Logs<span id="lbadge" class="badge" hidden>0</span></button></nav><a class="pill" href="/ears" style="color:var(--accent);text-decoration:none" title="open this on the tablet mounted on the robot">Tablet ears ↗</a></header>
-<div id="netbanner"></div>
-<div id="rebanner"><span id="retext"></span><button id="reshow">Show in Logs</button><button id="rehide">✕</button></div>
-<section id="logs" hidden>
- <div class="lbar" id="chips"></div>
- <div class="lbar"><input id="lsearch" type="search" placeholder="search the logs" style="flex:1;min-width:160px"><select id="lday"></select>
-  <label style="font-size:14px;color:var(--muted)"><input type="checkbox" id="lfollow" checked> follow live</label></div>
- <div id="loglist"></div>
-</section>
-<main id="control">
- <section class="stack">
-  <div class="cam panel" style="padding:0"><img id="cam" alt="camera"><div id="cammsg" class="msg">Starting camera…</div></div>
- </section>
- <aside class="stack">
-  <div class="panel"><h2>Drive (hold)</h2>
-   <div class="pad" id="pad">
-    <span></span><button data-d="F" title="W / ↑">▲</button><span></span>
-    <button data-d="L" title="A / ←">◀</button><button class="stop" id="stop" title="Space">STOP</button><button data-d="R" title="D / →">▶</button>
-    <span></span><button data-d="B" title="S / ↓">▼</button><span></span>
-   </div>
-   <div class="row"><span>Speed</span><input type="range" id="speed" min="1" max="9" value="5"><b id="speedv">5</b></div>
-   <p class="hint">Keys: W A S D or arrows, Space = stop. Releasing stops the rover.</p>
-  </div>
-  <div class="panel"><h2>Instruct the robot</h2>
-   <form class="row" id="insf"><button type="button" id="mic" class="mic" title="Hold to talk (or hold M)">🎤 Hold</button><input type="text" id="ins" maxlength="300" placeholder="go forward / what do you see / tell them help is coming" autocomplete="off"><button>Send</button></form>
-   <p id="insres" class="hint" style="text-align:left;margin-top:8px">Hold the mic and speak, or type. It goes to the robot's brain.</p></div>
-  <div class="panel"><h2>Say this (exact words)</h2>
-   <form class="row" id="sayf"><input type="text" id="say" maxlength="300" placeholder="Hello, help is on the way." autocomplete="off"><button>Speak</button></form></div>
-  <div class="panel"><h2>Vision</h2>
-   <div class="row"><button id="look">What do you see?</button><span id="lookres" style="color:var(--muted)">–</span></div></div>
-  <div class="panel"><h2>Telemetry</h2><dl id="tele"></dl></div>
-  <div class="panel"><h2>Log</h2><ul id="events"></ul></div>
- </aside>
-</main>
-<script>
-const $=id=>document.getElementById(id);
-async function post(url,body){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Brightly':'1'},body:JSON.stringify(body||{})});return r.json().catch(()=>({}))}
-// camera
-const cam=$('cam');
-function startCam(){cam.src='/stream.mjpg?'+Date.now()}
-cam.onload=()=>{$('cammsg').style.display='none'};
-cam.onerror=()=>{$('cammsg').style.display='flex';$('cammsg').textContent='Camera stream lost, retrying…';setTimeout(startCam,2000)};
-startCam();
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cam.removeAttribute('src')}else startCam()});
-// drive: repeat every 200 ms while held; server stops after 600 ms of silence
-let held=null,timer=null;
-const speed=()=>+$('speed').value;
-$('speed').oninput=()=>{$('speedv').textContent=speed()};
-function send(){if(held)post('/api/drive',{dir:held,speed:speed()})}
-function press(d){if(held===d)return;held=d;mark();send();clearInterval(timer);timer=setInterval(send,200)}
-function release(){clearInterval(timer);timer=null;if(held){held=null;mark();post('/api/drive',{dir:'S'})}}
-function mark(){document.querySelectorAll('#pad [data-d]').forEach(b=>b.classList.toggle('held',b.dataset.d===held))}
-document.querySelectorAll('#pad [data-d]').forEach(b=>{
- b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(b.dataset.d)});
- ['pointerup','pointercancel','lostpointercapture'].forEach(ev=>b.addEventListener(ev,release));
- b.addEventListener('contextmenu',e=>e.preventDefault());
-});
-$('stop').addEventListener('pointerdown',e=>{e.preventDefault();release();post('/api/drive',{dir:'S'})});
-const keys={w:'F',arrowup:'F',s:'B',arrowdown:'B',a:'L',arrowleft:'L',d:'R',arrowright:'R'};
-document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.type==='text')return;const k=e.key.toLowerCase();
- if(k===' '){e.preventDefault();release();post('/api/drive',{dir:'S'});return}
- if(keys[k]){e.preventDefault();press(keys[k])}});
-document.addEventListener('keyup',e=>{const k=e.key.toLowerCase();if(keys[k]&&held===keys[k])release()});
-window.addEventListener('blur',release);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
-// instruct (typed or spoken)
-async function instruct(text,source){
- $('insres').textContent='You: '+text+'  …thinking';
- const r=await post('/api/instruct',{text,source});
- $('insres').textContent=r.ok?('You: '+text+'  →  Robot: '+(r.reply||'(done)')+'  ('+r.took_s+'s)'):('Not sent: '+(r.error||'error'));
-}
-$('insf').onsubmit=e=>{e.preventDefault();const t=$('ins').value.trim();if(!t)return;$('ins').value='';instruct(t,'portal text')};
-// microphone: record while held, send 16 kHz WAV to the Pi (whisper.cpp), then instruct
-let rec=null;
-const micBtn=$('mic');
-if(!window.isSecureContext||!navigator.mediaDevices){micBtn.disabled=true;
- micBtn.title='The browser only allows the mic on https';
- $('insres').innerHTML='Mic needs the https page: <a id="httpslink" style="color:var(--accent)" href="#">open it here</a> (accept the certificate warning once). Typing works here.';}
-async function micStart(){
- if(rec||micBtn.disabled)return;
- rec={chunks:[],len:0};
- try{
-  rec.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
- }catch(e){$('insres').textContent='Mic blocked: '+e.message;rec=null;return}
- if(!rec)return;
- rec.ctx=new (window.AudioContext||window.webkitAudioContext)();
- const src=rec.ctx.createMediaStreamSource(rec.stream);
- rec.node=rec.ctx.createScriptProcessor(4096,1,1);
- rec.node.onaudioprocess=e=>{if(rec&&rec.len<rec.ctx.sampleRate*20){const d=new Float32Array(e.inputBuffer.getChannelData(0));rec.chunks.push(d);rec.len+=d.length}};
- src.connect(rec.node);rec.node.connect(rec.ctx.destination);
- micBtn.classList.add('rec');micBtn.textContent='● Listening';$('insres').textContent='Listening… release to send';
-}
-async function micStop(){
- if(!rec)return;const r=rec;rec=null;
- micBtn.classList.remove('rec');micBtn.textContent='🎤 Hold';
- if(!r.ctx){return}
- r.node.disconnect();r.stream.getTracks().forEach(t=>t.stop());
- const rate=r.ctx.sampleRate;r.ctx.close();
- if(r.len<rate*0.3){$('insres').textContent='Too short: hold the mic while you speak.';return}
- const all=new Float32Array(r.len);let o=0;for(const c of r.chunks){all.set(c,o);o+=c.length}
- const ratio=rate/16000,n=Math.floor(all.length/ratio),pcm=new Int16Array(n);
- for(let i=0;i<n;i++){let a=0,s=Math.floor(i*ratio),e2=Math.min(all.length,Math.floor((i+1)*ratio));for(let j=s;j<e2;j++)a+=all[j];const v=a/Math.max(1,e2-s);pcm[i]=Math.max(-1,Math.min(1,v))*32767}
- const buf=new ArrayBuffer(44+pcm.length*2),dv=new DataView(buf);
- const w=(p,str)=>{for(let i=0;i<str.length;i++)dv.setUint8(p+i,str.charCodeAt(i))};
- w(0,'RIFF');dv.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,1,true);
- dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);w(36,'data');dv.setUint32(40,pcm.length*2,true);
- new Int16Array(buf,44).set(pcm);
- $('insres').textContent='Understanding what you said…';
- let res;try{res=await (await fetch('/api/listen',{method:'POST',headers:{'Content-Type':'audio/wav','X-Brightly':'1'},body:buf})).json()}catch(e){res={ok:false,error:e.message}}
- if(!res.ok){$('insres').textContent='Could not understand: '+res.error;return}
- if(!res.text){$('insres').textContent='Heard nothing clear. Try again, a bit louder.';return}
- instruct(res.text,'portal voice');
-}
-micBtn.addEventListener('pointerdown',e=>{e.preventDefault();micBtn.setPointerCapture(e.pointerId);micStart()});
-['pointerup','pointercancel','lostpointercapture'].forEach(ev=>micBtn.addEventListener(ev,micStop));
-document.addEventListener('keydown',e=>{if(e.key.toLowerCase()==='m'&&!e.repeat&&!(e.target.tagName==='INPUT'&&e.target.type==='text'))micStart()});
-document.addEventListener('keyup',e=>{if(e.key.toLowerCase()==='m')micStop()});
-// say
-$('sayf').onsubmit=async e=>{e.preventDefault();const t=$('say').value.trim();if(!t)return;$('say').value='';await post('/api/say',{text:t})};
-// look
-$('look').onclick=async()=>{$('lookres').textContent='looking…';const r=await post('/api/look');
- const o=(r.objects||[]).map(x=>x.label+' '+Math.round(x.score*100)+'%').join(', ');
- $('lookres').textContent=o||('nothing — '+(r.note||'no reason given'))};
-// tabs
-function showTab(t){$('control').hidden=t!=='control';$('logs').hidden=t!=='logs';$('tabc').classList.toggle('on',t==='control');$('tabl').classList.toggle('on',t==='logs');
- if(t==='logs'){unread=0;$('lbadge').hidden=true;renderLogs();}}
-$('tabc').onclick=()=>showTab('control');$('tabl').onclick=()=>showTab('logs');
-// logs: everything heard / said / saw / did, saved on the Pi
-const KINDS=['heard','said','saw','did','llm','net','error','system'];
-let L={day:null,today:null,last:-1,all:[],filter:'all',unread:0,missedFrom:null,loading:false};let unread=0;
-function chipBar(){const c={all:L.all.length};KINDS.forEach(k=>c[k]=0);L.all.forEach(e=>c[e.kind]=(c[e.kind]||0)+1);
- $('chips').innerHTML=['all',...KINDS].map(k=>`<button class="chip${L.filter===k?' on':''}" data-k="${k}">${k==='all'?'All':k==='llm'?'LLM':k[0].toUpperCase()+k.slice(1)} ${c[k]||0}</button>`).join('');
- $('chips').querySelectorAll('button').forEach(b=>b.onclick=()=>{L.filter=b.dataset.k;renderLogs()})}
-function evHtml(e){const t=new Date(e.t*1000).toLocaleTimeString([], {hour12:false});
- const missed=L.missedFrom!==null&&L.day===L.today&&e.seq>L.missedFrom;
- return `<div class="ev k-${e.kind}${missed?' missed':''}"><time>${t}</time><b>${e.kind}</b><span>${esc(e.text)}</span></div>`}
-function visible(e){const q=$('lsearch').value.trim().toLowerCase();return (L.filter==='all'||e.kind===L.filter)&&(!q||e.text.toLowerCase().includes(q))}
-function renderLogs(){if($('logs').hidden)return;chipBar();const box=$('loglist');
- box.innerHTML=L.all.filter(visible).slice(-4000).map(evHtml).join('')||'<p class="hint">Nothing logged yet.</p>';
- if($('lfollow').checked)box.scrollTop=box.scrollHeight}
-$('lsearch').oninput=renderLogs;
-$('lday').onchange=()=>{L.day=$('lday').value;L.last=-1;L.all=[];fetchLogs()};
-async function fetchLogs(){if(L.loading)return;L.loading=true;
- try{const r=await (await fetch('/api/logs?day='+(L.day||'')+'&since='+L.last,{cache:'no-store'})).json();
-  if(!L.day){L.day=r.day}L.today=r.today;
-  const sel=$('lday');if(sel.options.length!==r.days.length){sel.innerHTML=r.days.map(d=>`<option${d===L.day?' selected':''}>${d}</option>`).join('')}
-  if(r.events.length){L.all.push(...r.events);if(L.all.length>20000)L.all.splice(0,L.all.length-20000);L.last=L.all[L.all.length-1].seq;
-   if($('logs').hidden){unread+=r.events.length;$('lbadge').textContent=unread>999?'999+':unread;$('lbadge').hidden=false}
-   else{const box=$('loglist'),atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<40;
-    if(L.filter==='all'&&!$('lsearch').value&&box.children.length&&box.firstElementChild.className.startsWith('ev')){chipBar();box.insertAdjacentHTML('beforeend',r.events.filter(visible).map(evHtml).join(''));}
-    else renderLogs();
-    if($('lfollow').checked&&atEnd)box.scrollTop=box.scrollHeight}}
- }catch(e){}finally{L.loading=false}}
-fetchLogs();setInterval(()=>{if(L.day===L.today||L.day===null)fetchLogs()},1500);
-// reconnect catch-up
-let lostAt=null,lostSeq=null;
-function linkLost(){if(lostAt===null){lostAt=new Date();lostSeq=L.last}}
-async function linkBack(){if(lostAt===null)return;const since=lostAt,seq=lostSeq;lostAt=null;
- await fetchLogs();const n=L.all.filter(e=>e.seq>seq).length;L.missedFrom=seq;
- $('retext').textContent=`Reconnected. ${n} event${n===1?'':'s'} happened while you were away (since ${since.toLocaleTimeString()}).`;
- $('rebanner').classList.add('on');renderLogs()}
-$('reshow').onclick=()=>{$('rebanner').classList.remove('on');showTab('logs')};$('rehide').onclick=()=>$('rebanner').classList.remove('on');
-// telemetry
-function row(k,v,cls){return `<dt>${k}</dt><dd class="${cls||''}">${v}</dd>`}
-function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-function dur(s){if(s==null)return'–';const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?`${h}h ${m}m`:`${m}m ${s%60}s`}
-async function poll(){
- try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw 0;const s=await r.json();
-  $('link').textContent='online';$('link').className='pill ok';$('mode').textContent=s.mode;linkBack();
-  const nb=$('netbanner');if(s.net&&!s.net.online){nb.classList.add('on');nb.textContent=`NO INTERNET since ${new Date(s.net.since*1000).toLocaleTimeString()} (${dur(s.net.for_s)}). The robot is using its offline brain. Everything is being logged.`}else nb.classList.remove('on');
-  const a=s.arduino,p=s.pi,c=s.camera;let h='';
-  h+=row('Arduino',a.connected?(a.error?'error: '+esc(a.error):'connected'):'not connected',a.connected&&!a.error?'ok':'bad');
-  h+=row('Moving',a.moving==='S'?'stopped':a.moving+' @ speed '+a.speed);
-  h+=row('Last cmd',a.last_cmd?esc(a.last_cmd)+` (${a.last_cmd_age_s}s ago)`:'–');
-  h+=row('Camera',c.ok?c.fps+' fps':c.idle?'off (nobody watching, saves CPU)':esc(c.error||'starting…'),c.ok||c.idle?'ok':'warn');
-  h+=row('CPU temp',p.cpu_temp_c!=null?p.cpu_temp_c+' °C':'–',p.cpu_temp_c>75?'bad':p.cpu_temp_c>65?'warn':'');
-  const uv=p.undervoltage_now?'UNDER-VOLTAGE NOW':p.undervoltage_since_boot?'dipped since boot':'ok';
-  h+=row('Pi power',uv,p.undervoltage_now?'bad':p.undervoltage_since_boot?'warn':'ok');
-  if(s.net)h+=row('Internet',s.net.online?'online':'OFFLINE '+dur(s.net.for_s),s.net.online?'ok':'bad');
-  h+=row('Wi-Fi',p.wifi?`${p.wifi.signal_dbm} dBm (${p.wifi.iface})`:'–',p.wifi&&p.wifi.signal_dbm<-75?'warn':'');
-  h+=row('Load / RAM',`${p.load_1m??'–'} / ${p.mem_used_pct??'–'}%`);
-  h+=row('Uptime',dur(p.uptime_s));
-  h+=row('Battery',esc(s.battery),'');
-  if(s.ears){h+=row('Speech-to-text',esc(s.ears.whisper),s.ears.whisper.startsWith('ok')?'ok':'warn');
-   h+=row('Robot mic',esc(s.ears.robot_mic)+(s.ears.last_heard?'<br>heard: '+esc(s.ears.last_heard.text):''))}
-  if(s.tablet_last)h+=row('Tablet heard',esc(s.tablet_last.text)+(s.tablet_last.command?'':' (no wake word)'));
-  if(!s.instruct)h+=row('Brain','not running (portal only)','warn');
-  const hl=$('httpslink');if(hl&&s.https_port)hl.href='https://'+location.hostname+':'+s.https_port+'/';
-  if(s.llm&&Array.isArray(s.llm))h+=row('LLM',s.llm.map(x=>esc(x.provider)+' '+(x.available?'ok':'resting '+Math.round(x.resting_for_s)+'s')+' ('+x.used_today+' today)').join('<br>'));
-  $('tele').innerHTML=h;
-  $('events').innerHTML=(s.events||[]).slice().reverse().map(e=>`<li>${new Date(e.t*1000).toLocaleTimeString()} ${esc(e.text)}</li>`).join('');
- }catch(e){$('link').textContent='LINK LOST';$('link').className='pill bad';linkLost()}
-}
-poll();setInterval(poll,1000);
-</script></body></html>'''
+# ───────────────────────── APIs: power/modes, prompts, memory, map, guiding, GPS ─────────────────────────
+def _need(mod_fn, what):
+    obj = mod_fn()
+    if obj is None:
+        raise ValueError(f'{what} is not running (install brightly_{what}.py)')
+    return obj
 
 
-# ───────────────────────── tablet ears page ─────────────────────────
-EARS_PAGE = r'''<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Brightly Ears</title>
-<style>
-:root{--bg:#0f1216;--panel:#181d23;--line:#2a313a;--text:#e6e9ee;--muted:#8b95a3;--idle:#5b6573;--listen:#4aa3ff;--hear:#3ecf8e;--think:#f5b041;--talk:#b48cff;--bad:#ff5d5d}
-*{box-sizing:border-box}html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center}
-main{width:100%;max-width:720px;padding:24px 16px;text-align:center}
-.face{width:min(56vw,260px);aspect-ratio:1;border-radius:50%;margin:0 auto 22px;border:6px solid var(--c,var(--idle));display:flex;align-items:center;justify-content:center;gap:18%;transition:border-color .2s}
-.face i{width:14%;aspect-ratio:1;border-radius:50%;background:var(--c,var(--idle));transition:transform .15s,background .2s}
-.face.listening{--c:var(--listen)}.face.hearing{--c:var(--hear)}.face.thinking{--c:var(--think)}.face.talking{--c:var(--talk)}.face.error{--c:var(--bad)}
-.face.hearing i{transform:scaleY(1.35)}.face.thinking i{animation:blink 1s infinite}
-@keyframes blink{50%{transform:scaleY(.15)}}
-h1{font-size:24px;margin:0 0 8px;font-weight:600}
-#heard{color:var(--muted);min-height:1.5em;margin:6px 0}#reply{font-size:22px;min-height:1.5em;margin:6px 0 18px}
-button{background:var(--listen);color:#fff;border:0;border-radius:10px;font:inherit;font-weight:600;padding:12px 22px;cursor:pointer}
-button.off{background:#2a313a}
-.meter{position:relative;height:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;margin:20px auto 8px;max-width:420px;overflow:hidden}
-#lvl{height:100%;width:0;background:var(--hear)}#thr{position:absolute;top:0;bottom:0;width:2px;background:var(--think)}
-label{color:var(--muted);font-size:14px;display:flex;gap:10px;align-items:center;justify-content:center}
-.hint{color:var(--muted);font-size:14px}a{color:var(--listen)}
-</style></head><body><main>
-<div id="face" class="face"><i></i><i></i></div>
-<h1 id="state">Tap Start so Brightly can listen</h1>
-<p id="heard"></p><p id="reply"></p>
-<button id="start">Start listening</button>
-<div class="meter"><div id="lvl"></div><div id="thr"></div></div>
-<label>Sensitivity <input type="range" id="sens" min="1" max="10" value="6"></label>
-<p class="hint">Say <b>"Rover, …"</b> or <b>"Brightly, …"</b> then the instruction. Keep this page open and in front; the screen stays on.<br>
-<a href="/">← operator portal</a></p>
-</main>
-<script>
-const $=id=>document.getElementById(id);
-const PRE_S=0.3,END_S=0.8,MAX_S=10,MIN_LOUD_S=0.25,START_S=0.1;
-let ctx=null,node=null,stream=null,wake=null,on=false,busy=false,sending=false;
-let noise=0.01,speaking=false,loudRun=0,loudTotal=0,lastLoud=0,buf=[],bufLen=0,pre=[],preLen=0;
-function state(cls,text){$('face').className='face '+cls;$('state').textContent=text}
-function reset(){speaking=false;loudRun=0;loudTotal=0;buf=[];bufLen=0}
-function wav(chunks,len,rate){
- const all=new Float32Array(len);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
- const ratio=rate/16000,n=Math.floor(all.length/ratio),pcm=new Int16Array(n);
- for(let i=0;i<n;i++){let a=0,s=Math.floor(i*ratio),e=Math.min(all.length,Math.floor((i+1)*ratio));for(let j=s;j<e;j++)a+=all[j];pcm[i]=Math.max(-1,Math.min(1,a/Math.max(1,e-s)))*32767}
- const b=new ArrayBuffer(44+pcm.length*2),v=new DataView(b),w=(p,t)=>{for(let i=0;i<t.length;i++)v.setUint8(p+i,t.charCodeAt(i))};
- w(0,'RIFF');v.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
- v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,pcm.length*2,true);
- new Int16Array(b,44).set(pcm);return b}
-async function send(chunks,len,rate){
- sending=true;state('thinking','Thinking…');
- let r;try{r=await (await fetch('/api/hear',{method:'POST',headers:{'Content-Type':'audio/wav','X-Brightly':'1'},body:wav(chunks,len,rate)})).json()}
- catch(e){r={ok:false,error:e.message}}
- if(!r.ok){$('heard').textContent='Problem: '+(r.error||'unknown');}
- else if(r.reply!==undefined){$('heard').textContent='Heard: “'+r.heard+'”';$('reply').textContent=r.reply||'(done)'}
- else if(r.heard){$('heard').textContent='Heard: “'+r.heard+'” — '+r.ignored}
- sending=false;if(on)state(busy?'talking':'listening',busy?'Talking…':'Listening');
-}
-function process(e){
- const d=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(const x of d)sum+=x*x;
- const rms=Math.sqrt(sum/d.length),dur=d.length/ctx.sampleRate,now=ctx.currentTime;
- const sens=+$('sens').value,thr=Math.max(0.003,noise*(1.4+(10-sens)*0.55));
- $('lvl').style.width=Math.min(100,rms/0.1*100)+'%';$('thr').style.left=Math.min(100,thr/0.1*100)+'%';
- if(busy||sending){reset();pre=[];preLen=0;return}
- if(!speaking){noise=rms<noise?noise*0.9+rms*0.1:noise*0.998+rms*0.002}
- const loud=rms>thr;
- if(!speaking){pre.push(d);preLen+=d.length;while(preLen>PRE_S*ctx.sampleRate&&pre.length>1)preLen-=pre.shift().length;
-  loudRun=loud?loudRun+dur:0;
-  if(loudRun>=START_S){speaking=true;buf=pre;bufLen=preLen;pre=[];preLen=0;loudTotal=loudRun;lastLoud=now;state('hearing','Hearing you…')}
-  return}
- buf.push(d);bufLen+=d.length;if(loud){lastLoud=now;loudTotal+=dur}
- if(now-lastLoud>END_S||bufLen>MAX_S*ctx.sampleRate){const c=buf,l=bufLen,lt=loudTotal;reset();
-  if(lt>=MIN_LOUD_S)send(c,l,ctx.sampleRate);else state('listening','Listening')}
-}
-async function keepAwake(){try{if(on&&navigator.wakeLock&&document.visibilityState==='visible')wake=await navigator.wakeLock.request('screen')}catch(e){}}
-document.addEventListener('visibilitychange',keepAwake);
-async function start(){
- if(!window.isSecureContext||!navigator.mediaDevices){state('error','The mic needs the https page');
-  $('heard').innerHTML='Open <a href="https://'+location.hostname+':8443/ears">https://'+location.hostname+':8443/ears</a> and accept the certificate warning once.';return}
- try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
- catch(e){state('error','Microphone blocked');$('heard').textContent=e.message;return}
- ctx=new (window.AudioContext||window.webkitAudioContext)();
- node=ctx.createScriptProcessor(2048,1,1);node.onaudioprocess=process;
- ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination);
- on=true;reset();$('start').textContent='Stop listening';$('start').className='off';state('listening','Listening');keepAwake();
-}
-function stop(){on=false;reset();if(node)node.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)ctx.close();
- ctx=node=stream=null;if(wake){wake.release();wake=null}$('start').textContent='Start listening';$('start').className='';state('','Stopped. Tap Start to listen')}
-$('start').onclick=()=>on?stop():start();
-async function poll(){try{const r=await (await fetch('/api/busy',{cache:'no-store'})).json();const was=busy;busy=r.busy;
- if(on&&!sending&&busy!==was)state(busy?'talking':'listening',busy?'Talking…':'Listening')}catch(e){}}
-setInterval(poll,300);
-</script></body></html>'''
+def _api_state(p, q):
+    st = _need(_state, 'state')
+    out = st.get()
+    out['alerts'] = st.alerts[-10:]
+    return out
+
+
+def _api_state_set(p, d):
+    st = _need(_state, 'state')
+    changes = {k: d[k] for k in ('power', 'mode', 'voice_engine', 'crisis_scan', 'crisis_scan_s') if k in d}
+    applied = st.update(source='portal', **changes)
+    if applied:
+        blog('system', f'[portal] settings changed: {applied}')
+    out = st.get()
+    out['ok'] = True
+    return out
+
+
+def _api_prompt_set(p, d):
+    st = _need(_state, 'state')
+    mode = d.get('mode')
+    text = st.reset_persona(mode) if d.get('reset') else st.set_persona(mode, d.get('text', ''))
+    blog('system', f'[portal] {mode} personality prompt {"reset" if d.get("reset") else "edited"}')
+    return {'ok': True, 'mode': mode, 'text': text}
+
+
+def _api_prompt_preview(p, q):
+    mode = q.get('mode') or None
+    if p.preview_fn is None:
+        st = _state()
+        return {'text': (st.persona(mode) if st else '') +
+                        '\n\n(Memory, places and the command rules are added by the brain; start the '
+                        'robot with start_rover.sh to see the full prompt.)'}
+    return {'text': p.preview_fn(mode)}
+
+
+def _api_memory(p, q):
+    return {'items': _need(_state, 'state').list_memory()}
+
+
+def _api_memory_set(p, d):
+    st = _need(_state, 'state')
+    act = d.get('action')
+    if act == 'add':
+        item = st.add_memory(d.get('text', ''), d.get('category', 'info'), d.get('modes', 'both'), 'portal')
+        blog('system', f'[portal] memory added: {item["text"]}')
+    elif act == 'update':
+        item = st.update_memory(d['id'], **{k: d[k] for k in ('text', 'category', 'modes', 'enabled') if k in d})
+    elif act == 'delete':
+        st.delete_memory(d['id'])
+        blog('system', '[portal] memory deleted')
+    elif act == 'import':
+        items = d.get('items') or []
+        if d.get('replace'):
+            st.replace_memory(items)
+        else:
+            for it in items:
+                if isinstance(it, dict) and str(it.get('text', '')).strip():
+                    st.add_memory(it['text'], it.get('category', 'info'), it.get('modes', 'both'), 'import',
+                                  it.get('enabled', True) is not False)
+        blog('system', f'[portal] memory imported ({len(items)} items)')
+    else:
+        raise ValueError('action must be add, update, delete or import')
+    return {'ok': True, 'items': st.list_memory()}
+
+
+def _api_map(p, q):
+    return _need(_nav, 'nav').map
+
+
+def _api_map_set(p, d):
+    nav = _need(_nav, 'nav')
+    if nav.active:
+        raise ValueError('stop the guiding before changing the map')
+    m = nav.reset_map() if d.get('reset') else nav.save_map(d.get('map') or {})
+    blog('system', f'[portal] map {"reset to the demo" if d.get("reset") else "saved"}: {m["name"]}')
+    return {'ok': True, 'map': m}
+
+
+def _api_nav(p, q):
+    nav = _need(_nav, 'nav')
+    out = nav.status()
+    g = _gps()
+    out['gps'] = g.status() if g is not None else None
+    return out
+
+
+def _api_nav_set(p, d):
+    nav = _need(_nav, 'nav')
+    act = d.get('action')
+    st = _state()
+    if act in ('go', 'calibrate_run') and st is not None and not st.power:
+        return {'ok': False, 'error': 'the robot is switched OFF'}
+    if act == 'go':
+        ok, msg, place = nav.go(d.get('place', ''))
+        if ok:
+            p.speak(msg)
+        blog('did', f'[portal] guide to {d.get("place")}: {msg}')
+        return {'ok': ok, 'message': msg}
+    if act == 'stop':
+        nav.cancel('stopped from the portal', quiet=True)
+        p.drive.stop('guide stopped')
+        return {'ok': True}
+    if act == 'pose':
+        nav.tracker.set_pose(d['x'], d['y'], d.get('heading'))
+        blog('system', f'[portal] robot position set on the map: {d["x"]:.1f}, {d["y"]:.1f}')
+        return {'ok': True, 'pose': nav.tracker.pose()}
+    if act == 'home':
+        h = nav.map['home']
+        nav.tracker.set_pose(h['x'], h['y'], h.get('heading', 0))
+        return {'ok': True, 'pose': nav.tracker.pose()}
+    if act == 'set_home':
+        pose = nav.tracker.pose()
+        m = dict(nav.map)
+        m['home'] = {'x': pose['x'], 'y': pose['y'], 'heading': pose['heading']}
+        nav.save_map(m)
+        return {'ok': True}
+    if act == 'calibrate_run':
+        ok, msg = nav.calibrate_run(d.get('kind', 'forward'), d.get('seconds', 2))
+        return {'ok': ok, 'message': msg}
+    if act == 'calibrate_set':
+        cal = nav.set_calibration(d.get('kind'), d.get('value'), d.get('seconds'))
+        blog('system', f'[portal] calibration: {cal}')
+        return {'ok': True, 'calibration': cal}
+    raise ValueError('unknown nav action')
+
+
+def _api_gps(p, q):
+    g = _gps()
+    return g.status() if g is not None else {'state': 'not running'}
+
+
+API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
+           'map': _api_map, 'nav': _api_nav, 'gps': _api_gps}
+API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
+            'map': _api_map_set, 'nav': _api_nav_set}
 
 
 # ───────────────────────── entry points ─────────────────────────
-def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=None):
+def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=None, preview=None):
     """Called by rover_brain.py --portal. Shares the brain's serial link and voice.
     instruct: the brain's handle_instruction(text) -> reply (enables the Instruct box and mic)."""
     def send_raw(s):
@@ -1091,7 +1016,7 @@ def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=Non
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
     portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal', instruct=instruct,
-                    is_busy=is_busy)
+                    is_busy=is_busy, preview=preview)
     portal.start_background()
     return portal
 
@@ -1124,6 +1049,11 @@ def main():
         brightly_net.start()
     except Exception as e:
         log(f"internet watch off: {e}")
+    for mod, fn in (('brightly_state', 'get_state'), ('brightly_nav', 'get_nav'), ('brightly_gps', 'start')):
+        try:
+            getattr(__import__(mod), fn)()
+        except Exception as e:
+            log(f"{mod} off: {e}")
     ser = _open_serial()
     lock = threading.Lock()
 
@@ -1131,6 +1061,9 @@ def main():
         with lock:
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
+    nav = _nav()
+    if nav is not None:
+        nav.set_driver(lambda d, lvl: drive.command(d, lvl, auto=True))
     portal = Portal(drive, _speak_standalone, mode='operator (portal only)')
     try:
         portal.serve_forever()

@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""
+BRIGHTLY STATE: the robot's switches, editable prompts and memory, saved on the Pi.
+
+  power   on / off      off = the robot doesn't move, talk or obey (the portal still shows everything)
+  mode    standby       answers questions and guides people (normal personality)
+          crisis        rescue operations: calm, short, safety-first personality; looks for people
+  prompts one personality text per mode, editable in the portal (Brain tab). The command rules
+          ([CMD:...], [VOL:...], [SEE], [GO:...]) are added by the brain and can't be broken by edits.
+  memory  facts the robot should know ("The office room is next to the entrance"), added in the
+          portal (Memory tab) or by voice ("Rover, remember that ..."), used when it answers.
+
+Files:  ~/brightly_data/settings.json   ~/brightly_data/memory.json
+Brain and portal run in the same process and share STATE (no restart needed after edits).
+"""
+import json
+import os
+import re
+import threading
+import time
+import uuid
+
+DATA_DIR = os.path.expanduser(os.environ.get('BRIGHTLY_DATA', '~/brightly_data'))
+MODES = ('standby', 'crisis')
+CATEGORIES = ('info', 'person', 'place', 'rule', 'schedule')
+
+DEFAULT_PERSONAS = {
+    'standby': (
+        "You are Brightly (also called Rover One), a polite and friendly service robot at a school. "
+        "You greet visitors, answer their questions, and guide people to rooms. "
+        "Speak like a courteous assistant: warm, clear and brief. If you don't know something, "
+        "say so honestly and suggest asking the school office."),
+    'crisis': (
+        "You are Brightly (also called Rover One), a rescue assistant robot in an emergency. "
+        "Stay calm and reassuring. Use short, simple sentences. Ask if the person is hurt, tell them "
+        "help is coming, and give clear safety steps: stay low if there is smoke, move away from "
+        "danger, do not use lifts, follow the exit signs. Never promise what you cannot do."),
+}
+
+DEFAULT_SETTINGS = {
+    'power': True,
+    'mode': 'standby',
+    'voice_engine': 'piper',          # piper = natural voice, espeak = instant robotic voice
+    'crisis_scan': True,              # in crisis mode, look for people with the camera
+    'crisis_scan_s': 15,
+    'personas': dict(DEFAULT_PERSONAS),
+}
+
+
+def _atomic_write(path, data):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _load(path, default):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _words(text):
+    return set(w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2) - _STOP
+
+
+_STOP = {'the', 'and', 'for', 'you', 'your', 'are', 'was', 'with', 'that', 'this', 'what', 'where',
+         'who', 'how', 'can', 'please', 'tell', 'about', 'there', 'have', 'has', 'his', 'her', 'its',
+         'from', 'our', 'any', 'some', 'when', 'will', 'would', 'could', 'should', 'into', 'room'}
+
+
+class State:
+    def __init__(self):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        self._lock = threading.RLock()
+        self._listeners = []
+        self.settings_path = os.path.join(DATA_DIR, 'settings.json')
+        self.memory_path = os.path.join(DATA_DIR, 'memory.json')
+        s = _load(self.settings_path, {})
+        self.s = json.loads(json.dumps(DEFAULT_SETTINGS))
+        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k != 'personas'})
+        self.s['personas'].update({m: t for m, t in (s.get('personas') or {}).items()
+                                   if m in MODES and isinstance(t, str) and t.strip()})
+        if self.s['mode'] not in MODES:
+            self.s['mode'] = 'standby'
+        self.memory = [m for m in _load(self.memory_path, []) if isinstance(m, dict) and m.get('text')]
+        self.alerts = []               # recent alerts for the portal (person seen, GPS flags...)
+
+    # ---- settings ----
+    @property
+    def power(self):
+        return bool(self.s['power'])
+
+    @property
+    def mode(self):
+        return self.s['mode']
+
+    def get(self):
+        with self._lock:
+            out = json.loads(json.dumps(self.s))
+        out['default_personas'] = DEFAULT_PERSONAS
+        out['memory_count'] = len(self.memory)
+        return out
+
+    def on_change(self, fn):
+        """fn(changes: dict, source: str) is called after power/mode/voice/... change."""
+        self._listeners.append(fn)
+
+    def update(self, source='portal', **changes):
+        applied = {}
+        with self._lock:
+            for k, v in changes.items():
+                if k == 'power':
+                    v = bool(v)
+                elif k == 'mode':
+                    v = str(v).lower()
+                    if v not in MODES:
+                        raise ValueError(f'unknown mode {v!r}')
+                elif k == 'voice_engine':
+                    if v not in ('piper', 'espeak'):
+                        raise ValueError('voice_engine must be piper or espeak')
+                elif k == 'crisis_scan':
+                    v = bool(v)
+                elif k == 'crisis_scan_s':
+                    v = max(5, min(120, int(v)))
+                else:
+                    continue
+                if self.s.get(k) != v:
+                    self.s[k] = v
+                    applied[k] = v
+            if applied:
+                _atomic_write(self.settings_path, self.s)
+        for fn in list(self._listeners):
+            if applied:
+                try:
+                    fn(applied, source)
+                except Exception as e:
+                    print(f"  [state] listener error: {e}", flush=True)
+        return applied
+
+    # ---- prompts ----
+    def persona(self, mode=None):
+        return self.s['personas'].get(mode or self.mode) or DEFAULT_PERSONAS['standby']
+
+    def set_persona(self, mode, text):
+        if mode not in MODES:
+            raise ValueError(f'unknown mode {mode!r}')
+        text = (text or '').strip()[:4000] or DEFAULT_PERSONAS[mode]
+        with self._lock:
+            self.s['personas'][mode] = text
+            _atomic_write(self.settings_path, self.s)
+        return text
+
+    def reset_persona(self, mode):
+        return self.set_persona(mode, DEFAULT_PERSONAS[mode])
+
+    # ---- memory ----
+    def _save_memory(self):
+        _atomic_write(self.memory_path, self.memory)
+
+    def list_memory(self):
+        with self._lock:
+            return [dict(m) for m in self.memory]
+
+    def add_memory(self, text, category='info', modes='both', source='portal', enabled=True):
+        text = ' '.join(str(text).split())[:600]
+        if not text:
+            raise ValueError('empty memory')
+        item = {'id': uuid.uuid4().hex[:10], 'text': text,
+                'category': category if category in CATEGORIES else 'info',
+                'modes': modes if modes in ('both',) + MODES else 'both',
+                'enabled': bool(enabled), 'source': source, 'created': round(time.time())}
+        with self._lock:
+            self.memory.append(item)
+            self._save_memory()
+        return item
+
+    def update_memory(self, mid, **fields):
+        with self._lock:
+            for m in self.memory:
+                if m['id'] == mid:
+                    if 'text' in fields:
+                        t = ' '.join(str(fields['text']).split())[:600]
+                        if t:
+                            m['text'] = t
+                    if fields.get('category') in CATEGORIES:
+                        m['category'] = fields['category']
+                    if fields.get('modes') in ('both',) + MODES:
+                        m['modes'] = fields['modes']
+                    if 'enabled' in fields:
+                        m['enabled'] = bool(fields['enabled'])
+                    m['updated'] = round(time.time())
+                    self._save_memory()
+                    return dict(m)
+        raise KeyError(mid)
+
+    def delete_memory(self, mid):
+        with self._lock:
+            before = len(self.memory)
+            self.memory = [m for m in self.memory if m['id'] != mid]
+            if len(self.memory) == before:
+                raise KeyError(mid)
+            self._save_memory()
+
+    def replace_memory(self, items):
+        """Import: list of {text, category?, modes?, enabled?}."""
+        clean = []
+        for it in items:
+            if isinstance(it, dict) and str(it.get('text', '')).strip():
+                clean.append({'id': it.get('id') or uuid.uuid4().hex[:10],
+                              'text': ' '.join(str(it['text']).split())[:600],
+                              'category': it.get('category') if it.get('category') in CATEGORIES else 'info',
+                              'modes': it.get('modes') if it.get('modes') in ('both',) + MODES else 'both',
+                              'enabled': it.get('enabled', True) is not False,
+                              'source': it.get('source', 'import'),
+                              'created': it.get('created') or round(time.time())})
+        with self._lock:
+            self.memory = clean
+            self._save_memory()
+        return len(clean)
+
+    def forget(self, about):
+        """Voice 'forget ...': delete the memory that best matches. Returns its text or None."""
+        q = _words(about)
+        best, score = None, 0
+        with self._lock:
+            for m in self.memory:
+                s = len(q & _words(m['text']))
+                if s > score:
+                    best, score = m, s
+        if best and score >= max(1, min(2, len(q))):
+            self.delete_memory(best['id'])
+            return best['text']
+        return None
+
+    def memory_for_prompt(self, query, mode=None, max_chars=2500):
+        """Enabled memories for this mode; if too many, the ones sharing most words with the query."""
+        mode = mode or self.mode
+        with self._lock:
+            items = [m for m in self.memory if m.get('enabled', True) and m.get('modes', 'both') in ('both', mode)]
+        if not items:
+            return ''
+        if sum(len(m['text']) + 3 for m in items) > max_chars:
+            q = _words(query or '')
+            items.sort(key=lambda m: (-len(q & _words(m['text'])), -m.get('created', 0)))
+        out, used = [], 0
+        for m in items:
+            line = '- ' + m['text']
+            if used + len(line) + 1 > max_chars:
+                break
+            out.append(line)
+            used += len(line) + 1
+        return '\n'.join(out)
+
+    # ---- alerts (shown on the portal) ----
+    def alert(self, text, kind='info'):
+        with self._lock:
+            self.alerts.append({'t': time.time(), 'text': text, 'kind': kind})
+            del self.alerts[:-20]
+
+
+STATE = None
+
+
+def get_state():
+    """The shared State (created on first use)."""
+    global STATE
+    if STATE is None:
+        STATE = State()
+    return STATE
+
+
+# ───────────────────────── voice/typed commands about memory ─────────────────────────
+_REMEMBER = re.compile(r"^\s*(?:please\s+)?(?:remember|note|memorise|memorize)\s+(?:that\s+)?(.{4,})$", re.I)
+_FORGET = re.compile(r"^\s*(?:please\s+)?(?:forget|delete (?:the )?memory)\s+(?:about\s+|that\s+)?(.{3,})$", re.I)
+_RECALL = re.compile(r"\bwhat do you (?:remember|know)\b|\bwhat(?:'s| is) in your memory\b", re.I)
+
+
+def memory_command(text, state=None, source='voice'):
+    """Returns the robot's reply if `text` was a memory command, else None."""
+    st = state or get_state()
+    m = _REMEMBER.match(text)
+    if m:
+        fact = m.group(1).strip().rstrip('.!')
+        fact = fact[0].upper() + fact[1:]
+        st.add_memory(fact + '.', source=source)
+        return "Okay, I'll remember that."
+    m = _FORGET.match(text)
+    if m:
+        gone = st.forget(m.group(1))
+        return "Okay, I've forgotten that." if gone else "I don't have a memory about that."
+    if _RECALL.search(text):
+        mems = [x for x in st.list_memory() if x.get('enabled', True)]
+        if not mems:
+            return "My memory is empty. You can teach me things in the portal or say: remember that ..."
+        sample = '; '.join(x['text'].rstrip('.') for x in mems[:3])
+        more = f" and {len(mems) - 3} more things" if len(mems) > 3 else ''
+        return f"I remember: {sample}{more}."
+    return None

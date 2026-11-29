@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """
-ROVER-1 BRAIN v6.0
-Changes from v5.4:
+ROVER-1 BRAIN v7 (Brightly)
+v7 (2026-11-29):
+  - Power on/off and modes (standby = answers & guides, crisis = rescue) from the portal or by voice
+  - Personality prompt per mode editable in the portal; command rules stay fixed underneath
+  - Memory: facts from the portal or "remember that ..." are used in answers ("forget ...")
+  - Guiding: "take me to the office room" plans a route on the map and drives it (brightly_nav)
+  - GPS (brightly_gps) and the "driving but not moving" check; crisis mode looks for people
+  - Voice: loads in the background, says the first words sooner, optional instant eSpeak voice
+v6 notes:
   - Vision: subprocess architecture — calls vision_worker.py in Coral env
             (no picamera2/pycoral imports needed in this file)
   - Vision: uses rpicam-still (no libcamera python dependency)
@@ -151,9 +158,10 @@ COMMON_LLM_REPLIES = [
     "I don't see anything clearly right now.",
 ]
 
-SYSTEM_PROMPT = """You are ROVER-1, a friendly wheeled robot.
+PERSONA_DEFAULT = "You are ROVER-1, a friendly wheeled robot."
 
-End every reply with EXACTLY ONE tag:
+# The command rules: always added after the (editable) personality, never edited in the portal.
+TAG_RULES = """End every reply with EXACTLY ONE tag:
   [CMD:SPEED:DIR:SECS]  for movement
   [VOL:ACTION]          for volume (ONLY when user explicitly asks about volume/sound)
   [SEE]                 for vision (ONLY when user asks what you see)
@@ -185,7 +193,9 @@ ROVER-1: Hello there, human! [CMD:NORMAL:S:0]
 Human: what do you see
 ROVER-1: Let me look! [SEE]
 
-ONE short sentence. ALWAYS include the tag."""
+Keep replies short: one or two sentences. ALWAYS include the tag."""
+
+SYSTEM_PROMPT = PERSONA_DEFAULT + "\n\n" + TAG_RULES
 
 # Strict volume keywords — must be the explicit phrasing only
 VOL_PHRASES_STRICT = {
@@ -221,6 +231,13 @@ CONTINUOUS_PHRASES = ['until i say', 'keep going', 'keep moving',
                       "don't stop", 'nonstop', 'forever', 'continuously']
 EMERGENCY_STOP = {'S', 'STOP', 'HALT', 'FREEZE', 'BRAKE'}
 SPEAK_ENABLED = True
+
+# v7 shared parts (set in main; None = feature not available)
+_STATE = None          # brightly_state: power, mode, prompts, memory
+_NAV = None            # brightly_nav: map, position, guiding
+_GPS = None            # brightly_gps
+_SER = None
+_frame_provider = None # portal camera -> fresh JPEG path for the Coral worker
 
 
 # ─────────────────────────────────────────────
@@ -276,8 +293,14 @@ def capture_and_detect():
     if not VISION_ENABLED:
         return []
     try:
+        frame = None
+        if _frame_provider is not None:
+            try:
+                frame = _frame_provider()      # the portal owns the camera: use its newest frame
+            except Exception:
+                frame = None
         result = subprocess.run(
-            [CORAL_PYTHON, VISION_WORKER],
+            [CORAL_PYTHON, VISION_WORKER] + (['--image', frame] if frame else []),
             capture_output=True, timeout=30, text=True
         )
         reason = ' '.join(l[7:].strip() for l in result.stderr.splitlines()
@@ -410,7 +433,12 @@ def _piper_sentences(sentences, timeout_first=20):
 
 
 def _split_sentences(text):
-    return [x for x in re.split(r'(?<=[.!?])\s+', text.strip()) if x.strip()] or [text]
+    parts = [x for x in re.split(r'(?<=[.!?])\s+', text.strip()) if x.strip()] or [text]
+    if len(parts[0]) > 50:          # long first sentence: speak up to the first comma first
+        m = re.match(r'^(.{12,}?[,;:])\s+(.+)$', parts[0])
+        if m:
+            parts = [m.group(1), m.group(2)] + parts[1:]
+    return parts
 
 
 def _read_wav(path):
@@ -486,6 +514,7 @@ def _speak_fast(clean, cached):
 
 def _piper_to_file(text, path):
     """Make a cached clip with the loaded Piper (no playing)."""
+    global _piper_ok
     if _piper_ok is False:
         return False
     sentences = _split_sentences(text)
@@ -495,7 +524,7 @@ def _piper_to_file(text, path):
                 if not _piper_start():
                     return False
             chunks, params = [], None
-            for wav in _piper_sentences(sentences, timeout_first=60):
+            for wav in _piper_sentences(sentences, timeout_first=30):
                 params, frames = _read_wav(wav)
                 chunks.append(frames)
             _save_wav(path, params, chunks)
@@ -505,6 +534,8 @@ def _piper_to_file(text, path):
                 _piper_proc.kill()
             except Exception:
                 pass
+            if _piper_ok is None:
+                _piper_ok = False          # never worked: don't keep waiting on every phrase
             return False
 
 
@@ -514,7 +545,7 @@ def _piper_warm():
     with _piper_lock:
         try:
             if _piper_start():
-                for wav in _piper_sentences(['Ready.'], timeout_first=90):
+                for wav in _piper_sentences(['Ready.'], timeout_first=45):
                     _read_wav(wav)
                 _piper_ok = True
         except Exception as e:
@@ -545,12 +576,20 @@ def voice_check():
         print("  Piper not found — voice disabled.")
         SPEAK_ENABLED = False
         return
-    print(f"  Voice: ready ({os.path.basename(PIPER_VOICE)}), loading it into memory...")
+    print(f"  Voice: {os.path.basename(PIPER_VOICE)} (loading in the background; robot is usable now)")
     os.makedirs(CACHE_DIR, exist_ok=True)
+    threading.Thread(target=_voice_background_setup, daemon=True).start()
+
+
+def _voice_background_setup():
+    t0 = time.time()
     _piper_warm()
+    build_voice_cache(background=True)
+    _log_only('system', f'[voice] ready in {time.time() - t0:.1f}s '
+                        f'({"loaded once, fast" if _piper_ok else "slower one-process-per-reply way"})')
 
 
-def build_voice_cache():
+def build_voice_cache(background=False):
     if not SPEAK_ENABLED:
         return
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -558,14 +597,22 @@ def build_voice_cache():
     for _, (reply, _) in QUICK_COMMANDS:
         phrases.add(reply)
     phrases.update(COMMON_LLM_REPLIES)
-
-    print(f"  Caching {len(phrases)} voice clips", end='', flush=True)
-    cached = 0
-    for p in phrases:
+    todo = [p for p in phrases if not os.path.isfile(_cache_path(p))]
+    if not background:
+        print(f"  Caching {len(phrases)} voice clips", end='', flush=True)
+    cached = len(phrases) - len(todo)
+    for p in todo:
+        if background:
+            while not _speech_q.empty() or _speaking.is_set():   # real speech goes first
+                time.sleep(0.2)
         if precache_phrase(p):
             cached += 1
-            print('.', end='', flush=True)
-    print(f" {cached}/{len(phrases)} ready.")
+            if not background:
+                print('.', end='', flush=True)
+    if not background:
+        print(f" {cached}/{len(phrases)} ready.")
+    elif todo:
+        _log_only('system', f'[voice] recorded {len(todo)} new stock phrases ({cached}/{len(phrases)} ready)')
 
 
 # STREAMING-VOICE v1
@@ -635,13 +682,44 @@ def _speak_stream(clean, cached, rate):
         os.replace(tmp, cached)
 
 
+ESPEAK_VOICE = os.environ.get('BRIGHTLY_ESPEAK_VOICE', 'en-us+m3')
+_espeak_warned = False
+
+
+def _espeak_bin():
+    return shutil.which('espeak-ng') or shutil.which('espeak')
+
+
+def _speak_espeak(text):
+    """Instant robotic voice (no neural model): starts in ~0.1 s."""
+    p1 = subprocess.Popen([_espeak_bin(), '-v', ESPEAK_VOICE, '-s', '165', '-p', '40', '--stdout', text],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p2 = subprocess.Popen(['aplay', '-q'], stdin=p1.stdout, stderr=subprocess.DEVNULL)
+    p1.stdout.close()
+    p2.wait(timeout=120)
+    p1.wait(timeout=5)
+
+
+def _voice_engine():
+    global _espeak_warned
+    engine = _STATE.s.get('voice_engine', 'piper') if _STATE is not None else 'piper'
+    if engine == 'espeak' and not _espeak_bin():
+        if not _espeak_warned:
+            print("  [voice] instant voice needs eSpeak: sudo apt install -y espeak-ng  (using Piper)")
+            _espeak_warned = True
+        return 'piper'
+    return engine
+
+
 def _speech_loop():
     rate = _voice_rate()
     while True:
         clean, cached, ticket = _speech_q.get()
         _speaking.set()
         try:
-            if os.path.isfile(cached):
+            if _voice_engine() == 'espeak':
+                _speak_espeak(clean)
+            elif os.path.isfile(cached):
                 subprocess.run(['aplay', '-q', cached], timeout=30)
             elif not _speak_fast(clean, cached):
                 _speak_stream(clean, cached, rate)
@@ -655,9 +733,12 @@ def _speech_loop():
                 _speaking.clear()
 
 
-def speak(text):
+def speak(text, force=False):
+    """Queue text to be spoken. When the robot is switched OFF only force=True speaks."""
     global _speech_started
     if not SPEAK_ENABLED or not text or _muted:
+        return None
+    if not force and _STATE is not None and not _STATE.power:
         return None
     clean = re.sub(r'\[.*?\]', '', text).strip()
     if not clean:
@@ -746,8 +827,15 @@ def start_keepalive(ser):
         threading.Thread(target=_keepalive_loop, args=(ser,), daemon=True).start()
 
 
+def _nav_note(direction, level):
+    if _NAV is not None:
+        _NAV.note_motor(direction, level)
+
+
 def send_to_arduino(ser, speed_char, direction):
+    lvl = int(speed_char) if str(speed_char).isdigit() else 6
     if ser is None:
+        _nav_note(direction, lvl)          # no Arduino: the map runs as a simulation
         return
     with _ser_lock:
         ser.reset_input_buffer()
@@ -756,6 +844,7 @@ def send_to_arduino(ser, speed_char, direction):
             time.sleep(0.12)
             ser.reset_input_buffer()
         ser.write(direction.encode())
+        _nav_note(direction, lvl)
         if direction == 'S':
             _moving.clear()
         else:
@@ -764,6 +853,8 @@ def send_to_arduino(ser, speed_char, direction):
 
 
 def execute_movement(ser, speed, direction, secs):
+    if _NAV is not None and _NAV.active:
+        _NAV.cancel('manual movement', quiet=True)   # a direct command overrides guiding
     sc = SPEED_MAP.get(speed, '6')
     if direction == 'SP':
         send_to_arduino(ser, '9', 'L')
@@ -828,7 +919,23 @@ def warmup_server():
 # CLOUD LLM (Gemini -> NVIDIA key swap, software/llm), local llama-server as backup
 # ─────────────────────────────────────────────
 CLOUD_LLM = None
-_TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
+_TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL|GO):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
+
+
+def build_system_prompt(user_message='', local=False, mode=None):
+    """Personality for the current mode (editable in the portal) + memory + places + fixed rules."""
+    parts = [(_STATE.persona(mode) if _STATE is not None else PERSONA_DEFAULT).strip()]
+    if _STATE is not None:
+        mem = _STATE.memory_for_prompt(user_message, mode=mode, max_chars=450 if local else 2500)
+        if mem:
+            parts.append("Things you know (use them when they help; don't recite them):\n" + mem)
+    if _NAV is not None and _NAV.places():
+        names = ', '.join(_NAV.place_names()[:30])
+        parts.append(f"You can guide people to these places: {names}. If someone asks you to take or "
+                     f"guide them to one of them, answer briefly and use the tag [GO:place name] "
+                     f"instead of a CMD tag.")
+    parts.append(TAG_RULES)
+    return '\n\n'.join(parts)
 
 
 def init_cloud_llm():
@@ -880,7 +987,7 @@ def _net_changed(online):
 
 def _ask_cloud(user_message, history):
     from brightly_llm import AllProvidersFailed
-    msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    msgs = [{"role": "system", "content": build_system_prompt(user_message)}]
     for turn in history[-4:]:
         msgs.append({"role": "user", "content": turn['user']})
         msgs.append({"role": "assistant", "content": turn['bot']})
@@ -906,7 +1013,7 @@ def ask_llm(user_message, history):
             return text
         if _net is not None:
             _net.check_now()            # cloud failed: is the internet gone?
-    prompt = SYSTEM_PROMPT + "\n\n"
+    prompt = build_system_prompt(user_message, local=True) + "\n\n"
     for turn in history[-2:]:
         prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
     prompt += f"Human: {user_message}\nROVER-1:"
@@ -1174,6 +1281,17 @@ _brain_lock = threading.Lock()
 _history = []
 
 
+_WAKE_WORDS = re.compile(r"\b(wake up|turn on|power on|switch on|robot on|start up)\b", re.I)
+_SLEEP_WORDS = re.compile(r"\b(go to sleep|turn off|power off|switch off|robot off)\b", re.I)
+_MODE_WORDS = re.compile(r"\b(crisis|emergency|rescue|standby|normal|guide|guiding)\s+mode\b", re.I)
+
+
+def _strip_wake(text):
+    """'Rover, take me to ...' -> 'take me to ...' (typed or heard)."""
+    out = re.sub(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:rover(?:\s+one)?|brightly)[\s,.!:;-]+", '', text, flags=re.I)
+    return out.strip() or text
+
+
 def handle_instruction(ser, user_input, source='console'):
     """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
     global _history
@@ -1182,45 +1300,187 @@ def handle_instruction(ser, user_input, source='console'):
             print(f"\nYou ({source}): {user_input}")
         else:
             _log_only('heard', f"You (console): {user_input}")
-        words = re.sub(r'[^\w ]', '', user_input).strip().upper()
-        if words in EMERGENCY_STOP:
-            execute_movement(ser, 'NORMAL', 'S', 0)
-            speak("Stopped!"); print("Emergency stop.")
-            reply = "Stopped!"
-        else:
-            t0 = time.time()
-            quick = match_quick(user_input)
-            if quick:
-                reply, action = quick
-                dispatch(ser, user_input, reply, [(action, "quick command")])
-                print(f"  ({time.time()-t0:.3f}s)  <- instant")
-            else:
-                print("ROVER-1: ...", end='\r', flush=True)
-                llm_reply = ask_llm(user_input, _history)
-                action_source_pairs = resolve_actions(user_input, llm_reply)
-                clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
-                print(f"  ({time.time()-t0:.1f}s)")
-                reply = clean or llm_reply
-        _history.append({'user': user_input, 'bot': reply})
-        _history = _history[-8:]
+        try:
+            reply = _run_instruction(ser, user_input, source)
+        except Exception as e:
+            print(f"  [error while handling that: {type(e).__name__}: {e}]")
+            reply = "Sorry, something went wrong."
+            speak(reply)
+        if reply:
+            _history.append({'user': user_input, 'bot': reply})
+            _history = _history[-8:]
         if source != 'console':
             sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
         return reply
 
 
+def _say(ser, user_input, reply):
+    dispatch(ser, user_input, reply, [(None, 'brain')])
+    return reply
+
+
+def _run_instruction(ser, user_input, source):
+    text = _strip_wake(user_input)
+    words = re.sub(r'[^\w ]', '', text).strip().upper()
+
+    # stop always works, even when switched off
+    if words in EMERGENCY_STOP:
+        execute_movement(ser, 'NORMAL', 'S', 0)
+        speak("Stopped!", force=True); print("Emergency stop.")
+        return "Stopped!"
+
+    # power
+    if _STATE is not None and not _STATE.power:
+        if _WAKE_WORDS.search(text):
+            _STATE.update(power=True, source=source)          # the listener says "I'm awake"
+            return "I'm awake."
+        print("  [robot is OFF: ignored. Turn it on in the portal or say 'wake up'.]")
+        return ''
+    if _STATE is not None and _SLEEP_WORDS.search(text):
+        _STATE.update(power=False, source=source)
+        return "Going to sleep."
+
+    # modes
+    m = _MODE_WORDS.search(text)
+    if _STATE is not None and m:
+        mode = 'crisis' if m.group(1).lower() in ('crisis', 'emergency', 'rescue') else 'standby'
+        if mode != _STATE.mode:
+            _STATE.update(mode=mode, source=source)           # the listener announces it
+            return "Crisis mode." if mode == 'crisis' else "Standby mode."
+        return _say(ser, user_input, f"I'm already in {mode} mode.")
+
+    # memory: "remember that ...", "forget ...", "what do you remember"
+    if _STATE is not None:
+        import brightly_state
+        reply = brightly_state.memory_command(text, _STATE, source=source)
+        if reply:
+            print(f"  [memory] {reply} ({len(_STATE.memory)} items)")
+            return _say(ser, user_input, reply)
+
+    # guiding: "take me to the office room", "where is the library"
+    if _NAV is not None:
+        import brightly_nav
+        intent = brightly_nav.parse_nav_intent(text)
+        if intent:
+            kind, what = intent
+            place = _NAV.match_place(what)
+            if place and kind == 'where':
+                return _say(ser, user_input, _NAV.describe(place) + f" Say: take me to the {place['name']}.")
+            if place and kind == 'go':
+                ok, msg, _ = _NAV.go(place)
+                print(f"  [nav] {'guiding to the ' + place['name'] if ok else msg}")
+                return _say(ser, user_input, msg)
+            # unknown place: the LLM answers (it has the list of known places)
+
+    t0 = time.time()
+    quick = match_quick(text)
+    if quick:
+        reply, action = quick
+        dispatch(ser, user_input, reply, [(action, "quick command")])
+        print(f"  ({time.time()-t0:.3f}s)  <- instant")
+        return reply
+
+    print("ROVER-1: ...", end='\r', flush=True)
+    llm_reply = ask_llm(text, _history) or ''
+    go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
+    if go:
+        llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
+    action_source_pairs = resolve_actions(text, llm_reply)
+    clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
+    print(f"  ({time.time()-t0:.1f}s)")
+    if go and _NAV is not None:
+        ok, msg, place = _NAV.go(go[0].strip())
+        print(f"  [nav] {'guiding to the ' + place['name'] if ok else msg}")
+        if not ok:
+            speak(msg)
+    return clean or llm_reply
+
+
+# ---- reactions to the portal's switches, guiding events and crisis scanning ----
+def _on_state_change(changes, source):
+    if 'power' in changes:
+        if changes['power']:
+            print(f"\n  [state] robot switched ON ({source})")
+            speak("I'm awake.", force=True)
+        else:
+            execute_movement(_SER, 'NORMAL', 'S', 0)
+            print(f"\n  [state] robot switched OFF ({source}): no moving, talking or obeying")
+            speak("Going to sleep.", force=True)
+    if 'mode' in changes:
+        if changes['mode'] == 'crisis':
+            print(f"\n  [state] CRISIS MODE ({source})")
+            speak("Crisis mode. I am here to help. Please stay calm.")
+        else:
+            print(f"\n  [state] standby mode ({source})")
+            speak("Back to standby mode.")
+    if 'voice_engine' in changes:
+        print(f"\n  [state] voice: {changes['voice_engine']}")
+
+
+def _nav_event(kind, text):
+    if kind == 'arrived':
+        print(f"\n  [nav] arrived at the {text}")
+        speak(f"Here we are: the {text}.")
+    elif kind == 'cancelled':
+        print(f"\n  [nav] guiding stopped ({text})")
+    elif kind == 'error':
+        print(f"\n  [nav] problem while guiding: {text}")
+        speak("Sorry, I had a problem while guiding.")
+
+
+def _crisis_scan_loop():
+    """Crisis mode: look for people every few seconds and talk to them."""
+    last_spoken = 0.0
+    while True:
+        st = _STATE
+        time.sleep(max(5, int(st.s.get('crisis_scan_s', 15))) if st else 15)
+        if not (st and st.power and st.mode == 'crisis' and st.s.get('crisis_scan', True) and VISION_ENABLED):
+            continue
+        if _robot_is_talking() or _brain_lock.locked():
+            continue
+        people = [score for label, score in capture_and_detect() if label == 'person']
+        if people:
+            print(f"\n  [crisis] person detected by the camera ({int(max(people) * 100)}%)")
+            st.alert(f"Person detected by the camera ({int(max(people) * 100)}%)", 'person')
+            if time.time() - last_spoken > 45:
+                last_spoken = time.time()
+                speak("I can see you. Stay calm, help is on the way. Are you hurt?")
+
+
 def main():
-    global SPEAK_ENABLED, _net
+    global SPEAK_ENABLED, _net, _STATE, _NAV, _GPS, _SER, _frame_provider
     try:
         import brightly_log
         brightly_log.install('brain')
     except Exception as e:
         print(f"  Logs: not saved ({e})")
+    try:
+        import brightly_state
+        _STATE = brightly_state.get_state()
+        _STATE.on_change(_on_state_change)
+        print(f"  State: power {'ON' if _STATE.power else 'OFF'}, {_STATE.mode} mode, "
+              f"{len(_STATE.memory)} memories")
+    except Exception as e:
+        print(f"  State/memory: off ({e})")
+    try:
+        import brightly_nav
+        _NAV = brightly_nav.get_nav()
+        _NAV.on_event = _nav_event
+        print(f"  Map: {_NAV.map['name']} ({len(_NAV.places())} places)")
+    except Exception as e:
+        print(f"  Map/guiding: off ({e})")
+    try:
+        import brightly_gps
+        _GPS = brightly_gps.start()
+        print(f"  GPS: reading {_GPS.port} (no GPS = map runs on wheel commands)")
+    except Exception as e:
+        print(f"  GPS: off ({e})")
     if '--mute' in sys.argv:
         SPEAK_ENABLED = False
 
     vision_requested = '--vision' in sys.argv
 
-    print("\n=== ROVER-1 BRAIN v6.0 (vision subprocess + quick cmd fixes) ===\n")
+    print("\n=== ROVER-1 BRAIN v7 (Brightly: modes, memory, guiding, GPS) ===\n")
 
     init_cloud_llm()
     try:
@@ -1238,7 +1498,6 @@ def main():
     voice_check()
     set_volume(_current_volume)
     print(f"  Volume: {_current_volume}%")
-    build_voice_cache()
     if local_ok:
         warmup_server()
 
@@ -1248,7 +1507,13 @@ def main():
         print("  Vision: skipped (run with --vision to enable)")
 
     ser = connect_arduino()
+    _SER = ser
     start_keepalive(ser)
+    if _NAV is not None:
+        _NAV.set_driver(lambda d, lvl: send_to_arduino(ser, str(lvl), d))
+        if ser is None:
+            print("  Map: no Arduino, so guiding runs as a simulation on the map")
+    threading.Thread(target=_crisis_scan_loop, daemon=True).start()
     _portal = None
     if '--portal' in sys.argv:
         try:
@@ -1256,7 +1521,8 @@ def main():
             _portal = brightly_portal.start_embedded(
                 ser, _ser_lock, speak, CLOUD_LLM,
                 instruct=lambda text: handle_instruction(ser, text, 'portal'),
-                is_busy=_robot_is_talking)
+                is_busy=_robot_is_talking,
+                preview=lambda mode=None: build_system_prompt('', mode=mode))
         except Exception as e:
             print(f"  Portal failed to start: {e}")
     if '--ears' in sys.argv:
@@ -1270,6 +1536,9 @@ def main():
                 _portal.ears = _ears
         except Exception as e:
             print(f"  Ears failed to start: {e}")
+    if _portal is not None:
+        cam = _portal.camera
+        _frame_provider = lambda: cam.save_frame() if cam.wait_fresh_frame() is not None else None
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")
@@ -1280,6 +1549,8 @@ def main():
         print("  Vision: disabled (run with --vision to enable)")
     print("  Stop: S    Quit: Q\n")
 
+    if _STATE is not None and not _STATE.power:
+        print("  Robot is switched OFF (portal or 'wake up' turns it on)")
     speak("Beep boop. Rover One online!")
 
     history = []
