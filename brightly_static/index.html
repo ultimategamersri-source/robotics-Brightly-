@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brightly Console</title>
+<link rel="stylesheet" href="/static/app.css">
+<script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
+</head>
+<body data-mode="standby">
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true"></span><div><b>Brightly</b><small>rover console</small></div></div>
+  <div class="pills">
+    <span id="link" class="pill">connecting…</span>
+    <span id="netpill" class="pill">internet …</span>
+    <span id="gpspill" class="pill">GPS …</span>
+  </div>
+  <div class="controls">
+    <div class="seg" id="modes" role="group" aria-label="Robot mode">
+      <button data-mode="standby"><b>Standby</b><small>answers &amp; guides</small></button>
+      <button data-mode="crisis"><b>Crisis</b><small>rescue operations</small></button>
+    </div>
+    <button id="power" class="power" title="Switch the robot on or off (off = no moving, talking or obeying)"><span class="dot"></span><span id="powertext">ON</span></button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="control" class="on">Control</button>
+  <button data-tab="map">Map &amp; guide</button>
+  <button data-tab="brain">Brain</button>
+  <button data-tab="memory">Memory</button>
+  <button data-tab="logs">Logs<span id="lbadge" class="badge" hidden>0</span></button>
+  <a href="/ears" class="tablink" title="Open this on the tablet mounted on the robot">Tablet ears ↗</a>
+</nav>
+<div id="banners"></div>
+
+<main>
+<!-- ───────── CONTROL ───────── -->
+<section id="tab-control" class="tab">
+  <div class="grid-control">
+    <div class="card cam">
+      <img id="cam" alt="Robot camera">
+      <div id="cammsg" class="cammsg">Starting camera…</div>
+      <div class="camfoot"><button id="look">What do you see?</button><span id="lookres">–</span></div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h2>Drive <small>hold to move</small></h2>
+        <div class="pad" id="pad">
+          <span></span><button data-d="F" title="W / ↑">▲</button><span></span>
+          <button data-d="L" title="A / ←">◀</button><button class="stop" id="stop" title="Space">STOP</button><button data-d="R" title="D / →">▶</button>
+          <span></span><button data-d="B" title="S / ↓">▼</button><span></span>
+        </div>
+        <label class="row" style="font-size:14px;color:var(--muted)">Speed <input type="range" id="speed" min="1" max="9" value="5" style="flex:1"><b id="speedv" style="color:var(--text)">5</b></label>
+        <p class="hint">Keys: W A S D or arrows, Space = stop. Releasing stops the rover.</p>
+      </div>
+      <div class="card">
+        <h2>Instruct the robot</h2>
+        <form class="row" id="insf">
+          <button type="button" id="mic" class="mic" title="Hold to talk (or hold M)">🎤 Hold</button>
+          <input type="text" id="ins" maxlength="300" placeholder="take me to the office / what do you see" autocomplete="off">
+          <button>Send</button>
+        </form>
+        <p id="insres" class="hint">Speak or type. It goes to the robot's brain, like saying it to the robot.</p>
+      </div>
+      <div class="card">
+        <h2>Say exactly</h2>
+        <form class="row" id="sayf"><input type="text" id="say" maxlength="300" placeholder="Help is on the way." autocomplete="off"><button>Speak</button></form>
+      </div>
+      <div class="card"><h2>Telemetry</h2><dl id="tele" class="kv"></dl></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── MAP ───────── -->
+<section id="tab-map" class="tab" hidden>
+  <div class="grid-map">
+    <div class="card mapcard">
+      <div class="maptools">
+        <div class="seg small" id="viewseg"><button data-view="2d" class="on">2D plan</button><button data-view="3d">3D view</button></div>
+        <label class="chk"><input type="checkbox" id="follow"> follow robot</label>
+        <span class="spacer"></span>
+        <span id="mapname-label" class="pill"></span>
+        <button id="editbtn" class="ghost">Edit map</button>
+      </div>
+      <div class="mapstage" id="mapstage">
+        <canvas id="map2d"></canvas>
+        <div id="map3d" hidden></div>
+        <div id="maphint" class="maphint">Click a place to guide there · drag the robot to correct where it is</div>
+      </div>
+      <div class="editbar" id="editbar" hidden>
+        <div class="seg small" id="tools">
+          <button data-tool="wall" class="on" title="Drag to draw a wall">Wall</button>
+          <button data-tool="place" title="Click to add a named place">Place</button>
+          <button data-tool="move" title="Drag a place to move it">Move</button>
+          <button data-tool="erase" title="Click a wall or place to delete it">Erase</button>
+          <button data-tool="home" title="Click the robot's home spot, drag to set its direction">Home</button>
+        </div>
+        <label>Name <input id="mapname"></label>
+        <label>Width <input id="mapw" type="number" step="0.5" min="2" max="200"> m</label>
+        <label>Height <input id="maph" type="number" step="0.5" min="2" max="200"> m</label>
+        <span class="spacer"></span>
+        <button id="mapundo" class="ghost">Undo</button>
+        <button id="mapreset" class="ghost danger">Demo map</button>
+        <button id="mapcancel" class="ghost">Discard</button>
+        <button id="mapsave" class="primary">Save map</button>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h2>Guide to</h2>
+        <div id="places" class="placegrid"></div>
+        <div id="navstatus" class="navstatus">Idle</div>
+        <button id="navstop" class="danger" style="width:100%">Stop guiding</button>
+      </div>
+      <div class="card">
+        <h2>Robot on the map</h2>
+        <dl id="posedl" class="kv"></dl>
+        <div class="row wrap" style="margin-top:10px">
+          <button id="posehome" class="ghost">It's at the home spot</button>
+          <button id="poseset" class="ghost">Set position &amp; direction</button>
+        </div>
+        <p class="hint">No wheel sensors yet: the position is worked out from the motor commands and drifts. Drag the robot on the map to correct it.</p>
+      </div>
+      <div class="card">
+        <h2>GPS</h2>
+        <div id="gpsbox"></div>
+        <canvas id="gpstrack"></canvas>
+        <details><summary>How to connect the GPS module</summary>
+<pre class="box">GPS VCC -> Pi pin 1 (3.3 V)  (pin 2 = 5 V only if the board allows)
+GPS GND -> Pi pin 6
+GPS TX  -> Pi pin 10 (GPIO15 / RXD)
+GPS RX  -> Pi pin 8  (GPIO14 / TXD)  optional
+Once: sudo raspi-config -> Interface Options -> Serial Port
+      login shell: No, serial hardware: Yes -> reboot
+Unplugged = the map runs on wheel commands (demo), no warnings.</pre></details>
+      </div>
+      <div class="card">
+        <h2>Calibrate movement</h2>
+        <p class="hint" style="margin-top:0">Do this once on the real floor (wheels down, space around it) so the map matches reality.</p>
+        <div class="calrow"><button data-cal="forward">Drive forward 2 s</button><input id="calf" type="number" min="1" placeholder="cm moved"><button data-calset="forward">Save</button></div>
+        <div class="calrow"><button data-cal="turn">Turn right 2 s</button><input id="calt" type="number" min="1" placeholder="degrees"><button data-calset="turn">Save</button></div>
+        <div class="calrow"><span>Guiding speed (1-9)</span><input id="callevel" type="number" min="1" max="9"><button data-calset="level">Save</button></div>
+        <dl id="caldl" class="kv" style="margin-top:10px"></dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── BRAIN ───────── -->
+<section id="tab-brain" class="tab" hidden>
+  <div class="grid-brain">
+    <div class="card prompt" data-mode="standby">
+      <h2>Standby personality <span class="tag">answers &amp; guides</span><span class="tag live" hidden>in use</span></h2>
+      <textarea id="p-standby" rows="9" maxlength="4000"></textarea>
+      <div class="row" style="margin-top:8px"><span class="count"></span><span class="spacer"></span>
+        <button class="ghost" data-reset="standby">Reset to default</button><button class="primary" data-save="standby">Save</button></div>
+    </div>
+    <div class="card prompt" data-mode="crisis">
+      <h2>Crisis personality <span class="tag">rescue operations</span><span class="tag live" hidden>in use</span></h2>
+      <textarea id="p-crisis" rows="9" maxlength="4000"></textarea>
+      <div class="row" style="margin-top:8px"><span class="count"></span><span class="spacer"></span>
+        <button class="ghost" data-reset="crisis">Reset to default</button><button class="primary" data-save="crisis">Save</button></div>
+    </div>
+    <div class="card" style="grid-column:1/-1">
+      <h2>What the robot sends to the AI</h2>
+      <div class="row wrap"><div class="seg small" id="previewseg"><button data-preview="standby" class="on">Standby</button><button data-preview="crisis">Crisis</button></div>
+        <span class="hint" style="margin:0">Your personality, then memories, then the places it can guide to, then the fixed command rules (they can't be edited, so commands keep working).</span></div>
+      <pre id="preview" class="box">…</pre>
+    </div>
+    <div class="card">
+      <h2>Voice</h2>
+      <label class="radio"><input type="radio" name="voice" value="piper"><span><b>Natural voice</b> (Piper)<small>Sounds human. Each new sentence takes a moment to prepare (shown in Logs as "first sound after").</small></span></label>
+      <label class="radio"><input type="radio" name="voice" value="espeak"><span><b>Instant robot voice</b> (eSpeak)<small>Starts in about 0.1 s, sounds robotic. Needs: sudo apt install -y espeak-ng</small></span></label>
+    </div>
+    <div class="card">
+      <h2>Crisis mode</h2>
+      <label class="radio"><input type="checkbox" id="cscan"><span><b>Look for people with the camera</b><small>Every few seconds the Coral checks for a person; if it sees one the robot says help is coming and the portal shows an alert.</small></span></label>
+      <label class="row" style="margin-top:10px;font-size:14px;color:var(--muted)">Check every <input type="number" id="cscans" min="5" max="120" style="width:80px"> seconds <button id="cscansave">Save</button></label>
+    </div>
+    <div class="card" style="grid-column:1/-1">
+      <h2>Try it</h2>
+      <form class="row" id="testf"><input type="text" id="testin" placeholder="Ask something as a visitor would… e.g. who is the principal?" autocomplete="off"><button>Ask</button></form>
+      <p id="testout" class="hint">The robot answers out loud as well.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── MEMORY ───────── -->
+<section id="tab-memory" class="tab" hidden>
+  <div class="grid-memory">
+    <div class="card">
+      <h2>Teach Brightly something</h2>
+      <form id="memf">
+        <textarea id="memtext" rows="4" maxlength="600" placeholder="e.g. The principal is Mrs. Sharma. Her office is next to the entrance."></textarea>
+        <div class="row wrap" style="margin-top:8px">
+          <select id="memcat"><option value="info">Info</option><option value="person">Person</option><option value="place">Place</option><option value="rule">Rule</option><option value="schedule">Schedule</option></select>
+          <select id="memmodes"><option value="both">Both modes</option><option value="standby">Standby only</option><option value="crisis">Crisis only</option></select>
+          <span class="spacer"></span><button>Add to memory</button>
+        </div>
+      </form>
+      <p class="hint">It's used when the robot answers. You can also say: <b>"Rover, remember that …"</b> or <b>"Rover, forget …"</b>.</p>
+    </div>
+    <div class="card">
+      <div class="row wrap">
+        <h2 style="margin:0">Memory <span id="memcount" class="tag"></span></h2>
+        <span class="spacer"></span>
+        <input id="memsearch" type="search" placeholder="search" style="max-width:220px">
+        <button id="memexport" class="ghost">Export</button>
+        <label class="btnlike">Import<input id="memimport" type="file" accept=".json,application/json" hidden></label>
+      </div>
+      <div class="chips" id="memchips" style="margin-top:10px"></div>
+      <div id="memlist" class="memlist"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── LOGS ───────── -->
+<section id="tab-logs" class="tab" hidden>
+  <div class="lbar" id="chips"></div>
+  <div class="lbar">
+    <input id="lsearch" type="search" placeholder="search the logs" style="flex:1;min-width:160px">
+    <select id="lday"></select>
+    <label class="chk"><input type="checkbox" id="lfollow" checked> follow live</label>
+  </div>
+  <div id="loglist"></div>
+</section>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brightly Ears</title>
+<style>
+:root{--bg:#070d1a;--panel:#0f1a30;--line:#1e2d4d;--text:#e6edf8;--muted:#8c9bb8;--idle:#5d6c8a;--listen:#22d3c5;--hear:#34d399;--think:#fbbf24;--talk:#a78bfa;--bad:#f87171}
+body.crisis{--bg:#12070b;--panel:#1d0e16;--line:#3a1a29;--listen:#f43f5e}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center}
+main{width:100%;max-width:720px;padding:24px 16px;text-align:center}
+.mode{display:inline-block;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:3px 12px;margin-bottom:16px}
+body.crisis .mode{color:#ffe4ea;background:#5b1426;border-color:#f43f5e}
+.face{width:min(56vw,260px);aspect-ratio:1;border-radius:50%;margin:0 auto 22px;border:6px solid var(--c,var(--idle));display:flex;align-items:center;justify-content:center;gap:18%;transition:border-color .2s}
+.face i{width:14%;aspect-ratio:1;border-radius:50%;background:var(--c,var(--idle));transition:transform .15s,background .2s}
+.face.listening{--c:var(--listen)}.face.hearing{--c:var(--hear)}.face.thinking{--c:var(--think)}.face.talking{--c:var(--talk)}.face.error,.face.off{--c:var(--bad)}
+.face.hearing i{transform:scaleY(1.35)}.face.thinking i{animation:blink 1s infinite}.face.off i{transform:scaleY(.15)}
+@keyframes blink{50%{transform:scaleY(.15)}}
+h1{font-size:24px;margin:0 0 8px;font-weight:600}
+#heard{color:var(--muted);min-height:1.5em;margin:6px 0}#reply{font-size:22px;min-height:1.5em;margin:6px 0 18px}
+button{background:var(--listen);color:#04201e;border:0;border-radius:10px;font:inherit;font-weight:650;padding:12px 22px;cursor:pointer}
+button.off{background:#1e2d4d;color:var(--text)}
+.meter{position:relative;height:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;margin:20px auto 8px;max-width:420px;overflow:hidden}
+#lvl{height:100%;width:0;background:var(--hear)}#thr{position:absolute;top:0;bottom:0;width:2px;background:var(--think)}
+label{color:var(--muted);font-size:14px;display:flex;gap:10px;align-items:center;justify-content:center}
+.hint{color:var(--muted);font-size:14px}a{color:var(--listen)}
+.help{display:none;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:16px 0;font-size:15px}
+.help.on{display:block}.help ol{padding-left:20px;margin:8px 0}.help code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all;font-size:14px}
+</style></head><body><main>
+<div class="mode" id="mode">standby</div>
+<div id="face" class="face"><i></i><i></i></div>
+<h1 id="state">Tap Start so Brightly can listen</h1>
+<p id="heard"></p><p id="reply"></p>
+<div id="help" class="help">
+  <b>One-time setting so this tablet's microphone works (no certificate needed)</b>
+  <ol>
+    <li>Open this page in <b>Chrome</b> (not Samsung Internet).</li>
+    <li>In Chrome's address bar type: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code></li>
+    <li>Set it to <b>Enabled</b>, and in the box type: <code id="origin"></code></li>
+    <li>Tap <b>Relaunch</b>, come back to this page and tap Start.</li>
+  </ol>
+  <span class="hint">Why: browsers only allow microphones on "secure" pages. This tells Chrome to trust only your robot's address on your own network. If the Pi's address ever changes, update the box.</span>
+</div>
+<button id="start">Start listening</button>
+<div class="meter"><div id="lvl"></div><div id="thr"></div></div>
+<label>Sensitivity <input type="range" id="sens" min="1" max="10" value="6"></label>
+<p class="hint">Say <b>"Rover, …"</b> or <b>"Brightly, …"</b> then the instruction. Keep this page open and in front; the screen stays on.<br>
+<a href="/">← operator console</a></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const PRE_S=0.3,END_S=0.8,MAX_S=10,MIN_LOUD_S=0.25,START_S=0.1;
+let ctx=null,node=null,stream=null,wake=null,on=false,busy=false,power=true,sending=false;
+let noise=0.01,speaking=false,loudRun=0,loudTotal=0,lastLoud=0,buf=[],bufLen=0,pre=[],preLen=0;
+$('origin').textContent=location.origin;
+function state(cls,text){$('face').className='face '+cls;$('state').textContent=text}
+function reset(){speaking=false;loudRun=0;loudTotal=0;buf=[];bufLen=0}
+function wav(chunks,len,rate){
+ const all=new Float32Array(len);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
+ const ratio=rate/16000,n=Math.floor(all.length/ratio),pcm=new Int16Array(n);
+ for(let i=0;i<n;i++){let a=0,s=Math.floor(i*ratio),e=Math.min(all.length,Math.floor((i+1)*ratio));for(let j=s;j<e;j++)a+=all[j];pcm[i]=Math.max(-1,Math.min(1,a/Math.max(1,e-s)))*32767}
+ const b=new ArrayBuffer(44+pcm.length*2),v=new DataView(b),w=(p,t)=>{for(let i=0;i<t.length;i++)v.setUint8(p+i,t.charCodeAt(i))};
+ w(0,'RIFF');v.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+ v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,pcm.length*2,true);
+ new Int16Array(b,44).set(pcm);return b}
+function idleState(){if(!on)return;if(!power)state('off','Robot is switched off');else state(busy?'talking':'listening',busy?'Talking…':'Listening')}
+async function send(chunks,len,rate){
+ sending=true;state('thinking','Thinking…');
+ let r;try{r=await (await fetch('/api/hear',{method:'POST',headers:{'Content-Type':'audio/wav','X-Brightly':'1'},body:wav(chunks,len,rate)})).json()}
+ catch(e){r={ok:false,error:e.message}}
+ if(!r.ok){$('heard').textContent='Problem: '+(r.error||'unknown')}
+ else if(r.reply!==undefined){$('heard').textContent='Heard: “'+r.heard+'”';$('reply').textContent=r.reply||'(done)'}
+ else if(r.heard){$('heard').textContent='Heard: “'+r.heard+'” ('+r.ignored+')'}
+ else if(r.ignored==='robot is switched off'){$('heard').textContent='The robot is switched off.'}
+ sending=false;idleState();
+}
+function process(e){
+ const d=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(const x of d)sum+=x*x;
+ const rms=Math.sqrt(sum/d.length),dur=d.length/ctx.sampleRate,now=ctx.currentTime;
+ const sens=+$('sens').value,thr=Math.max(0.003,noise*(1.4+(10-sens)*0.55));
+ $('lvl').style.width=Math.min(100,rms/0.1*100)+'%';$('thr').style.left=Math.min(100,thr/0.1*100)+'%';
+ if(busy||sending||!power){reset();pre=[];preLen=0;return}
+ if(!speaking){noise=rms<noise?noise*0.9+rms*0.1:noise*0.998+rms*0.002}
+ const loud=rms>thr;
+ if(!speaking){pre.push(d);preLen+=d.length;while(preLen>PRE_S*ctx.sampleRate&&pre.length>1)preLen-=pre.shift().length;
+  loudRun=loud?loudRun+dur:0;
+  if(loudRun>=START_S){speaking=true;buf=pre;bufLen=preLen;pre=[];preLen=0;loudTotal=loudRun;lastLoud=now;state('hearing','Hearing you…')}
+  return}
+ buf.push(d);bufLen+=d.length;if(loud){lastLoud=now;loudTotal+=dur}
+ if(now-lastLoud>END_S||bufLen>MAX_S*ctx.sampleRate){const c=buf,l=bufLen,lt=loudTotal;reset();
+  if(lt>=MIN_LOUD_S)send(c,l,ctx.sampleRate);else idleState()}
+}
+async function keepAwake(){try{if(on&&navigator.wakeLock&&document.visibilityState==='visible')wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',keepAwake);
+async function start(){
+ if(!window.isSecureContext||!navigator.mediaDevices){state('error','The microphone needs one Chrome setting');$('help').classList.add('on');return}
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+ catch(e){state('error','Microphone blocked');$('heard').textContent=e.message+' (allow the microphone for this page in Chrome\'s site settings)';return}
+ ctx=new (window.AudioContext||window.webkitAudioContext)();
+ node=ctx.createScriptProcessor(2048,1,1);node.onaudioprocess=process;
+ ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination);
+ on=true;reset();$('start').textContent='Stop listening';$('start').className='off';idleState();keepAwake();
+}
+function stop(){on=false;reset();if(node)node.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)ctx.close();
+ ctx=node=stream=null;if(wake){wake.release();wake=null}$('start').textContent='Start listening';$('start').className='';state('','Stopped. Tap Start to listen')}
+$('start').onclick=()=>on?stop():start();
+if(!window.isSecureContext)$('help').classList.add('on');
+async function poll(){try{const r=await (await fetch('/api/busy',{cache:'no-store'})).json();
+ const changed=busy!==r.busy||power!==r.power;busy=r.busy;power=r.power!==false;
+ document.body.classList.toggle('crisis',r.mode==='crisis');$('mode').textContent=r.mode==='crisis'?'crisis mode · rescue':'standby mode';
+ if(on&&!sending&&changed)idleState()}catch(e){}}
+setInterval(poll,300);poll();
+</script></body></html>

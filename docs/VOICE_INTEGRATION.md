@@ -41,22 +41,21 @@ the robot's own mic, goes through **one function**: `handle_instruction()` in `r
   `cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base.en`
   (`tiny.en` is faster but makes more mistakes).
 
-## Part 1b: tablet ears (chosen by KK on 2026-11-28, no extra hardware)
+## Part 1b: tablet ears (KK's choice, no extra hardware)
 
-A tablet mounted on the robot opens **`https://<pi-ip>:8443/ears`** and taps **Start listening**.
-The tablet's own microphone is then the robot's ears, hands-free:
+A tablet mounted on the robot opens **`http://<pi-ip>:8000/ears`** in **Chrome** and taps **Start listening**.
+Its microphone becomes the robot's ears, hands-free: the page finds speech by loudness (sensitivity
+slider), sends each sentence to the Pi (`/api/hear`), whisper.cpp turns it into text, and only
+sentences with the wake word ("Rover, ..." / "Brightly, ...") go to the brain. While the robot is
+talking (and 0.7 s after) it doesn't listen; when the robot is switched OFF it ignores everything.
 
-* the page finds speech by loudness (sensitivity slider, live level meter), cuts each sentence,
-  and sends it to the Pi (`/api/hear`);
-* the Pi runs whisper.cpp, keeps only sentences with the wake word ("Rover, …" / "Brightly, …"),
-  and hands the rest to `handle_instruction()`; the robot's answer shows big on the tablet;
-* while the robot is talking (and 0.7 s after) the page stops listening, so it doesn't obey its
-  own voice (`tools/pi/patch_tablet.py` gives the portal that "robot is talking" signal);
-* the page asks the tablet to keep the screen on (Wake Lock), so leave it open in front.
+**One-time Chrome setting (instead of a certificate):** browsers only allow microphones on "secure"
+pages. The self-made certificate on :8443 showed a security screen on the tablet, so instead:
+`chrome://flags/#unsafely-treat-insecure-origin-as-secure` -> Enabled -> type `http://<pi-ip>:8000`
+-> Relaunch. The ears page shows these steps itself. Samsung Internet doesn't have this setting.
+If the Pi's IP changes, update the flag (or reserve the IP in the router).
 
-Tested here with Chromium's fake microphone playing a test sound: two sentences in, two
-"Turning left!" commands out to the (fake) Arduino. Not yet tried on a real tablet.
-The ESP32 route below is now optional (a fallback, or for a robot without a tablet).
+Tested with Chromium's fake microphone; not yet on the real tablet.
 
 ## Part 2: the robot's own ears (Sriram's ESP32-S3 + INMP441, optional now)
 
