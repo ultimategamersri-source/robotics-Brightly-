@@ -1,6 +1,6 @@
 # Brightly rover: handoff for the next session
 
-Paste this note into a new chat so it knows where things stand. Updated 2026-11-29 (session 3).
+Paste this note into a new chat so it knows where things stand. Updated 2026-11-29 (session 4).
 Accuracy matters: say what was tested on the real robot and what only with fakes.
 
 ## The goal
@@ -18,14 +18,18 @@ emergencies). Modes:
 Raspberry Pi 4B (user `pixel`, host MrSanDisk, IP was 192.168.68.109, PuTTY), Pi camera (rpicam),
 Coral USB TPU, speaker (ALSA card 2), Arduino Uno on USB serial (`/dev/ttyACM0`, sometimes ACM1),
 L298N, 4x4 chassis, 12 V Zebronics lead-acid for the motors. Tablet (Samsung) used as the robot's
-ears. **No GPS module yet**, no wheel encoders, no obstacle sensor, no battery-voltage sensor.
+ears. **3x HC-SR04 ultrasonic sensors (new, session 4)**. **No GPS module yet**, no wheel encoders,
+no battery-voltage sensor.
 **Pi power: KK uses a Samsung Galaxy Tab A9 charger (~5 V 2 A)** -> under-voltage
 (`throttled=0x50000`), USB drop-outs and sudden shutdowns. Needs the official 5.1 V 3 A supply.
 Friend Sriram's parts (not available now): ESP32-S3, INMP441 mic, MAX98357A, DHT22, MQ-135,
 MPU6050, HC-SR04. See docs/VOICE_INTEGRATION.md for where each would go.
 
-**Motor wiring (real):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10. Sketch `firmware/rover_motor`
-v2 is flashed and all four directions work (tested by KK).
+**Motor wiring (real):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10. Sketch v2 was flashed and all
+four directions work (tested by KK). **Sketch v3** (session 4, NOT yet flashed) adds the 3 ultrasonic
+sensors: FRONT TRIG D2 / ECHO D3, LEFT TRIG D4 / ECHO D11, RIGHT TRIG D12 / ECHO D13 (5V/GND),
+stops forward driving under 25 cm (front) / 15 cm (corners), streams `D f l r` every 0.25 s.
+Full pin maps and every future part: docs/PARTS_GUIDE.md. Test list: docs/TEST_SHEET.md.
 
 ## How the Pi is set up
 * Programs live in `~` (KK's choice): `rover_brain.py` (v7), `brightly_*.py`, `vision_worker.py`,
@@ -60,8 +64,22 @@ v2 is flashed and all four directions work (tested by KK).
 | Internet watch: offline -> local model at once, red banner | brightly_net.py | fakes |
 | Voice: Piper kept loaded (background), first-comma split, optional eSpeak instant voice | brain | fake Piper only. KK reported "voice upgrade ain't working" on session 2's patch; cause unknown -> `python3 ~/brightly_voice_test.py` measures it |
 | Vision reasons ("Coral not available", ...) | vision_worker.py | not yet re-tested with the Coral plugged in |
+| **Session 4:** sketch v3 obstacle guard + distance stream | firmware/rover_motor | g++ simulation with fake echoes |
+| Arduino link with reader thread (replies, distances, OBSTACLE/BLOCKED, reconnect to the same port) | rover_brain.py `SerialLink` | fake Arduino on a pty |
+| Guiding waits at obstacles ("Excuse me"), gives up after 20 s | brightly_nav.py | simulation + fake Arduino |
+| Drive pad: tap = 0.65 s step, hold = continuous (KK's "drive button not working" was most likely taps) | app.js | Playwright + fake Arduino |
+| Voice: thinking beep, first chunk up to the first comma, Piper voice picker, eSpeak option | brain + Settings | fakes only |
+| Short-term memory (session) auto-clears after 5 min quiet / mode change; long-term pinned facts; "used in last answer"; 8 example facts (switched off) | brain + brightly_state | fakes + browser |
+| Crisis person scan needs 2 sightings in a row; person threshold 0.62; camera settles 1.5 s before looking; rpicam-still no longer --immediate | brain, vision_worker, portal | fakes (KK saw a red board reported as a person) |
+| Portal v3: Home tiles + pages (Drive, Talk, Map, Teach, Personality, Health, Logs, Settings, Checks & help), Mic check, test checklist saved on the robot, guides viewer | brightly_static/ | Playwright, desktop + phone |
+| Robot's own mic (USB / ESP32) switchable in Settings | brain + brightly_ears | not on hardware |
 
-## Tablet microphone
+## Tablet microphone (session 4: KK set the flag and it still didn't work; cause unknown)
+Likely causes to check with Talk → 🎤 Mic check on the tablet: the flag value must be exactly
+`http://192.168.68.109:8000` (with the port, no trailing slash), Relaunch pressed, Chrome (not
+Samsung Internet), and the site's microphone permission not blocked. The :8443 https server is now
+off by default (it showed a blank page).
+
 Browsers allow the mic only on "secure" pages. The self-signed https on :8443 showed a security
 screen on the tablet, so the chosen fix is Chrome's flag
 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://<pi-ip>:8000` (Enabled,
@@ -76,12 +94,12 @@ the IP in the router).
 * The Pi's weak charger can still shut it down; logs are fsynced every second.
 
 ## Next steps
-1. KK: install the update, test on the real robot: power/modes, memory, prompt editing, guiding in
-   simulation, then calibrate on the floor and try a short real guide.
-2. Fix the Pi power supply. Run `python3 ~/brightly_voice_test.py` and share the numbers.
-3. Coral + vision re-test (crisis person scan).
-4. Optional: HC-SR04 front stop on the Uno, battery voltage divider -> portal, extra quick commands.
-5. Institutional mode: chat API for the school sites; portal on the internet (Tailscale/Cloudflare)
-   + the handover logic once a GPS module exists.
-6. Future (info only, not started): face recognition of everyday people (with consent), pan/tilt
-   servos for a 360° view (use a PCA9685, not the Uno Servo library: it breaks PWM on pins 9/10).
+1. KK: install (one block in the README), flash sketch v3, wire the 3 ultrasonic sensors
+   (docs/PARTS_GUIDE.md part 1), then go through Checks & help (44 tests) and report fails.
+2. Voice speed: KK says it is still slow. Get the numbers (`python3 ~/brightly_voice_test.py`, Logs
+   "[voice] first sound after" and "[timing] AI answered in"), try the ryan-low voice and the
+   instant eSpeak voice, fix the power supply (throttling slows Piper).
+3. Tablet mic: run the Mic check on the tablet and report what it says.
+4. Coral + crisis scan re-test (false person on a red board should be gone).
+5. Battery voltage divider → A0 → portal; HC-SR04 on the real floor; calibrate and try guiding.
+6. Later: USB mic (Settings), GPS module, institutional chat API, internet access + handover.

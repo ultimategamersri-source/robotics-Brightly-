@@ -7,8 +7,13 @@ BRIGHTLY STATE: the robot's switches, editable prompts and memory, saved on the 
           crisis        rescue operations: calm, short, safety-first personality; looks for people
   prompts one personality text per mode, editable in the portal (Brain tab). The command rules
           ([CMD:...], [VOL:...], [SEE], [GO:...]) are added by the brain and can't be broken by edits.
-  memory  facts the robot should know ("The office room is next to the entrance"), added in the
-          portal (Memory tab) or by voice ("Rover, remember that ..."), used when it answers.
+  memory  LONG-TERM memory: facts the robot keeps forever ("The office room is next to the
+          entrance"), added in the portal (Teach page) or by voice ("Rover, remember that ...").
+          They are NOT all sent every time: pinned facts always go to the AI, the rest only when
+          they share words with the question (up to ~2500 characters), so the prompt stays small.
+          SHORT-TERM (session) memory is the current conversation, kept by the brain: the last
+          few turns, cleared after a few quiet minutes (new visitor) or when the mode changes.
+          First start: example facts are added SWITCHED OFF, to show what to write.
 
 Files:  ~/brightly_data/settings.json   ~/brightly_data/memory.json
 Brain and portal run in the same process and share STATE (no restart needed after edits).
@@ -41,14 +46,30 @@ DEFAULT_SETTINGS = {
     'power': True,
     'mode': 'standby',
     'voice_engine': 'piper',          # piper = natural voice, espeak = instant robotic voice
+    'voice_model': '',                # Piper voice file name in ~/piper/piper ('' = BRIGHTLY_VOICE / default)
+    'thinking_sound': True,           # short beep the moment it starts thinking (feels faster)
     'crisis_scan': True,              # in crisis mode, look for people with the camera
     'crisis_scan_s': 15,
+    'session_timeout_s': 300,         # quiet this long = new conversation (short-term memory cleared)
+    'robot_mic': 'off',               # off | usb | esp32  (the robot's own microphone, if fitted)
+    'robot_mic_device': 'default',    # arecord device for a USB mic, e.g. plughw:3,0
     'personas': dict(DEFAULT_PERSONAS),
 }
 
+EXAMPLE_MEMORY = [
+    ('person', 'both', True, "EXAMPLE: The principal is Mrs. Anita Rao. Her office is the Office room, next to the entrance."),
+    ('place', 'both', False, "EXAMPLE: The library is the third door on the left side of the corridor."),
+    ('schedule', 'both', False, "EXAMPLE: School hours are 8:30 am to 3:30 pm, Monday to Friday."),
+    ('schedule', 'standby', False, "EXAMPLE: The library is open from 9 am to 4 pm. The canteen opens at 1 pm."),
+    ('rule', 'standby', False, "EXAMPLE: Visitors must sign in at the reception before going to any classroom."),
+    ('rule', 'crisis', True, "EXAMPLE: In a fire, everyone gathers at the football ground. Never use the lift."),
+    ('info', 'crisis', False, "EXAMPLE: The nearest hospital is City Hospital, 2 km away. Emergency number: 112."),
+    ('info', 'both', False, "EXAMPLE: The school phone number is 080-0000-0000."),
+]
+
 
 def _atomic_write(path, data):
-    tmp = path + '.tmp'
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
@@ -87,8 +108,12 @@ class State:
                                    if m in MODES and isinstance(t, str) and t.strip()})
         if self.s['mode'] not in MODES:
             self.s['mode'] = 'standby'
+        first_start = not os.path.exists(self.memory_path)
         self.memory = [m for m in _load(self.memory_path, []) if isinstance(m, dict) and m.get('text')]
         self.alerts = []               # recent alerts for the portal (person seen, GPS flags...)
+        self.last_used = []            # ids of the memories sent with the last question
+        if first_start:
+            self.load_examples()
 
     # ---- settings ----
     @property
@@ -127,6 +152,21 @@ class State:
                     v = bool(v)
                 elif k == 'crisis_scan_s':
                     v = max(5, min(120, int(v)))
+                elif k == 'session_timeout_s':
+                    v = max(30, min(3600, int(v)))
+                elif k == 'thinking_sound':
+                    v = bool(v)
+                elif k == 'voice_model':
+                    v = os.path.basename(str(v or '').strip())
+                    if v and not v.endswith('.onnx'):
+                        raise ValueError('voice_model must be a .onnx file name')
+                elif k == 'robot_mic':
+                    if v not in ('off', 'usb', 'esp32'):
+                        raise ValueError('robot_mic must be off, usb or esp32')
+                elif k == 'robot_mic_device':
+                    v = str(v or 'default').strip()[:40] or 'default'
+                    if not re.fullmatch(r'[\w:,.-]+', v):
+                        raise ValueError('bad microphone device name')
                 else:
                     continue
                 if self.s.get(k) != v:
@@ -166,6 +206,18 @@ class State:
         with self._lock:
             return [dict(m) for m in self.memory]
 
+    def load_examples(self):
+        """Add the example facts (switched off) that aren't there yet. Returns how many were added."""
+        have = {m['text'] for m in self.memory}
+        added = 0
+        for cat, modes, pinned, text in EXAMPLE_MEMORY:
+            if text not in have:
+                item = self.add_memory(text, cat, modes, 'example', enabled=False)
+                if pinned:
+                    self.update_memory(item['id'], pinned=True)
+                added += 1
+        return added
+
     def add_memory(self, text, category='info', modes='both', source='portal', enabled=True):
         text = ' '.join(str(text).split())[:600]
         if not text:
@@ -193,6 +245,8 @@ class State:
                         m['modes'] = fields['modes']
                     if 'enabled' in fields:
                         m['enabled'] = bool(fields['enabled'])
+                    if 'pinned' in fields:
+                        m['pinned'] = bool(fields['pinned'])
                     m['updated'] = round(time.time())
                     self._save_memory()
                     return dict(m)
@@ -237,23 +291,29 @@ class State:
             return best['text']
         return None
 
-    def memory_for_prompt(self, query, mode=None, max_chars=2500):
-        """Enabled memories for this mode; if too many, the ones sharing most words with the query."""
+    def memory_for_prompt(self, query, mode=None, max_chars=2500, track=True):
+        """Long-term facts to send with a question: pinned ones always, then the ones sharing the
+        most words with the question, until max_chars. Everything fits = everything is sent."""
         mode = mode or self.mode
         with self._lock:
             items = [m for m in self.memory if m.get('enabled', True) and m.get('modes', 'both') in ('both', mode)]
         if not items:
+            if track:
+                self.last_used = []
             return ''
-        if sum(len(m['text']) + 3 for m in items) > max_chars:
-            q = _words(query or '')
-            items.sort(key=lambda m: (-len(q & _words(m['text'])), -m.get('created', 0)))
-        out, used = [], 0
+        q = _words(query or '')
+        fits = sum(len(m['text']) + 3 for m in items) <= max_chars
+        items.sort(key=lambda m: (not m.get('pinned'), 0 if fits else -len(q & _words(m['text'])), -m.get('created', 0)))
+        out, used, ids = [], 0, []
         for m in items:
             line = '- ' + m['text']
             if used + len(line) + 1 > max_chars:
-                break
+                continue
             out.append(line)
+            ids.append(m['id'])
             used += len(line) + 1
+        if track:
+            self.last_used = ids
         return '\n'.join(out)
 
     # ---- alerts (shown on the portal) ----
