@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+# fake eSpeak: writes a short WAV to stdout (--stdout) or to the -w file
+import sys, wave, io, array
+b = io.BytesIO()
+with wave.open(b, 'wb') as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(array.array('h', [800] * 4000).tobytes())
+a = sys.argv
+if '-w' in a: open(a[a.index('-w') + 1], 'wb').write(b.getvalue())
+else: sys.stdout.buffer.write(b.getvalue())

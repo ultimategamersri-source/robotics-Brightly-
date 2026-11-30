@@ -1,0 +1,3 @@
+#!/bin/bash
+# fake whisper.cpp: "hears" whatever is in $FAKE_SAY_FILE (default: "what is your name")
+sleep 0.3; cat "${FAKE_SAY_FILE:-/dev/null}" 2>/dev/null || echo "what is your name"

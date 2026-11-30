@@ -168,3 +168,30 @@ class FromEnvTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisionTests(unittest.TestCase):
+    def test_vision_uses_gemini_with_inline_jpegs_and_skips_text_only(self):
+        sent = []
+
+        def transport(url, headers, body, timeout):
+            sent.append((url, body, timeout))
+            return P.HttpResponse(200, {}, {"candidates": [{"content": {"parts": [{"text": "A corridor, a chair on the left."}]}}]})
+        nvidia = P.nvidia_provider("k1", "some/model")
+        gemini = P.GeminiProvider("k2", "gemini-x")
+        llm = FailoverLLM([nvidia, gemini], transport=transport, timeout_s=8)
+        r = llm.vision("Describe these", [b"\xff\xd8jpeg1", b"\xff\xd8jpeg2"])
+        self.assertEqual(r.provider, "gemini")
+        self.assertEqual(r.text, "A corridor, a chair on the left.")
+        url, body, timeout = sent[0]
+        self.assertIn("gemini-x:generateContent", url)
+        parts = body["contents"][0]["parts"]
+        self.assertEqual(parts[0]["text"], "Describe these")
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/jpeg")
+        self.assertGreaterEqual(timeout, 30)
+
+    def test_vision_without_a_seeing_provider_fails_clearly(self):
+        llm = FailoverLLM([P.nvidia_provider("k1", "m")], transport=lambda *a: None)
+        with self.assertRaises(AllProvidersFailed):
+            llm.vision("x", [b"j"])

@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+# fake Piper. FAKE_MODE: ok | nodir (no --output_dir) | broken (always fails)
+import sys, time, wave, os, array, math
+mode = os.environ.get('FAKE_MODE', 'ok'); a = sys.argv
+if mode == 'broken': sys.stderr.write('Load model from ...\nterminate called: Protobuf parsing failed\n'); sys.exit(134)
+out_dir = a[a.index('--output_dir') + 1] if '--output_dir' in a else None
+out_file = a[a.index('--output_file') + 1] if '--output_file' in a else None
+if out_dir and mode == 'nodir': sys.exit(2)
+def wav(path, n=8000):
+    with wave.open(path, 'wb') as w: w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(array.array('h', [1000] * n).tobytes())
+time.sleep(0.3)
+if out_file: sys.stdin.read(); wav(out_file); sys.exit(0)
+for line in sys.stdin:
+    time.sleep(0.1); wav(os.path.join(out_dir, f'{time.time_ns()}.wav'))

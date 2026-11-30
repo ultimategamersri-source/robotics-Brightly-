@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+# fake aplay: logs what would be played (APLAY_LOG), reads a pipe if no file is given
+import sys, os, time
+log = os.environ.get('APLAY_LOG')
+f = sys.argv[-1] if sys.argv[-1].endswith('.wav') else None
+if log:
+    open(log, 'a').write(('file ' + os.path.basename(f) if f else 'pipe') + '\n')
+if not f:
+    sys.stdin.buffer.read()
+time.sleep(0.2)

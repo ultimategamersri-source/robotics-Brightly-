@@ -7,23 +7,38 @@ and crisis (assists people, with a human support portal).
 * Plan, hardware inventory and build order: [docs/PLAN.md](docs/PLAN.md)
 * LLM layer with Gemini/NVIDIA key swap: [software/llm](software/llm)
 
-## Get it running (in this order)
+## Install or update on the Pi (one block, keeps backups)
 
-**1. Flash the Arduino** (Uno or Mega). Open `firmware/rover_motor/rover_motor.ino` in the Arduino IDE, pick your board and port, and upload.
-Check the pin numbers at the top match your wiring, and that the ENA/ENB jumpers on the L298N are removed.
-With the **wheels off the ground**, open the Serial Monitor at 9600 baud with "No line ending" and type:
-`?` (status), `F` (forward: it should stop by itself after about 1 s, which is the auto-stop), `3F`, `L`, `R`, `B`, `S`.
-If one side spins backwards, set `INVERT_LEFT` or `INVERT_RIGHT` to `true`.
+```bash
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/practical-wozniak-pm2xy4 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+```
 
-**2. Drive from the Pi.** `git pull`, then run `python3 rover_controller.py`. Now `F` keeps going (the Pi sends keep-alives) until you type `S`.
-Press Ctrl+C while it moves: it should stop within 1 s. If the port isn't found, check `ls /dev/ttyACM* /dev/ttyUSB*`
-(clone boards show up as `ttyUSB0`) and change `SERIAL_PORT`.
+Then start the robot with `~/start_rover.sh` (it runs `rover_brain.py --vision --portal`) and open
+`http://<pi-ip>:8000` on a phone or laptop on the same Wi-Fi. Status and what was tested: [docs/HANDOFF.md](docs/HANDOFF.md).
 
-**3. Add your keys.** `cp software/llm/.env.example software/llm/.env`, put your NVIDIA and Gemini keys in it, then:
-`cd software/llm && python3 -m brightly_llm --both "hi"`. Both should print a reply.
+## The console (portal)
 
-**4. Run the brain.** Start llama-server as you do now, then run `python3 rover_brain.py --vision` from the repo folder.
-Each reply shows which LLM answered (`[LLM: gemini]`). Turn off Wi-Fi and ask again: it should fall back to the local model.
+A home screen with big tiles; each opens one simple page:
+
+* **Drive:** camera, arrows (tap = small step, hold = keep moving), obstacle sensor view, what the Arduino says.
+* **Talk:** hold-to-talk mic or typing, "Try saying" examples, say exact words, this conversation, 🎤 Mic check.
+* **Map & guide:** floor plan (2D/3D, editable), "take someone to…", robot position, calibration, GPS.
+* **Teach:** short-term memory (this conversation) and long-term facts (pin, switch on/off, examples).
+* **Personality:** how it talks in Standby and Crisis, with example personalities.
+* **Health**, **Logs**, **Settings** (voice, robot microphone, crisis options), **Checks & help** (44-step test
+  list saved on the robot, and the guides). Power ON/OFF and Standby/Crisis are always at the top.
+
+Guides: [docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
+[docs/TEST_SHEET.md](docs/TEST_SHEET.md) (printable test list) · [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md) (voice, microphones).
+
+## First-time hardware setup
+
+**Arduino:** flash `firmware/rover_motor/rover_motor.ino` (v3: motors + 3 ultrasonic sensors; pin map in
+docs/PARTS_GUIDE.md). Wheels off the ground, Serial Monitor 9600 "No line ending": `?`, `T` (wheel test), `F` (stops by
+itself after ~1 s), `D` lines = distances. **Drive from the Pi:** `python3 ~/rover_controller.py` (`D` shows distances).
+**AI keys:** export `GEMINI_API_KEY` / `NVIDIA_API_KEY` (and model names) in `~/.bashrc` or put them in
+`software/llm/.env`; check with `cd software/llm && python3 -m brightly_llm --both "hi"`.
+**GPS (optional):** see `brightly_gps.py` for the wiring (Pi pins 1, 6, 8, 10) and the raspi-config step.
 
 ## Quick start (LLM layer)
 

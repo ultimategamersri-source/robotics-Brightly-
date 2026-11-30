@@ -100,6 +100,7 @@ def _raise_for_status(name: str, resp: HttpResponse) -> None:
 class Provider:
     name = "base"
     model = ""
+    supports_vision = False
 
     def complete(self, messages: list, max_tokens: int, temperature: float,
                  timeout: float, transport: Transport) -> str:
@@ -165,6 +166,25 @@ class GeminiProvider(Provider):
             body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
         if system_parts:
             body["systemInstruction"] = {"parts": system_parts}
+        return self._generate(body, timeout, transport)
+
+    supports_vision = True
+
+    def see(self, prompt, jpegs, max_tokens, timeout, transport):
+        """Describe photos: prompt + JPEG bytes (Gemini models accept images inline)."""
+        import base64
+        parts = [{"text": prompt}] + [
+            {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(j).decode("ascii")}}
+            for j in jpegs]
+        body = {"contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.2}}
+        if self.thinking_level:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
+        elif self.thinking_budget is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
+        return self._generate(body, timeout, transport)
+
+    def _generate(self, body, timeout, transport):
         # Key goes in a header, not the URL, so it never shows up in logs of URLs.
         headers = {"x-goog-api-key": self._api_key}
         resp = transport(f"{self.BASE}/{self.model}:generateContent", headers, body, timeout)

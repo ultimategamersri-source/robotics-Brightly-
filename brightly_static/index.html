@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#070d1a">
+<title>Brightly Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='6' width='26' height='22' rx='8' fill='%230b1426' stroke='%2322d3c5' stroke-width='2.5'/%3E%3Crect x='9' y='13' width='5' height='7' rx='2.5' fill='%2322d3c5'/%3E%3Crect x='18' y='13' width='5' height='7' rx='2.5' fill='%2322d3c5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+<script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
+</head>
+<body data-mode="standby" class="at-home">
+<header class="top">
+  <a href="#home" class="brand" title="Home">
+    <span class="logo" id="logoface" aria-hidden="true"></span>
+    <span class="brandtext"><b id="pagetitle">Brightly</b><small id="pagesub">robot console</small></span>
+  </a>
+  <nav class="crumbs" aria-label="Pages">
+    <a href="#home" data-nav="home"><i data-icon="home"></i><span>Home</span></a>
+    <a href="#drive" data-nav="drive"><i data-icon="drive"></i><span>Drive &amp; talk</span></a>
+    <a href="#map" data-nav="map"><i data-icon="map"></i><span>Map</span></a>
+    <a href="#teach" data-nav="teach"><i data-icon="teach"></i><span>Teach</span></a>
+    <a href="#scan" data-nav="scan"><i data-icon="scan"></i><span>Look around</span></a>
+    <a href="#health" data-nav="health"><i data-icon="health"></i><span>Health</span></a>
+    <a href="#logs" data-nav="logs"><i data-icon="logs"></i><span>Logs</span><span id="lbadge2" class="badge" hidden>0</span></a>
+    <a href="#settings" data-nav="settings"><i data-icon="settings"></i><span>Settings</span></a>
+    <a href="#help" data-nav="help"><i data-icon="help"></i><span>Checks</span></a>
+  </nav>
+  <div class="controls">
+    <div class="seg" id="modes" role="group" aria-label="Robot mode">
+      <button data-mode="standby" title="Answers questions and guides people"><b>Standby</b><small>helps &amp; guides</small></button>
+      <button data-mode="crisis" title="Rescue operations"><b>Crisis</b><small>rescue</small></button>
+    </div>
+    <button id="power" class="power" title="Switch the robot on or off"><span class="dot"></span><span id="powertext">ON</span></button>
+  </div>
+  <div class="pills">
+    <span id="link" class="pill">connecting…</span>
+    <span id="netpill" class="pill">internet …</span>
+    <span id="sonarpill" class="pill">sensors …</span>
+    <span id="gpspill" class="pill">GPS …</span>
+    <span id="earspill" class="pill">tablet ears …</span>
+  </div>
+</header>
+<div id="banners"></div>
+
+<main>
+<!-- ═══════════ HOME ═══════════ -->
+<section class="page" data-page="home">
+  <div class="homegrid">
+    <div class="card hero">
+      <div class="herofacebox">
+        <div class="heroface" id="heroface"></div>
+        <div class="facestate"><span class="live-dot"></span><span id="facestate">Connecting…</span></div>
+      </div>
+      <div class="profile">
+        <p class="eyebrow" id="pmodel">ROVER-1 · service &amp; rescue robot</p>
+        <h1 id="herotitle">Hello, I am Brightly</h1>
+        <p id="herotext" class="lead">One moment.</p>
+        <div class="stats" id="pstats"></div>
+        <div id="herofacts" class="facts"></div>
+      </div>
+    </div>
+    <div class="card homecam">
+      <div class="camwrap">
+        <img id="homecam" alt="What the robot's camera sees">
+        <div id="homecammsg" class="cammsg">Starting the camera…</div>
+        <span class="livebadge" id="homelive" hidden>LIVE</span>
+        <div class="camwho" id="camwho" hidden></div>
+      </div>
+      <div class="camfoot">
+        <b class="camtitle"><i data-icon="eye"></i> What Brightly sees</b>
+        <span class="spacer"></span>
+        <button id="homecampause" class="ghost small" title="Pause the camera on this screen (saves the robot's CPU)">Pause</button>
+        <a class="btn small" href="#drive">Drive &amp; talk</a>
+      </div>
+    </div>
+  </div>
+  <div class="tiles">
+    <a class="tile" href="#drive"><i data-icon="drive" class="ico"></i><b>Drive &amp; talk</b><small>Camera, move it, tell it what to do</small></a>
+    <a class="tile" href="#map"><i data-icon="map" class="ico"></i><b>Map &amp; guide</b><small>Where it is · take people to rooms</small></a>
+    <a class="tile" href="#teach"><i data-icon="teach" class="ico"></i><b>Teach</b><small>What it knows · how it talks · people</small></a>
+    <a class="tile" href="#scan"><i data-icon="scan" class="ico"></i><b>Look around</b><small>Camera servos scan the surroundings</small></a>
+    <a class="tile" href="#health"><i data-icon="health" class="ico"></i><b>Health</b><small>Power, sensors, voice, Wi-Fi</small></a>
+    <a class="tile" href="#logs"><i data-icon="logs" class="ico"></i><b>Logs</b><small>Everything it heard, said, saw and did<span id="lbadge" class="badge" hidden>0</span></small></a>
+    <a class="tile" href="#settings"><i data-icon="settings" class="ico"></i><b>Settings</b><small>Voice, tablet ears, servos, crisis</small></a>
+    <a class="tile" href="#help"><i data-icon="help" class="ico"></i><b>Checks &amp; help</b><small>Test list and setup guides</small></a>
+    <a class="tile accent" href="/ears"><i data-icon="ear" class="ico"></i><b>Tablet ears</b><small>Open this on the tablet on the robot</small></a>
+  </div>
+  <div class="card tip">
+    <h2>New here? Try these</h2>
+    <ol class="steps">
+      <li><a href="#drive">Drive &amp; talk</a>: tap a "Try saying" example, like <i>take me to the library</i>.</li>
+      <li><a href="#teach/people">Teach → People</a>: introduce yourself, so Brightly greets you by name.</li>
+      <li><a href="#scan">Look around</a>: let it scan the room with its camera and describe it.</li>
+      <li><a href="#help">Checks &amp; help</a>: go through the test list and tick what works.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ═══════════ DRIVE & TALK ═══════════ -->
+<section class="page" data-page="drive" hidden>
+  <div class="grid2">
+    <div class="col">
+      <div class="card cam">
+        <div class="camwrap">
+          <img id="cam" alt="Robot camera">
+          <div id="cammsg" class="cammsg">Starting camera…</div>
+          <span class="livebadge" id="drivelive" hidden>LIVE</span>
+        </div>
+        <div class="camfoot">
+          <button id="look"><i data-icon="eye"></i> What do you see?</button>
+          <a class="btn ghost" href="#scan"><i data-icon="scan"></i> Look around</a>
+          <span id="lookres" class="muted"></span>
+        </div>
+      </div>
+      <div class="card talkcard">
+        <div class="row wrap">
+          <h2 style="margin:0">Talk to Brightly</h2><span class="spacer"></span>
+          <div class="seg small" id="talkmode"><button data-tm="ask" class="on" title="The robot thinks and answers">Ask</button><button data-tm="say" title="The robot says your words exactly">Say exactly</button></div>
+        </div>
+        <form class="talkrow" id="insf">
+          <button type="button" id="mic" class="mic" title="Hold to talk"><i data-icon="mic"></i><span>Hold to talk</span></button>
+          <input type="text" id="ins" maxlength="300" placeholder="Ask or tell it something…" autocomplete="off" aria-label="Message">
+          <button class="primary" aria-label="Send"><i data-icon="send"></i></button>
+        </form>
+        <p id="insres" class="note">It goes to the robot's brain, as if you said it to the robot.</p>
+        <div class="chips" id="trychips"></div>
+      </div>
+      <div class="card">
+        <div class="row wrap"><h2 style="margin:0">This conversation <small>(short-term memory)</small></h2><span class="spacer"></span><button id="sessclear" class="ghost small">Forget it</button></div>
+        <div id="bubbles" class="bubbles"></div>
+        <p id="sessinfo" class="hint"></p>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h2>Move</h2>
+        <p class="explain"><b>Tap</b> an arrow = a small step. <b>Hold</b> = keep moving. Let go = stop.</p>
+        <div class="pad" id="pad">
+          <span></span><button data-d="F" aria-label="forward">▲</button><span></span>
+          <button data-d="L" aria-label="turn left">◀</button><button class="stop" id="stop">STOP</button><button data-d="R" aria-label="turn right">▶</button>
+          <span></span><button data-d="B" aria-label="backward">▼</button><span></span>
+        </div>
+        <label class="speedrow"><span>Slow</span><input type="range" id="speed" min="1" max="9" value="5" aria-label="Speed"><span>Fast</span><b id="speedv">5</b></label>
+        <p id="driveres" class="note center">Ready.</p>
+        <p class="hint center">Keyboard: W A S D or arrows · Space = stop</p>
+      </div>
+      <div class="card">
+        <h2>Obstacle sensors</h2>
+        <canvas id="radar" width="320" height="170"></canvas>
+        <p id="sonartext" class="hint">Waiting for the sensors…</p>
+      </div>
+      <details class="card">
+        <summary><b>What the Arduino says</b></summary>
+        <ul id="replies" class="replies"><li>…</li></ul>
+      </details>
+      <details class="card" id="miccheck">
+        <summary><b>Mic check</b> <span class="muted">(mic not working? open this)</span></summary>
+        <ol class="checksteps" id="micsteps"></ol>
+        <div class="row"><button id="mictest" type="button">Test the microphone (3 s)</button></div>
+        <div class="meter"><i id="miclvl"></i></div>
+        <p id="micres" class="note"></p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ MAP ═══════════ -->
+<section class="page" data-page="map" hidden>
+  <div class="grid-map">
+    <div class="card mapcard">
+      <div class="maptools">
+        <div class="seg small" id="viewseg"><button data-view="2d" class="on">2D plan</button><button data-view="3d">3D view</button></div>
+        <label class="chk"><input type="checkbox" id="follow"> follow robot</label>
+        <span class="spacer"></span>
+        <span id="mapname-label" class="pill"></span>
+        <button id="editbtn" class="ghost">Edit map</button>
+      </div>
+      <div class="mapstage" id="mapstage">
+        <canvas id="map2d"></canvas>
+        <div id="map3d" hidden></div>
+        <div id="maphint" class="maphint">Click a place to guide there · drag the robot to correct where it is</div>
+      </div>
+      <div class="editbar" id="editbar" hidden>
+        <div class="seg small" id="tools">
+          <button data-tool="wall" class="on">Wall</button>
+          <button data-tool="place">Place</button>
+          <button data-tool="move">Move</button>
+          <button data-tool="erase">Erase</button>
+          <button data-tool="home">Home</button>
+        </div>
+        <label>Name <input id="mapname"></label>
+        <label>Width <input id="mapw" type="number" step="0.5" min="2" max="200"> m</label>
+        <label>Height <input id="maph" type="number" step="0.5" min="2" max="200"> m</label>
+        <span class="spacer"></span>
+        <button id="mapundo" class="ghost">Undo</button>
+        <button id="mapreset" class="ghost danger">Demo map</button>
+        <button id="mapcancel" class="ghost">Discard</button>
+        <button id="mapsave" class="primary">Save map</button>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h2>Take someone to…</h2>
+        <div id="places" class="placegrid"></div>
+        <div id="navstatus" class="navstatus">Idle</div>
+        <button id="navstop" class="danger" style="width:100%">Stop guiding</button>
+      </div>
+      <div class="card">
+        <h2>Where the robot is</h2>
+        <dl id="posedl" class="kv"></dl>
+        <div class="row wrap" style="margin-top:10px">
+          <button id="posehome" class="ghost">It's at the home spot</button>
+          <button id="poseset" class="ghost">Set position &amp; direction</button>
+        </div>
+        <p class="hint">Worked out from the motor commands (no wheel sensors yet), so it drifts: drag the robot on the map to correct it.</p>
+      </div>
+      <details class="card">
+        <summary><b>Calibrate</b> <span class="muted">(do once on the real floor)</span></summary>
+        <p class="hint">Wheels on the floor, space in front. Then measure.</p>
+        <div class="calrow"><button data-cal="forward">Drive forward 2 s</button><input id="calf" type="number" min="1" placeholder="cm moved"><button data-calset="forward">Save</button></div>
+        <div class="calrow"><button data-cal="turn">Turn right 2 s</button><input id="calt" type="number" min="1" placeholder="degrees"><button data-calset="turn">Save</button></div>
+        <div class="calrow"><span>Guiding speed (1-9)</span><input id="callevel" type="number" min="1" max="9"><button data-calset="level">Save</button></div>
+        <dl id="caldl" class="kv" style="margin-top:10px"></dl>
+      </details>
+      <details class="card">
+        <summary><b>GPS</b></summary>
+        <div id="gpsbox"></div>
+        <canvas id="gpstrack"></canvas>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ TEACH (knows / talks / people) ═══════════ -->
+<section class="page" data-page="teach" hidden>
+  <div class="subtabs" id="teachtabs" role="tablist">
+    <a href="#teach" data-sub="knows" role="tab"><i data-icon="teach"></i>What it knows</a>
+    <a href="#teach/talks" data-sub="talks" role="tab"><i data-icon="speaker"></i>How it talks</a>
+    <a href="#teach/people" data-sub="people" role="tab"><i data-icon="people"></i>People</a>
+  </div>
+
+  <!-- what it knows -->
+  <div class="sub" data-sub="knows">
+    <div class="card explainer">
+      <div class="two">
+        <div><b>Short-term (this conversation)</b><p>The last few things said. Cleared by itself after <span id="teachtimeout">5 minutes</span> of quiet (a new visitor), or when the mode changes.</p></div>
+        <div><b>Long-term (facts below)</b><p>Kept forever on the robot. <b>Pinned</b> facts are always used. The others are used when the question is about them, so the AI isn't flooded.</p></div>
+      </div>
+    </div>
+    <div class="grid-memory">
+      <div class="col">
+        <div class="card">
+          <h2>Teach a new fact</h2>
+          <form id="memf">
+            <textarea id="memtext" rows="4" maxlength="600" placeholder="e.g. The principal is Mrs. Sharma. Her office is next to the entrance."></textarea>
+            <div class="row wrap" style="margin-top:8px">
+              <select id="memcat" aria-label="Kind of fact"><option value="info">Info</option><option value="person">Person</option><option value="place">Place</option><option value="rule">Rule</option><option value="schedule">Time / schedule</option></select>
+              <select id="memmodes" aria-label="Modes"><option value="both">Both modes</option><option value="standby">Standby only</option><option value="crisis">Crisis only</option></select>
+              <span class="spacer"></span><button class="primary">Add</button>
+            </div>
+          </form>
+          <p class="hint">Or say: <b>"Rover, remember that …"</b> / <b>"Rover, forget …"</b> / <b>"what do you remember?"</b></p>
+        </div>
+        <div class="card">
+          <h2>This conversation</h2>
+          <div id="teachbubbles" class="bubbles small"></div>
+          <button id="teachclear" class="ghost" style="margin-top:8px">Forget this conversation</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row wrap">
+          <h2 style="margin:0">Long-term facts <span id="memcount" class="tag"></span></h2>
+          <span class="spacer"></span>
+          <input id="memsearch" type="search" placeholder="search" style="max-width:200px" aria-label="Search facts">
+        </div>
+        <div class="chips" id="memchips" style="margin-top:10px"></div>
+        <div id="memlist" class="memlist"></div>
+        <div class="row wrap" style="margin-top:12px">
+          <button id="memexamples" class="ghost">Add the examples again</button>
+          <span class="spacer"></span>
+          <button id="memexport" class="ghost">Export</button>
+          <label class="btn ghost">Import<input id="memimport" type="file" accept=".json,application/json" hidden></label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- how it talks -->
+  <div class="sub" data-sub="talks" hidden>
+    <div class="card explainer"><p>This is how the robot talks. Write it like instructions to a person. Each mode has its own text. The command rules (how it moves, looks, guides) are added automatically underneath, so you can't break them.</p></div>
+    <div class="grid2 even">
+      <div class="card prompt" data-mode="standby">
+        <h2>Standby <span class="tag">helps &amp; guides</span><span class="tag live" hidden>in use now</span></h2>
+        <select class="example" data-for="standby" aria-label="Standby examples"><option value="">Start from an example…</option></select>
+        <textarea id="p-standby" rows="9" maxlength="4000" aria-label="Standby personality"></textarea>
+        <div class="row" style="margin-top:8px"><span class="count"></span><span class="spacer"></span>
+          <button class="ghost" data-reset="standby">Reset</button><button class="primary" data-save="standby">Save</button></div>
+      </div>
+      <div class="card prompt" data-mode="crisis">
+        <h2>Crisis <span class="tag">rescue</span><span class="tag live" hidden>in use now</span></h2>
+        <select class="example" data-for="crisis" aria-label="Crisis examples"><option value="">Start from an example…</option></select>
+        <textarea id="p-crisis" rows="9" maxlength="4000" aria-label="Crisis personality"></textarea>
+        <div class="row" style="margin-top:8px"><span class="count"></span><span class="spacer"></span>
+          <button class="ghost" data-reset="crisis">Reset</button><button class="primary" data-save="crisis">Save</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Try it</h2>
+      <form class="row" id="testf"><input type="text" id="testin" placeholder="Ask as a visitor would… e.g. who is the principal?" autocomplete="off" aria-label="Test question"><button class="primary">Ask</button></form>
+      <p id="testout" class="note">It answers out loud too.</p>
+    </div>
+    <details class="card">
+      <summary><b>What the robot sends to the AI</b></summary>
+      <div class="seg small" id="previewseg" style="margin-top:10px"><button data-preview="standby" class="on">Standby</button><button data-preview="crisis">Crisis</button></div>
+      <pre id="preview" class="box">…</pre>
+    </details>
+  </div>
+
+  <!-- people -->
+  <div class="sub" data-sub="people" hidden>
+    <div id="facestatus"></div>
+    <div class="grid-people">
+      <div class="col">
+        <div class="card">
+          <h2>Introduce someone</h2>
+          <div class="camwrap small">
+            <img id="peoplecam" alt="Camera preview for adding a face">
+            <div id="peoplecammsg" class="cammsg">Starting camera…</div>
+          </div>
+          <form id="enrollf" class="enroll">
+            <label class="field col1">Their name <input id="enrollname" maxlength="40" placeholder="e.g. Raj" autocomplete="off"></label>
+            <label class="checkline"><input type="checkbox" id="enrollok"> <span>They agreed to be remembered. Only a small face picture and numbers are kept on the robot, never sent anywhere. They can say <b>"forget my face"</b> at any time.</span></label>
+            <button class="primary" id="enrollbtn">Look at the camera · take 3 photos</button>
+          </form>
+          <p id="enrollres" class="note"></p>
+          <p class="hint">Or they say to the robot: <b>"Rover, remember my face, my name is Raj"</b>. Ask <b>"who am I?"</b> to test.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row wrap"><h2 style="margin:0">People Brightly knows <span id="peoplecount" class="tag"></span></h2><span class="spacer"></span>
+          <button id="whobtn" class="ghost"><i data-icon="eye"></i> Who is in front of the camera?</button></div>
+        <p id="whores" class="note"></p>
+        <div id="peoplelist" class="peoplelist"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ LOOK AROUND (servo scan) ═══════════ -->
+<section class="page" data-page="scan" hidden>
+  <div class="card scanhead">
+    <div class="radarico" id="scanico"><i data-icon="scan"></i></div>
+    <div class="grow">
+      <h2 style="margin:0 0 4px">Look around</h2>
+      <p class="lead small" id="scanrig">The camera turns on its servos, takes a photo in every direction, then describes the surroundings.</p>
+      <div class="progress" id="scanprog" hidden><i></i></div>
+      <p id="scanstate" class="note"></p>
+    </div>
+    <div class="scanbtns">
+      <button id="scanrun" class="primary big"><i data-icon="scan"></i> Look around now</button>
+      <a href="#settings/servos" class="hint">Servo settings &amp; tests</a>
+    </div>
+  </div>
+  <div id="scanreport"></div>
+  <div class="card">
+    <h2>Earlier scans</h2>
+    <div id="scanlist" class="chips"></div>
+  </div>
+</section>
+
+<!-- ═══════════ HEALTH ═══════════ -->
+<section class="page" data-page="health" hidden>
+  <div class="healthgrid" id="health"></div>
+</section>
+
+<!-- ═══════════ LOGS ═══════════ -->
+<section class="page" data-page="logs" hidden>
+  <div class="card explainer"><p><b>Heard</b> = what people said or typed · <b>Said</b> = the robot's answers · <b>Saw</b> = camera, faces, scans · <b>Did</b> = movement and stops · <b>AI</b> = which brain answered · <b>Net</b> = internet lost/back · <b>Error</b> = problems. Saved on the robot, even when you're not connected.</p></div>
+  <div class="lbar" id="chips"></div>
+  <div class="lbar">
+    <input id="lsearch" type="search" placeholder="search the logs" style="flex:1;min-width:160px" aria-label="Search the logs">
+    <select id="lday" aria-label="Day"></select>
+    <label class="chk"><input type="checkbox" id="lfollow" checked> follow live</label>
+  </div>
+  <div id="loglist"></div>
+</section>
+
+<!-- ═══════════ SETTINGS ═══════════ -->
+<section class="page" data-page="settings" hidden>
+  <div class="settingsgrid">
+    <div class="card" id="set-voice">
+      <h2><i data-icon="speaker"></i> Voice</h2>
+      <div id="voicestatus" class="statusbox">…</div>
+      <div class="row wrap" style="margin-top:10px"><button id="voicetest" class="primary">Test the voice</button><span id="voicetestres" class="muted"></span></div>
+      <label class="radio"><input type="radio" name="voice" value="piper"><span><b>Natural voice</b><small>Sounds human (Piper). Needs a moment to prepare each new sentence.</small></span></label>
+      <label class="radio"><input type="radio" name="voice" value="espeak"><span><b>Instant robot voice</b><small>Starts at once, sounds robotic. Install once on the Pi: <code>sudo apt install -y espeak-ng</code></small></span></label>
+      <label class="field">Natural voice model <select id="voicemodel" aria-label="Voice model"></select></label>
+      <div id="voiceproblems"></div>
+      <p class="hint" id="voicehint"></p>
+      <label class="radio"><input type="checkbox" id="beep"><span><b>Thinking beep</b><small>A short beep the moment it starts thinking, so people know it heard them.</small></span></label>
+    </div>
+    <div class="card" id="set-ears">
+      <h2><i data-icon="ear"></i> Tablet ears</h2>
+      <div id="earsstatus" class="statusbox">…</div>
+      <label class="radio"><input type="checkbox" id="tlisten"><span><b>Listen all the time</b><small>The tablet keeps listening until you switch this off (or the robot program stops). It pauses by itself while the robot is talking or thinking.</small></span></label>
+      <label class="radio"><input type="checkbox" id="tall"><span><b>Answer everything it hears</b><small>No need to say "Rover" first. Switch off in a noisy place: then it only answers sentences that start with "Rover" or "Brightly".</small></span></label>
+      <p class="hint">Open <a href="/ears" target="_blank">/ears</a> on the tablet (Chrome) and leave it on the screen.</p>
+    </div>
+    <div class="card" id="set-people">
+      <h2><i data-icon="people"></i> People</h2>
+      <div id="peoplestatus" class="statusbox">…</div>
+      <label class="radio"><input type="checkbox" id="gpeople"><span><b>Greet people it knows</b><small>Says hello by name, like a polite protocol droid (once every 10 minutes per person). Uses the camera every few seconds.</small></span></label>
+      <label class="radio"><input type="checkbox" id="gstrangers"><span><b>Say hello to new faces</b><small>Standby mode only, at most every 3 minutes.</small></span></label>
+      <p class="hint">Add people in <a href="#teach/people">Teach → People</a>.</p>
+    </div>
+    <div class="card wide" id="set-servos">
+      <h2><i data-icon="scan"></i> Camera servos (look around)</h2>
+      <div id="servostatus" class="statusbox">…</div>
+      <div class="formgrid">
+        <label>Pan servo (turns the camera) <select id="sv-pan"><option value="360">360° continuous</option><option value="180">180° (angle)</option><option value="none">none</option></select></label>
+        <label>Pan signal pin <select id="sv-pan_pin"></select></label>
+        <label>Tilt servo (up / down) <select id="sv-tilt"><option value="180">180° (angle)</option><option value="none">none</option></select></label>
+        <label>Tilt signal pin <select id="sv-tilt_pin"></select></label>
+        <label>Seconds for one full turn <input id="sv-turn_s" type="number" min="0.3" max="20" step="0.1"></label>
+        <label>Turning speed (0.1 – 1) <input id="sv-speed" type="number" min="0.1" max="1" step="0.05"></label>
+        <label>Photos per turn <input id="sv-steps" type="number" min="1" max="12"></label>
+        <label>Tilt: straight ahead (°) <input id="sv-tilt_level" type="number" min="0" max="180"></label>
+        <label>Tilt: looking at the floor (°) <input id="sv-tilt_down" type="number" min="0" max="180"></label>
+        <label class="checkline"><input type="checkbox" id="sv-flip"> <span>Turns the wrong way (left and right swapped)</span></label>
+        <label class="checkline"><input type="checkbox" id="sv-ai"> <span>Describe the photos with the vision AI (when online)</span></label>
+      </div>
+      <div class="row wrap" style="margin-top:10px"><span class="spacer"></span><button id="svsave" class="primary">Save servo settings</button></div>
+      <h3>Test and calibrate</h3>
+      <div class="row wrap testbtns">
+        <button data-sv="wiggle">Wiggle both</button>
+        <button data-sv="left">◀ Nudge left</button>
+        <button data-sv="right">Nudge right ▶</button>
+        <button data-sv="turn">Turn once (calibrate)</button>
+        <button data-sv="front">Face the front</button>
+        <button data-sv="level">Tilt: ahead</button>
+        <button data-sv="down">Tilt: floor</button>
+      </div>
+      <p id="svres" class="note"></p>
+      <p class="hint"><b>Wiring:</b> 360° servo signal → GPIO12 (pin 32), 180° servo signal → GPIO13 (pin 33). Power both servos from their <b>own 5–6 V supply</b>, and join its minus to a Pi GND (pin 34). Never from the Pi's 5 V pin. <b>Calibrate:</b> press "Turn once". If it stops short of one full turn, make the seconds bigger; if it goes past, smaller. Use the nudge buttons until the camera looks straight ahead (that becomes the front).</p>
+    </div>
+    <div class="card" id="set-mic">
+      <h2><i data-icon="mic"></i> Robot's own microphone</h2>
+      <p class="hint" style="margin-top:0">For a microphone fitted on the robot (the tablet works separately on its own page).</p>
+      <label class="radio"><input type="radio" name="rmic" value="off"><span><b>Off</b><small>Use the tablet or the console's mic.</small></span></label>
+      <label class="radio"><input type="radio" name="rmic" value="usb"><span><b>USB microphone</b><small>Plugged into the Pi. Find its name with <code>arecord -l</code> (card 3 → plughw:3,0).</small></span></label>
+      <label class="field">USB device <input id="rmicdev" placeholder="default" aria-label="USB microphone device"><button id="rmicsave">Save</button></label>
+      <label class="radio"><input type="radio" name="rmic" value="esp32"><span><b>ESP32 + INMP441</b><small>Streams over Wi-Fi (see Parts guide).</small></span></label>
+    </div>
+    <div class="card" id="set-crisis">
+      <h2><i data-icon="alert"></i> Crisis mode</h2>
+      <label class="radio"><input type="checkbox" id="cscan"><span><b>Look for people with the camera</b><small>Checks every few seconds; announces only after seeing a person twice in a row.</small></span></label>
+      <label class="field">Check every <input type="number" id="cscans" min="5" max="120" aria-label="seconds"> seconds <button id="cscansave">Save</button></label>
+    </div>
+    <div class="card" id="set-memory">
+      <h2><i data-icon="logs"></i> Conversation memory</h2>
+      <label class="field">New conversation after <input type="number" id="sesstimeout" min="1" max="60" aria-label="minutes"> minutes of quiet <button id="sesssave">Save</button></label>
+      <p class="hint">After this, short-term memory is cleared (a new visitor). Long-term facts stay.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ HELP ═══════════ -->
+<section class="page" data-page="help" hidden>
+  <div class="grid-help">
+    <div class="card">
+      <div class="row wrap"><h2 style="margin:0">Test list</h2><span class="spacer"></span><span id="checkcount" class="tag"></span><button id="checkreset" class="ghost small">Clear all</button></div>
+      <div class="progress big"><i id="checkbar"></i></div>
+      <div id="checklist"></div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h2>Guides</h2>
+        <div class="docbtns">
+          <button data-doc="PARTS_GUIDE.md">Parts guide: where to plug what</button>
+          <button data-doc="TEST_SHEET.md">Test sheet (printable)</button>
+          <button data-doc="VOICE_INTEGRATION.md">Voice and microphones</button>
+          <button data-doc="HANDOFF.md">Project status</button>
+        </div>
+      </div>
+      <div class="card doc" id="docview"><p class="hint">Pick a guide above.</p></div>
+    </div>
+  </div>
+</section>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>
