@@ -106,6 +106,26 @@ class FailoverLLM:
                              time.monotonic() - start, [n for n, _ in errors])
         raise AllProvidersFailed(errors)
 
+    def vision(self, prompt: str, jpegs: list, max_tokens: int = 400) -> LLMResult:
+        """Describe photos (JPEG bytes) with the first provider that can see (Gemini).
+        Same resting/failover rules as chat(); providers without vision are skipped."""
+        errors = []
+        slots = [s for s in self._attempt_order() if getattr(s.provider, "supports_vision", False)]
+        for slot in slots:
+            start = time.monotonic()
+            try:
+                text = slot.provider.see(prompt, jpegs, max_tokens, max(self._timeout, 30.0), self._transport)
+            except P.ProviderError as e:
+                self._record_failure(slot, e)
+                errors.append((slot.provider.name, e))
+                continue
+            self._record_success(slot)
+            return LLMResult(text, slot.provider.name, slot.provider.model,
+                             time.monotonic() - start, [n for n, _ in errors])
+        if not slots:
+            errors.append(("none", P.ProviderError(P.BAD_REQUEST, "no provider that can see photos (needs a Gemini key)")))
+        raise AllProvidersFailed(errors)
+
     def ask(self, prompt: str, system: Optional[str] = None, **kw) -> LLMResult:
         msgs = ([{"role": "system", "content": system}] if system else [])
         msgs.append({"role": "user", "content": prompt})
@@ -220,11 +240,11 @@ def from_env(env: Optional[dict] = None, **kw) -> FailoverLLM:
     built = {}
     if env.get("NVIDIA_API_KEY"):
         built["nvidia"] = P.nvidia_provider(
-            env["NVIDIA_API_KEY"], env.get("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct"))
+            env["NVIDIA_API_KEY"], env.get("NVIDIA_MODEL", "minimaxai/minimax-m3.1-flash"))
     if env.get("GEMINI_API_KEY"):
         budget = env.get("GEMINI_THINKING_BUDGET", "").strip()
         built["gemini"] = P.GeminiProvider(
-            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.8-flash"),
+            env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             int(budget) if budget else None,
             env.get("GEMINI_THINKING_LEVEL", "").strip() or None)
     if env.get("LOCAL_LLM_BASE_URL"):

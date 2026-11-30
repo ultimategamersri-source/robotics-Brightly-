@@ -1,0 +1,43 @@
+# Fake robot test rig (for development, not for the Pi)
+
+Runs the **real** `rover_brain.py --portal` on a PC or cloud box with fakes for every part, so the
+whole console can be tested in a browser:
+
+| Fake | File | Notes |
+|---|---|---|
+| Arduino Uno with sketch v3 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog; commands logged to `$W/ard.log` |
+| Camera (rpicam-vid MJPEG) | `fake_camera.py` | moving test picture; streams a photo when `$W/camsrc` holds a JPEG path (use a face photo to test people) |
+| Piper / aplay / eSpeak | `bin/piper`, `bin/aplay`, `bin/espeak-ng` | write/play short WAVs; plays logged to `$W/aplay.log`; `FAKE_MODE=broken` makes Piper fail |
+| whisper.cpp | `bin/whisper-cli` | "hears" the text in `$W/say.txt` |
+| llama-server (offline brain) | `fake_llama.py` | port 8080, also used as the "internet" check host |
+| Gemini vision | in `harness.py` | fixed description with a `SAY:` line |
+| Servos | gpiozero `MockFactory` + `mockpwmpin` | needs gpiozero in `VENV` |
+
+## Run
+
+```bash
+python3 -m venv /tmp/cvenv && /tmp/cvenv/bin/pip install "opencv-python-headless>=4.8" numpy gpiozero
+```
+```bash
+BRIGHTLY_MODELS=/tmp/models bash tools/pi/get_face_models.sh
+```
+```bash
+VENV=/tmp/cvenv MODELS=/tmp/models tools/dev/run_fake_robot.sh
+```
+Python needs `pyserial` and `pillow`. Without `VENV` the faces and servos are simply off.
+
+Portal: http://localhost:8830 (any user name, password `pw`). Work folder `W=/tmp/brightly_fake`
+(`brain.log`, `data/`, `logs/`). Stop everything: `pkill -f tools/dev/harness.py; pkill -f fake_`
+
+## Browser check
+
+```bash
+cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/smoke.js . && node smoke.js
+```
+`smoke.js` (Playwright, preinstalled Chromium) opens every page, talks, wiggles the servos, runs a
+look-around, opens `/ears` with Chromium's fake microphone and prints `ERRORS: none` when the
+pages have no script errors. Screenshots: `s_home.png`, `s_settings.png`, `s_scan.png`, `s_ears.png`.
+
+Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
+`echo /path/face.jpg > /tmp/brightly_fake/camsrc` (a face in view),
+`curl -s -u a:pw -H X-Brightly:1 -H Content-Type:application/json -d '{"text":"who am I?"}' localhost:8830/api/instruct`.

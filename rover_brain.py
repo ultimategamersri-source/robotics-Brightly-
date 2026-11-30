@@ -1,7 +1,33 @@
 #!/usr/bin/env python3
 """
-ROVER-1 BRAIN v6.0
-Changes from v5.4:
+ROVER-1 BRAIN v7 (Brightly)
+v7.3 (2026-11-29):
+  - People: recognises faces it was introduced to (brightly_people + faces_worker, offline) and
+    greets them by name like a polite protocol droid; "remember my face, my name is ...",
+    "who am I?", "forget my face"; tells the AI who is in front of the camera
+  - Look-around scan with the camera servos (brightly_scan): photos in every direction, objects
+    and people per direction, an AI description of the surroundings
+v7.2 (2026-11-29):
+  - Natural voice made robust: checks the voice file at start, kept-loaded Piper -> one Piper per
+    reply -> robot voice (eSpeak) as a last resort, so the robot is never silent; empty/broken
+    cache clips are deleted; errors are shown on the portal (Health, Settings: "Test the voice")
+  - "thinking" state for the portal's animated face
+v7.1 (2026-11-29):
+  - Arduino link with a reader: replies + ultrasonic distances (firmware v3) reach the portal,
+    OBSTACLE/BLOCKED stops update the map, reconnects to the same port after a USB drop
+  - Guiding waits at obstacles and says "excuse me"; gives up after 20 s
+  - Voice: thinking beep the moment it starts thinking, shorter first chunk, pick the Piper voice
+  - Short-term (session) memory: cleared after a quiet spell / mode change; long-term pinned facts
+  - Crisis person scan confirms with a second look before announcing (fewer false alarms)
+  - Robot microphone (USB / ESP32) can be switched on from the portal settings
+v7 (2026-11-29):
+  - Power on/off and modes (standby = answers & guides, crisis = rescue) from the portal or by voice
+  - Personality prompt per mode editable in the portal; command rules stay fixed underneath
+  - Memory: facts from the portal or "remember that ..." are used in answers ("forget ...")
+  - Guiding: "take me to the office room" plans a route on the map and drives it (brightly_nav)
+  - GPS (brightly_gps) and the "driving but not moving" check; crisis mode looks for people
+  - Voice: loads in the background, says the first words sooner, optional instant eSpeak voice
+v6 notes:
   - Vision: subprocess architecture — calls vision_worker.py in Coral env
             (no picamera2/pycoral imports needed in this file)
   - Vision: uses rpicam-still (no libcamera python dependency)
@@ -14,6 +40,8 @@ Changes from v5.4:
 import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib
 import urllib.request, urllib.error
 import difflib
+import glob
+from collections import deque
 
 SERIAL_PORT = '/dev/ttyACM0'
 BAUD_RATE   = 9600
@@ -22,8 +50,10 @@ HEALTH_URL  = 'http://localhost:8080/health'
 LLAMA_LOG   = '/tmp/llama-server.log'
 
 PIPER_BIN   = os.path.expanduser('~/piper/piper/piper')
-PIPER_VOICE = os.path.expanduser('~/piper/piper/en_US-ryan-high.onnx')
-CACHE_DIR   = os.path.expanduser('~/piper/cache')
+PIPER_VOICE = os.path.expanduser(os.environ.get('BRIGHTLY_VOICE', '~/piper/piper/en_US-ryan-high.onnx'))
+CACHE_DIR   = os.path.expanduser('~/piper/cache') + (
+    '' if os.path.basename(PIPER_VOICE) == 'en_US-ryan-high.onnx'
+    else '/' + os.path.basename(PIPER_VOICE).rsplit('.', 1)[0])   # one cache per voice
 SPEAK_WAV   = '/tmp/rover_speak.wav'
 
 MIXER_CARD    = '2'
@@ -149,9 +179,10 @@ COMMON_LLM_REPLIES = [
     "I don't see anything clearly right now.",
 ]
 
-SYSTEM_PROMPT = """You are ROVER-1, a friendly wheeled robot.
+PERSONA_DEFAULT = "You are ROVER-1, a friendly wheeled robot."
 
-End every reply with EXACTLY ONE tag:
+# The command rules: always added after the (editable) personality, never edited in the portal.
+TAG_RULES = """End every reply with EXACTLY ONE tag:
   [CMD:SPEED:DIR:SECS]  for movement
   [VOL:ACTION]          for volume (ONLY when user explicitly asks about volume/sound)
   [SEE]                 for vision (ONLY when user asks what you see)
@@ -183,7 +214,9 @@ ROVER-1: Hello there, human! [CMD:NORMAL:S:0]
 Human: what do you see
 ROVER-1: Let me look! [SEE]
 
-ONE short sentence. ALWAYS include the tag."""
+Keep replies short: one or two sentences. ALWAYS include the tag."""
+
+SYSTEM_PROMPT = PERSONA_DEFAULT + "\n\n" + TAG_RULES
 
 # Strict volume keywords — must be the explicit phrasing only
 VOL_PHRASES_STRICT = {
@@ -220,6 +253,15 @@ CONTINUOUS_PHRASES = ['until i say', 'keep going', 'keep moving',
 EMERGENCY_STOP = {'S', 'STOP', 'HALT', 'FREEZE', 'BRAKE'}
 SPEAK_ENABLED = True
 
+# v7 shared parts (set in main; None = feature not available)
+_STATE = None          # brightly_state: power, mode, prompts, memory
+_NAV = None            # brightly_nav: map, position, guiding
+_GPS = None            # brightly_gps
+_SER = None
+_frame_provider = None # portal camera -> fresh JPEG path for the Coral worker
+_PEOPLE = None         # brightly_people: face recognition
+_SCAN = None           # brightly_scan: servo look-around
+
 
 # ─────────────────────────────────────────────
 # PHASE 5 — VISION (subprocess architecture)
@@ -252,7 +294,9 @@ def init_vision():
             output = result.stdout.strip()
             json.loads(output)  # just validate it parses
             VISION_ENABLED = True
-            print(f" ready! (worker test ok)")
+            warn = [l[7:].strip() for l in result.stderr.splitlines()
+                    if l.startswith('VISION:') and 'nothing recognised' not in l]
+            print(" ready! (worker test ok)" if not warn else f" started, but: {warn[0]}")
         else:
             err = result.stderr.strip()[:200]
             print(f" worker failed: {err}")
@@ -264,6 +308,50 @@ def init_vision():
         print(f" failed ({e}) — vision disabled.")
 
 
+def _still_photo():
+    """A camera photo without the portal (rpicam-still); returns its path or None."""
+    path = ('/dev/shm' if os.path.isdir('/dev/shm') else '/tmp') + '/brightly_still.jpg'
+    try:
+        r = subprocess.run(['rpicam-still', '-n', '-t', '800', '--width', '640', '--height', '480',
+                            '-e', 'jpg', '-o', path], capture_output=True, timeout=15)
+        return path if r.returncode == 0 and os.path.isfile(path) else None
+    except Exception:
+        return None
+
+
+def _detect_files(paths):
+    """Coral objects in several photos with one model load: [[(label, score)], ...] (same order)."""
+    if not VISION_ENABLED or not paths:
+        return [[] for _ in paths]
+    try:
+        r = subprocess.run([CORAL_PYTHON, VISION_WORKER, '--images'] + list(paths),
+                           capture_output=True, timeout=30 + 5 * len(paths), text=True)
+        data = json.loads(r.stdout.strip() or '{}') if r.returncode == 0 else {}
+        return [[(d['label'], d['score']) for d in data.get(p, [])] for p in paths]
+    except Exception as e:
+        print(f"  [scan] object detection failed: {e}")
+        return [[] for _ in paths]
+
+
+def _vision_ai(prompt, jpegs):
+    """Describe photos with a vision AI (Gemini) when online; None if not possible."""
+    if CLOUD_LLM is None or (_net is not None and not _net.online) or not hasattr(CLOUD_LLM, 'vision'):
+        return None
+    try:
+        r = CLOUD_LLM.vision(prompt, jpegs, max_tokens=400)
+        return r.text, r.provider
+    except Exception as e:
+        print(f"  [scan] vision AI not available: {e}")
+        return None
+
+
+def _front_distance():
+    link = _SER
+    if link is not None and hasattr(link, 'has_distances') and link.has_distances():
+        return dict(link.dist)
+    return None
+
+
 def capture_and_detect():
     """
     Call vision_worker.py in Coral env, parse JSON results.
@@ -272,13 +360,24 @@ def capture_and_detect():
     if not VISION_ENABLED:
         return []
     try:
+        frame = None
+        if _frame_provider is not None:
+            try:
+                frame = _frame_provider()      # the portal owns the camera: use its newest frame
+            except Exception:
+                frame = None
         result = subprocess.run(
-            [CORAL_PYTHON, VISION_WORKER],
+            [CORAL_PYTHON, VISION_WORKER] + (['--image', frame] if frame else []),
             capture_output=True, timeout=30, text=True
         )
+        reason = ' '.join(l[7:].strip() for l in result.stderr.splitlines()
+                          if l.startswith('VISION:'))
         if result.returncode == 0:
             data = json.loads(result.stdout.strip())
+            if not data and reason:
+                print(f"  [vision: {reason}]")
             return [(d['label'], d['score']) for d in data]
+        print(f"  [vision worker failed: {reason or result.stderr.strip()[-200:]}]")
     except Exception as e:
         print(f"  [vision err: {e}]")
     return []
@@ -292,6 +391,16 @@ def describe_vision():
         return "Sorry, my camera isn't set up yet."
 
     objs = capture_and_detect()
+    names = []
+    if _PEOPLE is not None and any(l == 'person' for l, _ in objs):
+        try:
+            names = [f['name'] for f in _PEOPLE.identify() if f['name']]
+        except Exception:
+            names = []
+    if names:
+        others = [l for l, _ in objs if l != 'person'][:2]
+        who = ' and '.join(dict.fromkeys(names))
+        return f"I can see {who}!" + (f" And a {' and a '.join(others)}." if others else '')
     if not objs:
         return "I don't see anything clearly right now."
 
@@ -330,31 +439,428 @@ def _cache_path(text):
     return os.path.join(CACHE_DIR, f"{h}.wav")
 
 
+# FAST-VOICE v2
+# One Piper process stays running with the voice model loaded. Each sentence is one input line;
+# Piper writes one WAV per line into a RAM folder; each is played as soon as it is complete.
+PIPER_TMP = '/dev/shm/brightly_piper' if os.path.isdir('/dev/shm') else '/tmp/brightly_piper'
+_piper_proc = None
+_piper_ok = None            # None = not tried, True = works, False = use the old way
+_piper_lock = threading.Lock()
+_piper_fails = 0
+PIPER_LOG = ('/dev/shm' if os.path.isdir('/dev/shm') else '/tmp') + '/brightly_piper.log'
+VOICE_STATUS = {'mode': 'starting', 'voice': None, 'error': None, 'fails': 0, 'last_ok': None,
+                'first_sound_s': None}
+
+
+def _piper_log_tail():
+    try:
+        with open(PIPER_LOG, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 600))
+            lines = [l for l in f.read().decode(errors='replace').splitlines() if l.strip()]
+        return lines[-1][:200] if lines else ''
+    except OSError:
+        return ''
+
+
+def _wav_frames(path):
+    """Number of audio frames in a WAV file, 0 if missing/empty/broken."""
+    try:
+        with _wave.open(path, 'rb') as w:
+            return w.getnframes()
+    except Exception:
+        return 0
+
+
+def _piper_start():
+    global _piper_proc, _piper_ok
+    if _piper_proc is not None:
+        try:
+            _piper_proc.kill()
+        except Exception:
+            pass
+    os.makedirs(PIPER_TMP, exist_ok=True)
+    for f in os.listdir(PIPER_TMP):
+        try:
+            os.remove(os.path.join(PIPER_TMP, f))
+        except OSError:
+            pass
+    with open(PIPER_LOG, 'ab') as log:
+        _piper_proc = subprocess.Popen([PIPER_BIN, '--model', PIPER_VOICE, '--output_dir', PIPER_TMP],
+                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                       stderr=log, text=True, bufsize=1)
+    time.sleep(0.3)
+    if _piper_proc.poll() is not None:
+        _piper_ok = False
+        print(f"  [voice] Piper can't stay loaded ({_piper_log_tail() or 'it exited'}); using one Piper per reply")
+        return False
+    return True
+
+
+def _wav_done(path):
+    """Piper writes the header (with the final size) first, then the audio."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            h = f.read(44)
+        return (len(h) == 44 and h[:4] == b'RIFF' and h[36:40] == b'data'
+                and size >= 44 + int.from_bytes(h[40:44], 'little'))
+    except OSError:
+        return False
+
+
+def _piper_sentences(sentences, timeout_first=20):
+    """Feed sentences to the running Piper; yield each finished WAV path, in order."""
+    seen = set(os.listdir(PIPER_TMP))
+    for snt in sentences:
+        _piper_proc.stdin.write(' '.join(snt.split()) + '\n')
+    _piper_proc.stdin.flush()
+    done, deadline = 0, time.time() + timeout_first
+    while done < len(sentences):
+        if _piper_proc.poll() is not None:
+            raise RuntimeError('piper stopped: ' + (_piper_log_tail() or f'exit {_piper_proc.returncode}'))
+        new = sorted((f for f in os.listdir(PIPER_TMP) if f.endswith('.wav') and f not in seen),
+                     key=lambda f: (len(f), f))        # names are timestamps
+        if new:
+            path = os.path.join(PIPER_TMP, new[0])
+            if _wav_done(path):
+                seen.add(new[0])
+                done += 1
+                deadline = time.time() + 20
+                yield path
+                continue
+        if time.time() > deadline:
+            raise TimeoutError('piper made no sound in time')
+        time.sleep(0.01)
+
+
+def _split_sentences(text):
+    parts = [x for x in re.split(r'(?<=[.!?])\s+', text.strip()) if x.strip()] or [text]
+    if len(parts[0]) > 30:          # say the first few words sooner: split at the first comma
+        m = re.match(r'^(.{8,}?[,;:])\s+(.+)$', parts[0])
+        if m:
+            parts = [m.group(1), m.group(2)] + parts[1:]
+    return parts
+
+
+def _read_wav(path):
+    with _wave.open(path, 'rb') as w:
+        params, frames = w.getparams(), w.readframes(w.getnframes())
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return params, frames
+
+
+def _save_wav(path, params, chunks):
+    tmp = path + '.tmp'
+    with _wave.open(tmp, 'wb') as w:
+        w.setparams(params)
+        w.writeframes(b''.join(chunks))
+    os.replace(tmp, path)
+
+
+def _speak_fast(clean, cached):
+    """Speak with the loaded Piper. False = not possible, caller uses the next way."""
+    global _piper_ok, _piper_fails
+    if not _piper_ok:
+        return False
+    sentences = _split_sentences(clean)
+    t0, first, chunks, params, player = time.time(), None, [], None, None
+    with _piper_lock:
+        try:
+            if _piper_proc is None or _piper_proc.poll() is not None:
+                if not _piper_start():
+                    return False
+            for path in _piper_sentences(sentences, timeout_first=10):
+                params, frames = _read_wav(path)
+                if player is None:
+                    player = subprocess.Popen(
+                        ['aplay', '-q', '-r', str(params.framerate), '-f', 'S16_LE',
+                         '-c', str(params.nchannels), '-t', 'raw'],
+                        stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    first = time.time() - t0
+                player.stdin.write(frames)
+                player.stdin.flush()
+                chunks.append(frames)
+            _piper_ok = True
+        except Exception as e:
+            _piper_fails += 1
+            print(f"  [voice] kept-loaded Piper problem ({e})")
+            try:
+                _piper_proc.kill()
+            except Exception:
+                pass
+            if _piper_fails >= 2:
+                _piper_ok = False          # twice: stop trying this way, use one Piper per reply
+                VOICE_STATUS['mode'] = 'per-reply'
+                print("  [voice] switching to one Piper per reply")
+            if first is None:
+                return False
+        finally:
+            if player is not None:
+                try:
+                    player.stdin.close()
+                except Exception:
+                    pass
+                player.wait(timeout=120)
+    _piper_fails = 0
+    if params and chunks and len(chunks) == len(sentences):
+        try:
+            _save_wav(cached, params, chunks)
+        except Exception:
+            pass
+    VOICE_STATUS['first_sound_s'] = round(first, 2) if first is not None else None
+    log = globals().get('_log_only')
+    if log and first is not None:
+        log('system', f'[voice] first sound after {first:.2f}s ({len(sentences)} sentence(s), '
+                      f'{time.time() - t0:.1f}s total)')
+    return True
+
+
+def _piper_to_file(text, path):
+    """Make a cached clip with the loaded Piper (no playing)."""
+    global _piper_ok
+    if _piper_ok is False:
+        return False
+    sentences = _split_sentences(text)
+    with _piper_lock:
+        try:
+            if _piper_proc is None or _piper_proc.poll() is not None:
+                if not _piper_start():
+                    return False
+            chunks, params = [], None
+            for wav in _piper_sentences(sentences, timeout_first=30):
+                params, frames = _read_wav(wav)
+                chunks.append(frames)
+            _save_wav(path, params, chunks)
+            return True
+        except Exception:
+            try:
+                _piper_proc.kill()
+            except Exception:
+                pass
+            if _piper_ok is None:
+                _piper_ok = False          # never worked: don't keep waiting on every phrase
+            return False
+
+
+def _piper_warm():
+    """Load the voice model at boot so the first reply is fast."""
+    global _piper_ok
+    with _piper_lock:
+        try:
+            if _piper_start():
+                for wav in _piper_sentences(['Ready.'], timeout_first=45):
+                    _read_wav(wav)
+                _piper_ok = True
+        except Exception as e:
+            print(f"  [voice] could not keep Piper loaded ({e}); using the slower way")
+            _piper_ok = False
+
+
 def precache_phrase(text):
     path = _cache_path(text)
     if os.path.isfile(path):
         return path
+    if _piper_to_file(text, path):
+        return path
     try:
-        subprocess.run(
-            [PIPER_BIN, '--model', PIPER_VOICE, '--output_file', path],
-            input=text.encode(), capture_output=True, timeout=30
-        )
-        return path if os.path.isfile(path) else None
-    except Exception as e:
-        print(f"  [cache fail '{text[:30]}': {e}]")
+        _piper_oneshot(text, path)
+        return path
+    except Exception:
         return None
+
+
+VOICE_DIR = os.path.expanduser('~/piper/piper')
+CHIME_WAV = ('/dev/shm' if os.path.isdir('/dev/shm') else '/tmp') + '/brightly_chime.wav'
+
+
+def list_voices():
+    """Piper voice files the robot can use (portal Settings)."""
+    return sorted(os.path.basename(v) for v in glob.glob(os.path.join(VOICE_DIR, '*.onnx'))
+                  if os.path.isfile(v + '.json'))
+
+
+def _cache_dir_for(voice):
+    base = os.path.expanduser('~/piper/cache')
+    return base if os.path.basename(voice) == 'en_US-ryan-high.onnx' else base + '/' + os.path.basename(voice).rsplit('.', 1)[0]
+
+
+def apply_voice_model(name):
+    """Switch the Piper voice (file name in ~/piper/piper). Restarts the loaded Piper in the background."""
+    global PIPER_VOICE, CACHE_DIR, _piper_ok, _piper_proc
+    path = os.path.join(VOICE_DIR, os.path.basename(name)) if name else \
+        os.path.expanduser(os.environ.get('BRIGHTLY_VOICE', '~/piper/piper/en_US-ryan-high.onnx'))
+    if not os.path.isfile(path):
+        print(f"  [voice] {path} not found; keeping {os.path.basename(PIPER_VOICE)}")
+        return False
+    if path == PIPER_VOICE and _piper_ok is not None:
+        return True
+    with _piper_lock:
+        if _piper_proc is not None:
+            try:
+                _piper_proc.kill()
+            except Exception:
+                pass
+        _piper_proc = None
+        PIPER_VOICE, CACHE_DIR, _piper_ok = path, _cache_dir_for(path), None
+        VOICE_STATUS.update(mode='starting', voice=os.path.basename(path), error=None, fails=0)
+    print(f"  [voice] using {os.path.basename(path)} (loading in the background)")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    threading.Thread(target=_voice_background_setup, daemon=True).start()
+    return True
+
+
+def _make_chime():
+    """A short two-note beep, played the moment the robot starts thinking."""
+    import math as _m
+    rate, frames = 22050, bytearray()
+    for freq, dur in ((880, 0.07), (1320, 0.09)):
+        n = int(rate * dur)
+        for i in range(n):
+            env = min(1.0, i / 200, (n - i) / 400)
+            v = int(7000 * env * _m.sin(2 * _m.pi * freq * i / rate))
+            frames += v.to_bytes(2, 'little', signed=True)
+    with _wave.open(CHIME_WAV, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(bytes(frames))
+
+
+def thinking_sound():
+    if not SPEAK_ENABLED or _muted or _speaking.is_set():
+        return
+    if _STATE is not None and (not _STATE.power or not _STATE.s.get('thinking_sound', True)):
+        return
+    try:
+        if not os.path.isfile(CHIME_WAV):
+            _make_chime()
+        subprocess.Popen(['aplay', '-q', CHIME_WAV], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def PIPER_VOICE_SET(path):
+    """At start-up: use the voice chosen in the portal (before Piper loads)."""
+    global PIPER_VOICE, CACHE_DIR
+    PIPER_VOICE, CACHE_DIR = path, _cache_dir_for(path)
 
 
 def voice_check():
     global SPEAK_ENABLED
+    if not _check_voice_file(PIPER_VOICE)[0]:
+        alt = _first_good_voice(exclude=PIPER_VOICE)     # e.g. the "high" voice was never downloaded
+        if alt:
+            print(f"  [voice] {os.path.basename(PIPER_VOICE)} missing or broken; using {os.path.basename(alt)}")
+            PIPER_VOICE_SET(alt)
     if not (os.path.isfile(PIPER_BIN) and os.path.isfile(PIPER_VOICE)):
-        print("  Piper not found — voice disabled.")
+        why = 'Piper program not found' if not os.path.isfile(PIPER_BIN) else f'{os.path.basename(PIPER_VOICE)} not found'
+        if _espeak_bin():
+            VOICE_STATUS.update(mode='robot-fallback', voice=None, error=why)
+            print(f"  Natural voice off ({why}): using the robot voice (eSpeak).")
+            return
+        print(f"  Voice disabled: {why}, and no robot voice (sudo apt install -y espeak-ng).")
+        VOICE_STATUS.update(mode='broken', voice=None, error=why)
         SPEAK_ENABLED = False
         return
-    print("  Voice: ready.")
+    print(f"  Voice: {os.path.basename(PIPER_VOICE)} (loading in the background; robot is usable now)")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    threading.Thread(target=_voice_background_setup, daemon=True).start()
 
 
-def build_voice_cache():
+def _check_voice_file(path):
+    """(ok, reason) for a Piper voice: the .onnx must be complete and the .json readable."""
+    if not os.path.isfile(path):
+        return False, 'file not found'
+    if os.path.getsize(path) < 1_000_000:
+        return False, f'file too small ({os.path.getsize(path)} bytes): download it again'
+    try:
+        with open(path + '.json') as f:
+            int(_json.load(f)['audio']['sample_rate'])
+    except Exception:
+        return False, 'its .json file is missing or broken: download it again'
+    return True, ''
+
+
+def _first_good_voice(exclude=None):
+    names = list_voices()
+    for pref in ('medium', 'high', 'low'):
+        for n in names:
+            p = os.path.join(VOICE_DIR, n)
+            if pref in n and p != exclude and _check_voice_file(p)[0]:
+                return p
+    return None
+
+
+def _clean_cache():
+    """Delete empty/broken clips (a failed Piper run used to leave them, then they played as silence)."""
+    removed = 0
+    try:
+        for f in os.listdir(CACHE_DIR):
+            p = os.path.join(CACHE_DIR, f)
+            if f.endswith('.wav') and _wav_frames(p) == 0:
+                os.remove(p)
+                removed += 1
+    except OSError:
+        pass
+    if removed:
+        print(f"  [voice] removed {removed} broken voice clips from the cache")
+
+
+def _piper_oneshot(text, out_path, timeout=60):
+    """One Piper run for one text (the original, most compatible way). Raises with the reason."""
+    tmp = os.path.join(PIPER_TMP, f'one_{threading.get_ident()}.wav')
+    os.makedirs(PIPER_TMP, exist_ok=True)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    r = subprocess.run([PIPER_BIN, '--model', PIPER_VOICE, '--output_file', tmp],
+                       input=text.encode(), capture_output=True, timeout=timeout)
+    if r.returncode != 0 or _wav_frames(tmp) == 0:
+        err = [l for l in r.stderr.decode(errors='replace').splitlines() if l.strip()]
+        raise RuntimeError('Piper: ' + (err[-1][:200] if err else f'exit {r.returncode}, no audio'))
+    os.replace(tmp, out_path)
+    return out_path
+
+
+def _voice_background_setup():
+    """Check the voice, load it, pick the best working way, then record the stock phrases."""
+    global PIPER_VOICE, CACHE_DIR, _piper_ok, _piper_fails
+    t0 = time.time()
+    _piper_fails = 0
+    ok, why = _check_voice_file(PIPER_VOICE)
+    if not ok:
+        alt = _first_good_voice(exclude=PIPER_VOICE)
+        msg = f"{os.path.basename(PIPER_VOICE)} can't be used: {why}"
+        print(f"  [voice] {msg}" + (f"; using {os.path.basename(alt)} instead" if alt else ''))
+        VOICE_STATUS['error'] = msg
+        if not alt:
+            VOICE_STATUS.update(mode='robot-fallback' if _espeak_bin() else 'broken', voice=None)
+            return
+        PIPER_VOICE, CACHE_DIR = alt, _cache_dir_for(alt)
+        os.makedirs(CACHE_DIR, exist_ok=True)
+    VOICE_STATUS['voice'] = os.path.basename(PIPER_VOICE)
+    _clean_cache()
+    _piper_warm()
+    if _piper_ok:
+        VOICE_STATUS['mode'] = 'loaded'
+    else:
+        try:
+            _piper_oneshot('Ready.', os.path.join(PIPER_TMP, 'selftest.wav'))
+            VOICE_STATUS['mode'] = 'per-reply'
+        except Exception as e:
+            VOICE_STATUS.update(mode='robot-fallback' if _espeak_bin() else 'broken', error=str(e))
+            print(f"  [voice] the natural voice does not work ({e})."
+                  + (" Using the robot voice instead." if _espeak_bin() else " Install the robot voice: sudo apt install -y espeak-ng"))
+            return
+    build_voice_cache(background=True)
+    _log_only('system', f"[voice] {VOICE_STATUS['voice']} ready in {time.time() - t0:.1f}s "
+                        f"({'kept loaded: fast' if VOICE_STATUS['mode'] == 'loaded' else 'one Piper per reply: slower'})")
+
+
+def build_voice_cache(background=False):
     if not SPEAK_ENABLED:
         return
     os.makedirs(CACHE_DIR, exist_ok=True)
@@ -362,43 +868,180 @@ def build_voice_cache():
     for _, (reply, _) in QUICK_COMMANDS:
         phrases.add(reply)
     phrases.update(COMMON_LLM_REPLIES)
-
-    print(f"  Caching {len(phrases)} voice clips", end='', flush=True)
-    cached = 0
-    for p in phrases:
+    todo = [p for p in phrases if not os.path.isfile(_cache_path(p))]
+    if not background:
+        print(f"  Caching {len(phrases)} voice clips", end='', flush=True)
+    cached = len(phrases) - len(todo)
+    for p in todo:
+        if background:
+            while not _speech_q.empty() or _speaking.is_set():   # real speech goes first
+                time.sleep(0.2)
         if precache_phrase(p):
             cached += 1
-            print('.', end='', flush=True)
-    print(f" {cached}/{len(phrases)} ready.")
+            if not background:
+                print('.', end='', flush=True)
+    if not background:
+        print(f" {cached}/{len(phrases)} ready.")
+    elif todo:
+        _log_only('system', f'[voice] recorded {len(todo)} new stock phrases ({cached}/{len(phrases)} ready)')
 
 
-def speak(text):
+# STREAMING-VOICE v1
+# Replies are spoken one at a time, in order. A new reply is streamed from Piper straight
+# into aplay, so you hear the first sentence while the rest is still being made, and it is
+# saved to the cache so the same reply is instant next time.
+import queue as _queue, wave as _wave, json as _json
+_speech_q = _queue.Queue()
+_speech_started = False
+_speaking = threading.Event()
+_speech_ended_at = 0.0
+
+
+def _robot_is_talking():
+    """True while speaking, and for 0.7 s after (room echo), so the ears ignore it."""
+    return _speaking.is_set() or not _speech_q.empty() or time.time() - _speech_ended_at < 0.7
+
+
+class _Spoken:
+    """Returned by speak(); .join(timeout) waits until that reply has been played."""
+    def __init__(self):
+        self.done = threading.Event()
+
+    def join(self, timeout=None):
+        self.done.wait(timeout)
+
+
+ESPEAK_VOICE = os.environ.get('BRIGHTLY_ESPEAK_VOICE', 'en-us+m3')
+_espeak_warned = False
+
+
+def _espeak_bin():
+    return shutil.which('espeak-ng') or shutil.which('espeak')
+
+
+def _speak_espeak(text):
+    """Instant robotic voice (no neural model): starts in ~0.1 s."""
+    p1 = subprocess.Popen([_espeak_bin(), '-v', ESPEAK_VOICE, '-s', '165', '-p', '40', '--stdout', text],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p2 = subprocess.Popen(['aplay', '-q'], stdin=p1.stdout, stderr=subprocess.PIPE)
+    p1.stdout.close()
+    err = p2.communicate(timeout=120)[1]
+    p1.wait(timeout=5)
+    if p2.returncode:
+        raise RuntimeError('aplay: ' + err.decode(errors='replace').strip()[-160:])
+
+
+def _play_file(path):
+    """aplay a WAV; one retry (the sound card can be busy for a moment). Raises with the reason."""
+    for attempt in (1, 2):
+        r = subprocess.run(['aplay', '-q', path], capture_output=True, timeout=120)
+        if r.returncode == 0:
+            return
+        if attempt == 1:
+            time.sleep(0.3)
+    raise RuntimeError('aplay: ' + r.stderr.decode(errors='replace').strip()[-160:])
+
+
+def _speak_natural(clean, cached):
+    """Natural (Piper) voice: cached clip -> kept-loaded Piper -> one Piper for this reply."""
+    if os.path.isfile(cached):
+        if _wav_frames(cached) > 0:
+            return _play_file(cached)
+        os.remove(cached)                  # broken clip from an old failed run
+    if _speak_fast(clean, cached):
+        return
+    t0 = time.time()
+    _piper_oneshot(clean, cached)
+    VOICE_STATUS['first_sound_s'] = round(time.time() - t0, 2)
+    _log_only('system', f'[voice] first sound after {time.time() - t0:.2f}s (one Piper per reply)')
+    _play_file(cached)
+
+
+def voice_selftest():
+    """Portal Settings -> Test the voice: say a sentence with the natural voice, report what happened."""
+    for _ in range(100):                   # wait (max 10 s) until it isn't talking
+        if not _speaking.is_set() and _speech_q.empty():
+            break
+        time.sleep(0.1)
+    text = 'Hello, I am Brightly. My natural voice is working.'
+    out = os.path.join(PIPER_TMP, 'voicetest.wav')
+    t0 = time.time()
+    _speaking.set()
+    try:
+        ok, why = _check_voice_file(PIPER_VOICE)
+        if not ok:
+            raise RuntimeError(f'{os.path.basename(PIPER_VOICE)}: {why}')
+        _piper_oneshot(text, out)
+        made = time.time() - t0
+        _play_file(out)
+        VOICE_STATUS.update(error=None, fails=0, last_ok=time.time())
+        if VOICE_STATUS['mode'] in ('robot-fallback', 'broken'):
+            VOICE_STATUS['mode'] = 'per-reply'
+        return {'ok': True, 'voice': os.path.basename(PIPER_VOICE), 'prepare_s': round(made, 2),
+                'mode': VOICE_STATUS['mode']}
+    except Exception as e:
+        VOICE_STATUS['error'] = str(e)[:200]
+        return {'ok': False, 'voice': os.path.basename(PIPER_VOICE), 'error': str(e)[:300]}
+    finally:
+        _speaking.clear()
+
+
+def _voice_engine():
+    global _espeak_warned
+    engine = _STATE.s.get('voice_engine', 'piper') if _STATE is not None else 'piper'
+    if engine == 'espeak' and not _espeak_bin():
+        if not _espeak_warned:
+            print("  [voice] instant voice needs eSpeak: sudo apt install -y espeak-ng  (using Piper)")
+            _espeak_warned = True
+        return 'piper'
+    return engine
+
+
+def _speech_loop():
+    while True:
+        clean, cached, ticket = _speech_q.get()
+        _speaking.set()
+        try:
+            if _voice_engine() == 'espeak' or VOICE_STATUS['mode'] in ('robot-fallback', 'broken'):
+                _speak_espeak(clean)
+            else:
+                try:
+                    _speak_natural(clean, cached)
+                    VOICE_STATUS.update(fails=0, last_ok=time.time())
+                except Exception as e:
+                    VOICE_STATUS['fails'] += 1
+                    VOICE_STATUS['error'] = str(e)[:200]
+                    print(f"  [voice] natural voice failed: {e}")
+                    if _espeak_bin():
+                        _speak_espeak(clean)
+                        print("  [voice] said it with the robot voice instead")
+        except Exception as e:
+            print(f"  [voice err: {e}]")
+        finally:
+            ticket.done.set()
+            if _speech_q.empty():
+                global _speech_ended_at
+                _speech_ended_at = time.time()
+                _speaking.clear()
+
+
+def speak(text, force=False):
+    """Queue text to be spoken. When the robot is switched OFF only force=True speaks."""
+    global _speech_started
     if not SPEAK_ENABLED or not text or _muted:
+        return None
+    if not force and _STATE is not None and not _STATE.power:
         return None
     clean = re.sub(r'\[.*?\]', '', text).strip()
     if not clean:
         return None
-
-    cached = _cache_path(clean)
-
-    def _worker():
-        try:
-            wav = cached
-            if not os.path.isfile(wav):
-                r = subprocess.run(
-                    [PIPER_BIN, '--model', PIPER_VOICE, '--output_file', SPEAK_WAV],
-                    input=clean.encode(), capture_output=True, timeout=30
-                )
-                if r.returncode != 0:
-                    return
-                wav = SPEAK_WAV
-            subprocess.run(['aplay', '-q', wav], timeout=20)
-        except Exception as e:
-            print(f"  [voice err: {e}]")
-
-    t = threading.Thread(target=_worker, daemon=True)
-    t.start()
-    return t
+    if not _speech_started:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        threading.Thread(target=_speech_loop, daemon=True).start()
+        _speech_started = True
+    ticket = _Spoken()
+    _speech_q.put((clean, _cache_path(clean), ticket))
+    return ticket
 
 
 # ─────────────────────────────────────────────
@@ -438,17 +1081,151 @@ def execute_volume(arg):
 # ─────────────────────────────────────────────
 # ARDUINO
 # ─────────────────────────────────────────────
+class SerialLink:
+    """USB link to the Arduino, used like serial.Serial (callers hold _ser_lock while writing).
+    A reader thread takes everything the Arduino sends: replies (shown in the portal), the
+    ultrasonic distances (firmware v3 'D front left right') and OBSTACLE/BLOCKED stops.
+    If the USB drops (weak power), it re-opens the SAME port when it comes back."""
+
+    LIMITS = {'front': 25, 'left': 15, 'right': 15}     # cm, same as the firmware
+
+    def __init__(self, port, baud):
+        self.port, self.baud = port, baud
+        self.ser = None
+        self.error = None
+        self.connected = False
+        self.firmware = None
+        self.lines = deque(maxlen=40)
+        self.dist = {'front': None, 'left': None, 'right': None}
+        self.dist_t = 0.0
+        self.last_stop = None
+        self.on_stop = None             # fn(line) when the Arduino stopped by itself
+
+    def open(self):
+        try:
+            s = serial.Serial(self.port, self.baud, timeout=0.5)
+        except (serial.SerialException, OSError) as e:
+            self.error = str(e)
+            return False
+        time.sleep(2)                   # the Uno restarts when the port opens (its READY line is kept)
+        self.ser, self.connected, self.error = s, True, None
+        try:
+            s.write(b'?')               # ask for STATUS (version) in case READY came too early
+        except (serial.SerialException, OSError):
+            pass
+        return True
+
+    def start(self):
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    # --- the parts of serial.Serial the rest of the code uses ---
+    def write(self, data):
+        s = self.ser
+        if s is None:
+            raise serial.SerialException('Arduino not connected (USB dropped?)')
+        try:
+            return s.write(data)
+        except (serial.SerialException, OSError) as e:
+            self._drop(e)
+            raise serial.SerialException(str(e))
+
+    def reset_input_buffer(self):
+        pass                            # the reader thread consumes everything
+
+    def close(self):
+        try:
+            if self.ser:
+                self.ser.close()
+        except Exception:
+            pass
+
+    # --- reader ---
+    def _drop(self, e):
+        if self.connected:
+            print(f"\n  [arduino] USB link lost ({e}); reconnecting to {self.port} when it is back")
+        self.connected = False
+        _moving.clear()
+        _nav_note('S', 6)
+        try:
+            if self.ser:
+                self.ser.close()
+        except Exception:
+            pass
+        self.ser = None
+
+    def _reader(self):
+        while True:
+            s = self.ser
+            if s is None:
+                time.sleep(2)
+                if os.path.exists(self.port) and self.open():
+                    print(f"\n  [arduino] reconnected on {self.port}")
+                continue
+            try:
+                raw = s.readline()
+            except (serial.SerialException, OSError, TypeError, AttributeError) as e:
+                self._drop(e)
+                continue
+            if raw:
+                self._handle(raw.decode('utf-8', 'replace').strip())
+
+    def _handle(self, line):
+        if not line:
+            return
+        if line.startswith('D '):
+            parts = line.split()
+            if len(parts) == 4:
+                try:
+                    vals = [int(x) for x in parts[1:]]
+                except ValueError:
+                    return
+                self.dist = {k: (v if v > 0 else None) for k, v in zip(('front', 'left', 'right'), vals)}
+                self.dist_t = time.time()
+            return
+        self.lines.append((time.time(), line))
+        if line.startswith('READY'):
+            self.firmware = line.replace('READY ', '')
+        elif line.startswith('STATUS') and not self.firmware:
+            self.firmware = 'rover_motor ' + (line.split()[1] if len(line.split()) > 1 and line.split()[1].startswith('v') else 'v2 or older')
+        elif line.startswith(('OBSTACLE', 'BLOCKED')):
+            self.last_stop = {'t': time.time(), 'text': line}
+            _moving.clear()
+            _nav_note('S', 6)
+            print(f"\n  [arduino] {line}")
+            if self.on_stop:
+                try:
+                    self.on_stop(line)
+                except Exception:
+                    pass
+        elif line.startswith('WATCHDOG'):
+            _nav_note('S', 6)
+
+    def has_distances(self):
+        return time.time() - self.dist_t < 2
+
+    def path_clear(self):
+        """(clear, text) for driving forward. No sensors / old firmware = always clear."""
+        if not self.has_distances():
+            return True, ''
+        near = [f"{k} {v} cm" for k, v in self.dist.items() if v is not None and v < self.LIMITS[k]]
+        return (not near), ', '.join(near)
+
+    def status(self):
+        return {'connected': self.connected, 'port': self.port, 'firmware': self.firmware,
+                'error': self.error, 'distances': self.dist if self.has_distances() else None,
+                'limits': self.LIMITS, 'last_stop': self.last_stop,
+                'replies': [l for _, l in list(self.lines)[-8:]]}
+
+
 def connect_arduino():
     print("Connecting to Arduino...")
-    try:
-        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
-        time.sleep(2)
-        ser.reset_input_buffer()
-        print("  Arduino connected.")
-        return ser
-    except serial.SerialException as e:
-        print(f"  Arduino not found ({e})")
-        return None
+    link = SerialLink(SERIAL_PORT, BAUD_RATE)
+    if link.open():
+        link.start()
+        print(f"  Arduino connected on {SERIAL_PORT}.")
+        return link
+    print(f"  Arduino not found ({link.error})")
+    return None
 
 
 # The Arduino (firmware/rover_motor) stops the motors by itself if it hears nothing
@@ -476,16 +1253,30 @@ def start_keepalive(ser):
         threading.Thread(target=_keepalive_loop, args=(ser,), daemon=True).start()
 
 
+def _nav_note(direction, level):
+    if _NAV is not None:
+        _NAV.note_motor(direction, level)
+
+
 def send_to_arduino(ser, speed_char, direction):
+    lvl = int(speed_char) if str(speed_char).isdigit() else 6
     if ser is None:
+        _nav_note(direction, lvl)          # no Arduino: the map runs as a simulation
         return
     with _ser_lock:
-        ser.reset_input_buffer()
-        if direction != 'S':
-            ser.write(speed_char.encode())
-            time.sleep(0.12)
+        try:
             ser.reset_input_buffer()
-        ser.write(direction.encode())
+            if direction != 'S':
+                ser.write(speed_char.encode())
+                time.sleep(0.12)
+                ser.reset_input_buffer()
+            ser.write(direction.encode())
+        except (serial.SerialException, OSError) as e:
+            print(f"  [arduino] command {direction} not sent: {e}")
+            _moving.clear()
+            _nav_note('S', lvl)
+            return
+        _nav_note(direction, lvl)
         if direction == 'S':
             _moving.clear()
         else:
@@ -494,6 +1285,8 @@ def send_to_arduino(ser, speed_char, direction):
 
 
 def execute_movement(ser, speed, direction, secs):
+    if _NAV is not None and _NAV.active:
+        _NAV.cancel('manual movement', quiet=True)   # a direct command overrides guiding
     sc = SPEED_MAP.get(speed, '6')
     if direction == 'SP':
         send_to_arduino(ser, '9', 'L')
@@ -558,7 +1351,32 @@ def warmup_server():
 # CLOUD LLM (Gemini -> NVIDIA key swap, software/llm), local llama-server as backup
 # ─────────────────────────────────────────────
 CLOUD_LLM = None
-_TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
+_TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL|GO):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
+
+
+def build_system_prompt(user_message='', local=False, mode=None):
+    """Personality for the current mode (editable in the portal) + memory + places + fixed rules."""
+    parts = [(_STATE.persona(mode) if _STATE is not None else PERSONA_DEFAULT).strip()]
+    if _STATE is not None:
+        mem = _STATE.memory_for_prompt(user_message, mode=mode, max_chars=450 if local else 2500)
+        if mem:
+            parts.append("Things you know (use them when they help; don't recite them):\n" + mem)
+    if _PEOPLE is not None:
+        seen, unknown = _PEOPLE.in_view(20)
+        if seen or unknown:
+            bits = []
+            if seen:
+                bits.append(', '.join(seen) + " (people you know: address them by name)")
+            if unknown:
+                bits.append(f"{unknown} person{'s' if unknown > 1 else ''} you haven't been introduced to")
+            parts.append("Your camera sees right now: " + ' and '.join(bits) + '.')
+    if _NAV is not None and _NAV.places():
+        names = ', '.join(_NAV.place_names()[:30])
+        parts.append(f"You can guide people to these places: {names}. If someone asks you to take or "
+                     f"guide them to one of them, answer briefly and use the tag [GO:place name] "
+                     f"instead of a CMD tag.")
+    parts.append(TAG_RULES)
+    return '\n\n'.join(parts)
 
 
 def init_cloud_llm():
@@ -588,9 +1406,29 @@ def init_cloud_llm():
         print("  Cloud LLM: no NVIDIA_API_KEY / GEMINI_API_KEY in .env — local only.")
 
 
+# LOGS-NET v1
+_net = None
+
+
+def _log_only(kind, text):
+    """Put something in the logs without printing it."""
+    try:
+        import brightly_log
+        brightly_log.event(kind, text, src='brain')
+    except Exception:
+        pass
+
+
+def _net_changed(online):
+    if online:
+        speak("I'm back online.")
+    else:
+        speak("I've lost the internet connection. Switching to my offline brain.")
+
+
 def _ask_cloud(user_message, history):
     from brightly_llm import AllProvidersFailed
-    msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+    msgs = [{"role": "system", "content": build_system_prompt(user_message)}]
     for turn in history[-4:]:
         msgs.append({"role": "user", "content": turn['user']})
         msgs.append({"role": "assistant", "content": turn['bot']})
@@ -607,11 +1445,16 @@ def _ask_cloud(user_message, history):
 
 
 def ask_llm(user_message, history):
-    if CLOUD_LLM is not None:
+    offline = _net is not None and not _net.online
+    if CLOUD_LLM is not None and offline:
+        print("  [LLM: no internet -> local model straight away]")
+    if CLOUD_LLM is not None and not offline:
         text = _ask_cloud(user_message, history)
         if text:
             return text
-    prompt = SYSTEM_PROMPT + "\n\n"
+        if _net is not None:
+            _net.check_now()            # cloud failed: is the internet gone?
+    prompt = build_system_prompt(user_message, local=True) + "\n\n"
     for turn in history[-2:]:
         prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
     prompt += f"Human: {user_message}\nROVER-1:"
@@ -629,14 +1472,16 @@ def ask_llm(user_message, history):
                                  headers={'Content-Type': 'application/json'})
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
-            return json.loads(resp.read().decode()).get('content', '').strip()
+            text = json.loads(resp.read().decode()).get('content', '').strip()
+        print("  [LLM: local]")
+        return text
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors='replace')[:200]
         print(f"  [LLM HTTP {e.code}: {body}]")
         return "Got it. [CMD:NORMAL:S:0]"
     except Exception as e:
-        print(f"  [LLM err: {e}]")
-        return "Got it. [CMD:NORMAL:S:0]"
+        print(f"  [LLM err: local model not answering: {e}]")
+        return "Sorry, I can't think right now: my offline brain is not running. [CMD:NORMAL:S:0]"
 
 
 # ─────────────────────────────────────────────
@@ -872,26 +1717,400 @@ def dispatch(ser, user_input, reply, action_source_pairs):
 # ─────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────
+# INSTRUCT-HOOK v1
+_brain_lock = threading.Lock()
+_history = []                 # SHORT-TERM memory: this conversation's last turns
+_last_turn_t = 0.0
+
+
+def session_info():
+    timeout = int(_STATE.s.get('session_timeout_s', 300)) if _STATE is not None else 300
+    idle = time.time() - _last_turn_t if _last_turn_t else None
+    return {'turns': [dict(t) for t in _history], 'idle_s': round(idle) if idle is not None else None,
+            'timeout_s': timeout, 'expired': bool(_history) and idle is not None and idle > timeout}
+
+
+def clear_session(reason='cleared'):
+    global _history
+    if _history:
+        print(f"  [memory] short-term memory cleared ({reason})")
+    _history = []
+
+
+_WAKE_WORDS = re.compile(r"\b(wake up|turn on|power on|switch on|robot on|start up)\b", re.I)
+_SLEEP_WORDS = re.compile(r"\b(go to sleep|turn off|power off|switch off|robot off)\b", re.I)
+_MODE_WORDS = re.compile(r"\b(crisis|emergency|rescue|standby|normal|guide|guiding)\s+mode\b", re.I)
+
+
+def _strip_wake(text):
+    """'Rover, take me to ...' -> 'take me to ...' (typed or heard)."""
+    out = re.sub(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:rover(?:\s+one)?|brightly)[\s,.!:;-]+", '', text, flags=re.I)
+    return out.strip() or text
+
+
+def handle_instruction(ser, user_input, source='console'):
+    """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
+    global _history
+    with _brain_lock:
+        if source != 'console':
+            print(f"\nYou ({source}): {user_input}")
+        else:
+            _log_only('heard', f"You (console): {user_input}")
+        global _last_turn_t
+        if session_info()['expired']:
+            clear_session('quiet for a while: new conversation')
+        try:
+            reply = _run_instruction(ser, user_input, source)
+        except Exception as e:
+            print(f"  [error while handling that: {type(e).__name__}: {e}]")
+            reply = "Sorry, something went wrong."
+            speak(reply)
+        if reply:
+            _history.append({'user': user_input, 'bot': reply, 't': round(time.time())})
+            _history = _history[-8:]
+            _last_turn_t = time.time()
+        if source != 'console':
+            sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
+        return reply
+
+
+def _say(ser, user_input, reply):
+    dispatch(ser, user_input, reply, [(None, 'brain')])
+    return reply
+
+
+def _run_instruction(ser, user_input, source):
+    text = _strip_wake(user_input)
+    words = re.sub(r'[^\w ]', '', text).strip().upper()
+
+    # stop always works, even when switched off
+    if words in EMERGENCY_STOP:
+        execute_movement(ser, 'NORMAL', 'S', 0)
+        speak("Stopped!", force=True); print("Emergency stop.")
+        return "Stopped!"
+
+    # power
+    if _STATE is not None and not _STATE.power:
+        if _WAKE_WORDS.search(text):
+            _STATE.update(power=True, source=source)          # the listener says "I'm awake"
+            return "I'm awake."
+        print("  [robot is OFF: ignored. Turn it on in the portal or say 'wake up'.]")
+        return ''
+    if _STATE is not None and _SLEEP_WORDS.search(text):
+        _STATE.update(power=False, source=source)
+        return "Going to sleep."
+
+    # modes
+    m = _MODE_WORDS.search(text)
+    if _STATE is not None and m:
+        mode = 'crisis' if m.group(1).lower() in ('crisis', 'emergency', 'rescue') else 'standby'
+        if mode != _STATE.mode:
+            _STATE.update(mode=mode, source=source)           # the listener announces it
+            return "Crisis mode." if mode == 'crisis' else "Standby mode."
+        return _say(ser, user_input, f"I'm already in {mode} mode.")
+
+    # people: "remember my face, my name is ...", "who am I?", "forget my face"
+    if _PEOPLE is not None:
+        import brightly_people
+        pc = brightly_people.parse_people_command(text)
+        if pc:
+            return _say(ser, user_input, _people_command(pc))
+
+    # look around with the camera servos
+    if _SCAN is not None and re.search(r"\b(look around|scan (?:the |this )?(?:room|area|surroundings|around)|what(?:'s| is) around (?:you|us|here))\b", text, re.I):
+        ok, msg = _SCAN.start(source=source)
+        print(f"  [scan] {msg}")
+        return _say(ser, user_input, msg)
+
+    # memory: "remember that ...", "forget ...", "what do you remember"
+    if _STATE is not None:
+        import brightly_state
+        reply = brightly_state.memory_command(text, _STATE, source=source)
+        if reply:
+            print(f"  [memory] {reply} ({len(_STATE.memory)} items)")
+            return _say(ser, user_input, reply)
+
+    # guiding: "take me to the office room", "where is the library"
+    if _NAV is not None:
+        import brightly_nav
+        intent = brightly_nav.parse_nav_intent(text)
+        if intent:
+            kind, what = intent
+            place = _NAV.match_place(what)
+            if place and kind == 'where':
+                return _say(ser, user_input, _NAV.describe(place) + f" Say: take me to the {place['name']}.")
+            if place and kind == 'go':
+                ok, msg, _ = _NAV.go(place)
+                print(f"  [nav] {'guiding to the ' + place['name'] if ok else msg}")
+                return _say(ser, user_input, msg)
+            # unknown place: the LLM answers (it has the list of known places)
+
+    t0 = time.time()
+    quick = match_quick(text)
+    if quick:
+        reply, action = quick
+        dispatch(ser, user_input, reply, [(action, "quick command")])
+        print(f"  ({time.time()-t0:.3f}s)  <- instant")
+        return reply
+
+    print("ROVER-1: ...", end='\r', flush=True)
+    thinking_sound()
+    t_ai = time.time()
+    llm_reply = ask_llm(text, _history) or ''
+    _log_only('llm', f'[timing] AI answered in {time.time() - t_ai:.1f}s')
+    go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
+    if go:
+        llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
+    action_source_pairs = resolve_actions(text, llm_reply)
+    clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
+    print(f"  ({time.time()-t0:.1f}s)")
+    if go and _NAV is not None:
+        ok, msg, place = _NAV.go(go[0].strip())
+        print(f"  [nav] {'guiding to the ' + place['name'] if ok else msg}")
+        if not ok:
+            speak(msg)
+    return clean or llm_reply
+
+
+# ---- reactions to the portal's switches, guiding events and crisis scanning ----
+def _people_command(pc):
+    import brightly_people as bp
+    kind, name = pc
+    svc = _PEOPLE
+    if not svc.ready():
+        return "I'm afraid my face recognition isn't set up yet. The operator can switch it on in the portal."
+    try:
+        if kind == 'remember':
+            if not name:
+                for t in reversed(_history):
+                    name = bp.find_name(t['user'])
+                    if name:
+                        break
+            if not name:
+                return ("I would be delighted to remember you. Please say: remember my face, "
+                        "my name is, and then your name.")
+            speak(f"Very well, {name}. Please look straight at my camera.")
+            person = svc.enroll(name, source='asked by the person')
+            print(f"  [people] enrolled {person['name']} ({person['samples']} samples)")
+            return f"Splendid! I shall remember you, {person['name']}."
+        if kind == 'forget':
+            known = [f for f in svc.identify() if f['name']]
+            if not known:
+                return "I don't believe I know your face, so there is nothing to forget."
+            svc.forget(known[0]['id'])
+            print(f"  [people] forgot {known[0]['name']} (they asked)")
+            return f"As you wish, {known[0]['name']}. I have forgotten your face."
+        if kind == 'who_am_i':
+            faces = svc.identify()
+            known = [f for f in faces if f['name']]
+            if known:
+                return f"You are {known[0]['name']}, of course! How could I forget?"
+            if faces:
+                return ("I'm afraid we haven't been introduced. Say: remember my face, my name is, "
+                        "and then your name.")
+            return "I can't see anyone in front of my camera just now."
+        if kind == 'who_known':
+            names = svc.names()
+            if not names:
+                return "I haven't been introduced to anyone yet."
+            return f"I know {len(names)} {'person' if len(names) == 1 else 'people'}: {', '.join(names[:8])}."
+    except Exception as e:
+        print(f"  [people] problem: {e}")
+        return "Oh dear, I couldn't see your face clearly. Please look straight at my camera and try again."
+    return "I'm not sure what you mean."
+
+
+def _people_loop():
+    """Greets people it knows by name (once per 10 minutes each) and says hello to newcomers."""
+    import random
+    import brightly_people as bp
+    greeted, last_stranger, strangers_in_a_row, problem_shown = {}, 0.0, 0, False
+    while True:
+        time.sleep(4)
+        st, svc = _STATE, _PEOPLE
+        if not (st and svc and st.power and st.s.get('greet_people', True)):
+            continue
+        if (_robot_is_talking() or _brain_lock.locked() or (_NAV is not None and _NAV.active)
+                or (_SCAN is not None and _SCAN.busy)):
+            continue
+        if not svc.ready():
+            if not problem_shown:
+                print(f"  [people] face recognition off: {svc.error}")
+                problem_shown = True
+            time.sleep(26)
+            continue
+        try:
+            faces = svc.identify()
+        except Exception as e:
+            if not problem_shown:
+                print(f"  [people] {e}")
+                problem_shown = True
+            continue
+        now = time.time()
+        known = [f for f in faces if f['name']]
+        if known:
+            strangers_in_a_row = 0
+            name = known[0]['name']
+            if now - greeted.get(name, 0) > 600:
+                greeted[name] = now
+                text = (bp.GREET_KNOWN_CRISIS if st.mode == 'crisis' else random.choice(bp.GREET_KNOWN)).format(name=name)
+                print(f"\n  [people] recognised {name} ({int(known[0]['similarity'] * 100)}% match)")
+                st.alert(f"Recognised {name}", 'person')
+                speak(text)
+        elif faces:
+            strangers_in_a_row += 1
+            if (st.mode != 'crisis' and st.s.get('greet_strangers', True) and strangers_in_a_row >= 2
+                    and now - last_stranger > 180):
+                last_stranger = now
+                print("\n  [people] someone new is here")
+                speak(random.choice(bp.GREET_STRANGER))
+        else:
+            strangers_in_a_row = 0
+
+
+def _on_state_change(changes, source):
+    if 'power' in changes:
+        if changes['power']:
+            print(f"\n  [state] robot switched ON ({source})")
+            speak("I'm awake.", force=True)
+        else:
+            execute_movement(_SER, 'NORMAL', 'S', 0)
+            print(f"\n  [state] robot switched OFF ({source}): no moving, talking or obeying")
+            speak("Going to sleep.", force=True)
+    if 'mode' in changes:
+        clear_session('mode changed')
+        if changes['mode'] == 'crisis':
+            print(f"\n  [state] CRISIS MODE ({source})")
+            speak("Crisis mode. I am here to help. Please stay calm.")
+        else:
+            print(f"\n  [state] standby mode ({source})")
+            speak("Back to standby mode.")
+    if 'voice_engine' in changes:
+        print(f"\n  [state] voice: {changes['voice_engine']}")
+    if 'voice_model' in changes:
+        apply_voice_model(changes['voice_model'])
+    if 'robot_mic' in changes or 'robot_mic_device' in changes:
+        apply_robot_mic()
+
+
+def _nav_event(kind, text):
+    if kind == 'arrived':
+        print(f"\n  [nav] arrived at the {text}")
+        speak(f"Here we are: the {text}.")
+    elif kind == 'cancelled':
+        print(f"\n  [nav] guiding stopped ({text})")
+    elif kind == 'blocked':
+        print(f"\n  [nav] waiting: something is in the way ({text})")
+        speak("Excuse me, please let me pass.")
+    elif kind == 'error':
+        print(f"\n  [nav] problem while guiding: {text}")
+        speak("Sorry, I can't get through. " if 'blocked' in text else "Sorry, I had a problem while guiding.")
+
+
+_ears = None
+
+
+def apply_robot_mic():
+    """Start/stop the robot's own microphone (portal Settings): off, usb (USB mic) or esp32."""
+    global _ears
+    want = _STATE.s.get('robot_mic', 'off') if _STATE is not None else 'off'
+    if _ears is not None:
+        _ears.stop()
+        _ears = None
+    if want == 'off':
+        return
+    try:
+        import brightly_ears
+        src = 'udp' if want == 'esp32' else 'usb'
+        device = _STATE.s.get('robot_mic_device', 'default')
+        _ears = brightly_ears.Ears(src, lambda text: handle_instruction(_SER, text, 'robot mic'),
+                                   is_busy=_robot_is_talking, device=device).start()
+        print(f"  [ears] robot microphone: {want}" + (f" ({device})" if src == 'usb' else ''))
+    except Exception as e:
+        print(f"  [ears] could not start the robot microphone: {e}")
+
+
+def _crisis_scan_loop():
+    """Crisis mode: look for people every few seconds and talk to them."""
+    last_spoken = 0.0
+    while True:
+        st = _STATE
+        time.sleep(max(5, int(st.s.get('crisis_scan_s', 15))) if st else 15)
+        if not (st and st.power and st.mode == 'crisis' and st.s.get('crisis_scan', True) and VISION_ENABLED):
+            continue
+        if _robot_is_talking() or _brain_lock.locked():
+            continue
+        people = [score for label, score in capture_and_detect() if label == 'person']
+        if not people:
+            continue
+        time.sleep(1.0)                 # second look: one odd frame (glare, a red board...) is not a person
+        again = [score for label, score in capture_and_detect() if label == 'person']
+        if not again:
+            print(f"\n  [crisis] possible person ({int(max(people) * 100)}%) not confirmed on a second look: ignored")
+            continue
+        sure = int(min(max(people), max(again)) * 100)
+        print(f"\n  [crisis] person detected by the camera (confirmed twice, {sure}%)")
+        st.alert(f"Person detected by the camera ({sure}%, confirmed)", 'person')
+        if time.time() - last_spoken > 45:
+            last_spoken = time.time()
+            speak("I can see you. Stay calm, help is on the way. Are you hurt?")
+
+
 def main():
-    global SPEAK_ENABLED
+    global SPEAK_ENABLED, _net, _STATE, _NAV, _GPS, _SER, _frame_provider
+    try:
+        import brightly_log
+        brightly_log.install('brain')
+    except Exception as e:
+        print(f"  Logs: not saved ({e})")
+    try:
+        import brightly_state
+        _STATE = brightly_state.get_state()
+        _STATE.on_change(_on_state_change)
+        print(f"  State: power {'ON' if _STATE.power else 'OFF'}, {_STATE.mode} mode, "
+              f"{len(_STATE.memory)} memories")
+    except Exception as e:
+        print(f"  State/memory: off ({e})")
+    try:
+        import brightly_nav
+        _NAV = brightly_nav.get_nav()
+        _NAV.on_event = _nav_event
+        print(f"  Map: {_NAV.map['name']} ({len(_NAV.places())} places)")
+    except Exception as e:
+        print(f"  Map/guiding: off ({e})")
+    try:
+        import brightly_gps
+        _GPS = brightly_gps.start()
+        print(f"  GPS: reading {_GPS.port} (no GPS = map runs on wheel commands)")
+    except Exception as e:
+        print(f"  GPS: off ({e})")
     if '--mute' in sys.argv:
         SPEAK_ENABLED = False
 
     vision_requested = '--vision' in sys.argv
 
-    print("\n=== ROVER-1 BRAIN v6.0 (vision subprocess + quick cmd fixes) ===\n")
+    print("\n=== ROVER-1 BRAIN v7 (Brightly: modes, memory, guiding, GPS) ===\n")
 
     init_cloud_llm()
+    try:
+        import brightly_net
+        _net = brightly_net.start(on_change=_net_changed)
+        print("  Internet watch: on (offline -> local model at once)")
+    except Exception as e:
+        print(f"  Internet watch: off ({e})")
     local_ok = check_server()
     if not local_ok and CLOUD_LLM is None:
         print("ERROR: llama-server not responding after 30s, and no cloud keys set.")
         sys.exit(1)
 
     print("LLM server: online" if local_ok else "LLM server: OFFLINE — cloud only, no offline backup")
+    if _STATE is not None and _STATE.s.get('voice_model'):
+        p = os.path.join(VOICE_DIR, _STATE.s['voice_model'])
+        if os.path.isfile(p):
+            PIPER_VOICE_SET(p)
     voice_check()
     set_volume(_current_volume)
     print(f"  Volume: {_current_volume}%")
-    build_voice_cache()
     if local_ok:
         warmup_server()
 
@@ -901,7 +2120,69 @@ def main():
         print("  Vision: skipped (run with --vision to enable)")
 
     ser = connect_arduino()
+    _SER = ser
     start_keepalive(ser)
+    if _NAV is not None:
+        _NAV.set_driver(lambda d, lvl: send_to_arduino(ser, str(lvl), d))
+        if ser is None:
+            print("  Map: no Arduino, so guiding runs as a simulation on the map")
+        else:
+            _NAV.obstacle_fn = ser.path_clear
+    if ser is not None and _STATE is not None:
+        ser.on_stop = lambda line: _STATE.alert(f"Stopped for an obstacle: {line.split(':', 1)[-1].strip()}", 'obstacle')
+    threading.Thread(target=_crisis_scan_loop, daemon=True).start()
+    global _PEOPLE, _SCAN
+    try:
+        import brightly_people
+        _PEOPLE = brightly_people.get_service()
+        threading.Thread(target=_PEOPLE.ready, daemon=True).start()     # start the face worker in the background
+        threading.Thread(target=_people_loop, daemon=True).start()
+    except Exception as e:
+        print(f"  People recognition: off ({e})")
+    _portal = None
+    if '--portal' in sys.argv:
+        try:
+            import brightly_portal
+            _portal = brightly_portal.start_embedded(
+                ser, _ser_lock, speak, CLOUD_LLM,
+                instruct=lambda text: handle_instruction(ser, text, 'portal'),
+                is_busy=_robot_is_talking,
+                preview=lambda mode=None: build_system_prompt('', mode=mode),
+                extra={'session': session_info, 'clear_session': clear_session,
+                       'voices': list_voices, 'voice_now': lambda: os.path.basename(PIPER_VOICE),
+                       'voice_status': lambda: dict(VOICE_STATUS, engine=_voice_engine(),
+                                                    espeak=bool(_espeak_bin())),
+                       'voice_test': voice_selftest, 'voice_check': _check_voice_file,
+                       'thinking': _brain_lock.locked, 'link': ser})
+        except Exception as e:
+            print(f"  Portal failed to start: {e}")
+    if '--ears' in sys.argv:
+        i = sys.argv.index('--ears')
+        src = sys.argv[i + 1] if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-') else 'udp'
+        try:
+            import brightly_ears
+            _ears = brightly_ears.start(src, lambda text: handle_instruction(ser, text, 'ears'),
+                                        is_busy=_robot_is_talking)
+            if _portal is not None:
+                _portal.ears = _ears
+        except Exception as e:
+            print(f"  Ears failed to start: {e}")
+    if _STATE is not None and '--ears' not in sys.argv:
+        apply_robot_mic()
+    if _portal is not None:
+        cam = _portal.camera
+        _frame_provider = lambda: cam.save_frame() if cam.wait_fresh_frame() is not None else None
+    if _PEOPLE is not None:
+        _PEOPLE.capture = _frame_provider or _still_photo
+    try:
+        import brightly_scan
+        _SCAN = brightly_scan.get_scanner()
+        _SCAN.configure(capture=_frame_provider or _still_photo, detect=_detect_files,
+                        identify=(_PEOPLE.identify if _PEOPLE is not None else None),
+                        speak=speak, vision_ai=_vision_ai, distances=_front_distance)
+        print(f"  Look-around scan: {_SCAN.rig.describe()}")
+    except Exception as e:
+        print(f"  Look-around scan: off ({e})")
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")
@@ -912,6 +2193,8 @@ def main():
         print("  Vision: disabled (run with --vision to enable)")
     print("  Stop: S    Quit: Q\n")
 
+    if _STATE is not None and not _STATE.power:
+        print("  Robot is switched OFF (portal or 'wake up' turns it on)")
     speak("Beep boop. Rover One online!")
 
     history = []
@@ -936,26 +2219,7 @@ def main():
             speak("Goodbye!"); print("Bye!")
             time.sleep(2); break
 
-        t0 = time.time()
-
-        quick = match_quick(user_input)
-        if quick:
-            reply, action = quick
-            action_source_pairs = [(action, "quick command")]
-            dispatch(ser, user_input, reply, action_source_pairs)
-            print(f"  ({time.time()-t0:.3f}s)  <- instant")
-            history.append({'user': user_input, 'bot': reply})
-            history = history[-8:]
-            continue
-
-        print("ROVER-1: ...", end='\r', flush=True)
-        llm_reply = ask_llm(user_input, history)
-        action_source_pairs = resolve_actions(user_input, llm_reply)
-        clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
-        print(f"  ({time.time()-t0:.1f}s)")
-
-        history.append({'user': user_input, 'bot': clean or llm_reply})
-        history = history[-8:]
+        handle_instruction(ser, user_input)
 
     if ser:
         ser.close()

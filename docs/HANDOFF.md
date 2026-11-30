@@ -1,76 +1,344 @@
-# Brightly rover: handoff for the next session
+# Brightly rover: full handoff for the next session
 
-Paste this whole note into a new chat so it knows where things stand. Updated 2026-11-28, 3:30 PM IST.
+Updated 2026-11-30, end of session 5. This file is the single source of truth for continuing the
+project in a fresh chat. It covers every part of the project; read all of it before changing code.
+Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
-## The goal
-A service and rescue robot that acts like C-3PO (polite, talks, guides people) and R2-D2 (helps in emergencies). It has three modes:
-1. **Institutional:** the online chatbot on the school sites https://schooltesting3.netlify.app/ and https://modern-web-management.netlify.app/ (password `aaaa`).
-2. **Standby:** talks to visitors, shows them where to go, and does what the instructor tells it.
-3. **Crisis:** helps and rescues people, and works offline using what runs on the Pi itself. A **human support portal** on the web shows the camera and telemetry, and a human operates the robot until there is signal and the GPS location is shared. Then the robot takes over talking and moving. (This handover reading is assumed and still waiting on KK's confirmation.)
+---
 
-Accuracy matters. Say what was tested and what wasn't.
+## 0. Start of the next session (copy this prompt into the new chat)
 
-## Hardware
-- **KK has:** Raspberry Pi 4B, Pi camera (CSI, `rpicam-*`), Google Coral USB Edge TPU, a speaker (ALSA card 2), Arduino Uno and Mega, L298N driver, and a 4x4 chassis with 4 motors.
-- **KK doesn't have:** a microphone (commands are typed for now). It's unknown whether there is a GPS module or a motor battery.
-- **Sriram's (a friend, not available, don't plan tests that need these):** ESP32-S3, DHT22, MQ-135, MPU6050, HC-SR04, INMP441 mic, MAX98357A amp.
+> Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
+> branch `claude/practical-wozniak-pm2xy4`). First read `docs/HANDOFF.md` completely, then
+> `docs/PARTS_GUIDE.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
+> `tools/dev/run_fake_robot.sh` to test changes. Then do the "Next session: to-do list" in
+> section 9 of HANDOFF.md, in order. Keep messages short and practical; give me copy-paste blocks
+> for PuTTY.
 
-## Repo: github.com/ultimategamersri-source/robotics-Brightly- (public)
-Main has KK's upload (commit 6e2da09):
-- `rover_brain.py`: ROVER-1 v6.0. Typed commands go through instant "quick commands" first, and anything else goes to a local llama.cpp server on `localhost:8080`. Replies end in tags like `[CMD:SPEED:DIR:SECS]`, `[VOL:x]` or `[SEE]`. It speaks with Piper TTS (cached clips), and `--vision` runs Coral detection through `~/vision_worker.py` in the `~/Coral` Python env. It drives the Arduino over `/dev/ttyACM0` at 9600 baud.
-- `rover_controller.py`: manual serial driver (`F B L R S`, speed `1-9`).
-- `vision_worker.py`, `vision_live.py`, `test_vision.py`: Coral SSD MobileNet v2 COCO with `rpicam`.
-- `jarvissriramcode.ino` (Sriram): ESP32 voice assistant on Gemini Live, with tools and Google Sheet memory. It has a hard-coded key and Wi-Fi password, and KK accepted that risk.
-- `Interplanetary_Rover_Steering_Fixed (1)sriramcode.ino` (Sriram): ESP32 hotspot dashboard. It drives an L298N directly, streams sensor data, and stops on its own after 600 ms with no command. Its MQ-135 "ppm" values are not calibrated.
+---
 
-**Work done in that session, not on GitHub yet** (the Claude GitHub app had no write access, so the push was refused; it's on branch `claude/project-thread-8p5r6m` locally and in the zip and paste files):
-- `firmware/rover_motor/rover_motor.ino`: one sketch for the Uno or the Mega with the L298N. Pins: ENA 5, IN1 7, IN2 8, ENB 6, IN3 9, IN4 10. Commands: `F B L R S`, `1-9`, `K` (keep-alive) and `?` (status). **It stops the motors by itself after 800 ms with no input.** Tested only in a PC simulation, not compiled for AVR and not run on hardware.
-- `rover_brain.py` and `rover_controller.py`: send `K` every 0.25 s while moving, using a serial lock. In `rover_brain.py`, `ask_llm()` tries the cloud first (Gemini, then NVIDIA) and falls back to the local llama-server. With no keys it runs local-only, as before. It can also run cloud-only when llama-server is down.
-- `software/llm/brightly_llm`: a client that uses only the Python standard library and swaps keys automatically.
-  - On a failure it puts that provider on pause: 429 for Retry-After or 60 s, a bad key for 1 h (Gemini reports a bad key as 400 `API_KEY_INVALID`), 5xx or network errors for 15 s.
-  - Optional daily caps per provider, an optional usage-state file, and `status()` for the portal.
-  - Settings come from env vars in `software/llm/.env`: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `LLM_PROVIDER_ORDER`, `GEMINI_MODEL` (default gemini-3.8-flash), `NVIDIA_MODEL` (the old default meta/llama-3.1-8b-instruct was retired on 2026-08-26, so this must be set), `GEMINI_THINKING_LEVEL=low` (Gemini 3.x) or `GEMINI_THINKING_BUDGET=0` (2.5 only), `LLM_TIMEOUT_S`, `*_DAILY_LIMIT`.
-  - Tests: 14 offline tests pass (`python3 -m unittest` in `software/llm`). The NVIDIA endpoint was never reached live.
-- `docs/PLAN.md`: inventory, phases, the ROS 2 decision, and open questions. `README.md` has the run steps.
+## 1. Working rules (KK's preferences and the project's rules)
 
-## Decisions made
-- **No ROS 2 for now.** There are no encoders or lidar yet, so Nav2 gains nothing, and ROS 2 Jazzy wants Ubuntu 24.04 (the Pi runs Raspberry Pi OS, with Piper and Coral already set up). Revisit at the autonomy phase.
-- Keep the Pi to Arduino link as USB serial (no 3.3 V vs 5 V issues).
-- Never commit keys; use `.env`, which is git-ignored.
-- KK wants **every file also given as a copy-paste block for PuTTY**, using `cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`.
+* **Who:** KK (owner, beginner-friendly explanations, uses PuTTY on Windows to reach the Pi).
+  Friend Sriram has extra parts (see §3). Use they/them for anyone whose pronouns aren't known.
+* **Style:** short practical messages; **copy-paste blocks** for PuTTY; one block per step;
+  make `.bak` backups / the installer makes backups; beginner-friendly wording in the UI.
+* **Check model names live** (APIs), never assume a model exists.
+* **Secrets:** never commit keys. `software/llm/.env` is git-ignored. On the Pi the keys are
+  exported in `~/.bashrc` (GEMINI / NVIDIA keys). Never put KK's email or personal data in
+  requests to outside services.
+* **Arduino port:** KK said *"no dont add this there .. i am sure the uno is detected 100% correct"*.
+  Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
+  same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
+  fallback scan; that's older code and only used when the portal runs without the brain.)
+* **Git:** develop and push only on branch `claude/practical-wozniak-pm2xy4`. No pull request
+  unless KK asks. Commit messages end with:
+  ```
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Claude-Session: https://claude.ai/code/session_013Hw1MCusXmsk6pgVgFZsDq
+  ```
+  (a new session should use the attribution lines its own system gives). No model identifiers in
+  commits, code comments or docs.
+* **Handover rule (agreed, not built yet):** in crisis a human drives until there's signal and the
+  GPS location is shared; the robot goes to the GPS site on its own **only** if the operator
+  disconnects **and** explicitly tells it "get it done" out of signal range.
+* **Don't recreate existing games/brands:** the personality is "in the style of a protocol droid
+  like C-3PO" (polite, formal, a bit fussy). Don't copy film lines, names or art beyond that.
 
-## Pi layout and live test status (as of 2026-11-28 3:15 PM IST)
-- The Pi user is `pixel` (hostname MrSanDisk), and KK connects with PuTTY. The **main code KK runs lives in `~`**: `~/rover_brain.py`, `~/rover_controller.py`, `~/vision_worker.py`, `~/vision_live.py`, `~/test_vision.py` and `~/start_rover.sh` (contents not seen yet). Also in `~`: `~/Coral` (pyenv), `~/coral_models`, `~/llama.cpp`, `~/whisper.cpp` (so speech-to-text is possible once a mic arrives) and `~/models`.
-- `~/robotics-Brightly-` holds the key-swap package (`software/llm`) and the sketch. `~/rover_brain.py` loads `brightly_llm` from `~/robotics-Brightly-/software/llm` and reads `.env` from there.
-- The paste file `pi-paste/15_UPDATE_MAIN_CODE.txt` updates `~/rover_brain.py` and `~/rover_controller.py` (keeping the original as `.bak`) plus the llm package. KK may not have pasted it yet. Check with `grep -c init_cloud_llm ~/rover_brain.py`, where 0 means it's still the old version.
-- Live results:
-  - The unit tests pass on the Pi.
-  - The first `--both` run showed both keys are valid. Gemini returned 404 (gemini-2.5-flash is not available to new users; use gemini-3.8-flash) and NVIDIA returned 410 (llama-3.1-8b-instruct was retired).
-  - The second run, with gemini-3.8-flash and NVIDIA model `nvidia/riva-translate-4b-instruct-v2`, had **both calls time out (read timeout, 20 s)**. The connection worked but no answer came back in time.
-  - Likely causes: Gemini 3 thinking slowly by default (`GEMINI_THINKING_LEVEL=low` was added for this), and the NVIDIA pick is a **translation** model, not a chat model, so a general instruct model should be chosen.
-  - Still to check: rerun with `LLM_TIMEOUT_S=60` to see the real latency.
-- KK pasted both API keys in plain text in the chat. Suggest making new keys at some point. KK has said the keys are free and isn't worried.
+---
 
-## What to do next (in order)
-1. **Get both LLMs answering.**
-   - Paste `15_UPDATE_MAIN_CODE.txt`.
-   - In `.env`: add `GEMINI_THINKING_LEVEL=low` and `LLM_TIMEOUT_S=60`, and set `NVIDIA_MODEL` to a general chat/instruct model taken from `curl -s https://integrate.api.nvidia.com/v1/models -H "Authorization: Bearer $NVIDIA_API_KEY"` (look for llama, qwen, mistral or gemma with "instruct" in the name).
-   - Run `python3 -m brightly_llm --both "hi"`.
-   - If Gemini rejects `thinkingLevel`, remove that line.
-   - Once latency is known, lower `LLM_TIMEOUT_S` (`rover_brain.py` defaults it to 8 s so the robot falls back to the local model quickly).
-2. **Flash `rover_motor.ino`** (check the pins and remove the ENA/ENB jumpers). Lift the wheels and type `F` in the Serial Monitor (9600 baud, "No line ending"); it should stop after about 1 s. Then `python3 ~/rover_controller.py`, where `F` keeps going until `S` and Ctrl+C stops it. Then run `python3 ~/rover_brain.py --vision`.
-3. **Fix GitHub write access** (the Claude GitHub app needs write access at https://github.com/apps/claude/installations/select_target), or KK uploads the zip with GitHub's web "Add files". Then open a PR from `claude/project-thread-8p5r6m`.
-4. **Build the support portal on the Pi (LAN):** an `rpicam-vid` MJPEG stream, drive buttons that send keep-alives, a "say this" box that speaks through Piper, and telemetry (mode, last command, LLM `status()`, Wi-Fi strength, CPU temperature, Coral detections).
-5. **Add a mode state machine** (institutional, standby, crisis):
-   - Institutional: a chat HTTP API for the school sites.
-   - Crisis: cached offline phrases, person detection, and operator control.
-6. **Put the portal on the internet** (Tailscale or Cloudflare Tunnel, with a login) and build the handover logic.
-7. **Later:** a USB mic with whisper.cpp for voice, the ESP32 as a sensor board, GPS, encoders, then autonomy (ROS 2 could be reconsidered then).
+## 2. The goal
 
-**Working style KK asked for:** give every new or changed file as a PuTTY paste block (`cat > path <<'BRIGHTLY_EOF' ... BRIGHTLY_EOF`) aimed at the **main files in `~`**, keep `.bak` backups, and keep messages short and practical. Don't assume any model name is still available; check live.
+A service and rescue robot that acts like C-3PO (polite, talks, guides people, recognises people)
+and R2-D2 (helps in emergencies). Modes:
+1. **Institutional** (future): the chatbot of the school sites https://schooltesting3.netlify.app/
+   and https://modern-web-management.netlify.app/ (password `aaaa`). Not built into the robot.
+2. **Standby** (built): talks to visitors, answers questions, guides people to rooms, greets
+   people it knows by name.
+3. **Crisis** (built): rescue operations; calm personality, looks for people, works offline,
+   operator portal with camera/telemetry/driving.
+Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
 
-## Open questions for KK
-1. Does the current Arduino wiring use the same pins as the sketch?
-2. Is there a GPS module and a motor battery?
-3. Is the handover right? A human drives through the portal until the GPS location is shared, then the robot takes over.
-4. Which board is the motor Arduino: the Uno or the Mega?
+---
+
+## 3. Hardware (KK)
+
+* **Raspberry Pi 4B**: user `pixel`, hostname `MrSanDisk`, IP was `192.168.68.109`, reached with
+  PuTTY. Raspberry Pi OS (Bookworm, Python 3). Pi camera (rpicam-*). **Coral USB TPU** (not
+  always plugged in). Speaker on ALSA card 2.
+* **Pi power problem:** KK powers the Pi with a **Samsung Galaxy Tab A9 charger (~5 V 2 A)** →
+  under-voltage (`vcgencmd get_throttled` = `0x50000`), USB drop-outs, sudden shutdowns, slower
+  Piper. Needs the official 5.1 V 3 A supply. `tools/pi/powerlog.sh` logs it.
+* **Arduino Uno** on USB serial `/dev/ttyACM0` (sometimes ACM1 after a drop) at 9600 baud.
+  **L298N** motor driver, 4x4 chassis, **12 V Zebronics lead-acid** battery for the motors
+  (KK's motors failed when it was down to 9 V; charged to 12.5 V they work).
+* **Motor pins (real wiring, KK confirmed):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10.
+  All four directions worked with sketch v2 (session 3).
+* **3x HC-SR04 ultrasonic** (sketch v3, **not flashed/wired yet** as far as we know):
+  FRONT TRIG D2 / ECHO D3, LEFT TRIG D4 / ECHO D11, RIGHT TRIG D12 / ECHO D13, VCC 5 V, GND.
+* **Servos (KK has them, not wired yet):** one **360° continuous** servo (pan: turns the camera
+  round) and one **180°** servo (tilt). Plan (implemented in software, see §6):
+  360 signal → **GPIO12 (header pin 32)**, 180 signal → **GPIO13 (pin 33)**, both powered from
+  their **own 5–6 V supply** (4xAA or a 5 V buck converter off the 12 V battery), supply minus
+  joined to a Pi GND (pin 34). **Never** from the Pi's 5 V pin. Driven by gpiozero software PWM
+  from the Pi (not the Uno: the Servo library would break PWM on pin 10 = ENB).
+* **Tablet** (Samsung, Chrome) on the robot = the robot's ears (page `/ears`).
+* **Not present yet:** GPS module (planned on UART GPIO14/15), wheel encoders, battery-voltage
+  sensor, a microphone on the Pi.
+* **Friend Sriram's parts** (not available now): ESP32-S3, INMP441 mic, MAX98357A amp, DHT22,
+  MQ-135, MPU6050, HC-SR04. Where each would go: docs/VOICE_INTEGRATION.md and docs/PARTS_GUIDE.md.
+
+---
+
+## 4. How the Pi is set up
+
+* Programs live in the home folder `~` (KK's choice): `rover_brain.py`, `brightly_*.py`,
+  `faces_worker.py`, `vision_worker.py`, `rover_controller.py`; the web page in `~/brightly_static/`.
+* Data: `~/brightly_data/` (settings.json, memory, map, calibration, checks.json, **people.json +
+  people/<id>.jpg**, **scans/<time>/**). Logs: `~/brightly_logs/<day>.jsonl`. Face models:
+  `~/brightly_models/`. Backups from the installer: `~/brightly_backup/<time>/`.
+* AI key-swap package: `~/robotics-Brightly-/software/llm` (that folder is **not** a git checkout;
+  it holds copies, docs, firmware, tools).
+* `~/.bashrc` exports: GEMINI/NVIDIA keys, `GEMINI_MODEL` = Gemini 3.5 Flash Lite (exact id typed
+  by KK), `NVIDIA_MODEL=minimaxai/minimax-m3.1-flash`, `GEMINI_THINKING_LEVEL=low`,
+  `LLM_TIMEOUT_S=10`, `BRIGHTLY_VOICE=~/piper/piper/en_US-ryan-medium.onnx`, `PORTAL_PASSWORD`.
+  (Gemini 3.5-flash / 3.8-flash gave 503 "high demand" → KK chose Flash Lite.)
+* Local LLM: llama-server with Qwen 0.5B on `127.0.0.1:8080` (offline brain).
+* Piper TTS: `~/piper/piper/piper`, voices `~/piper/piper/*.onnx` (+ `.onnx.json`). Default code
+  voice is `en_US-ryan-high.onnx` unless `BRIGHTLY_VOICE` or the portal's voice setting says
+  otherwise. eSpeak-ng = instant robot voice (`sudo apt install -y espeak-ng`).
+* whisper.cpp in `~/whisper.cpp` (tiny.en / base.en) for speech-to-text (portal mic, tablet ears).
+* Coral python env: `~/Coral/bin/python3` (pycoral, PIL, numpy, OpenCV). Vision worker and the
+  face worker run there.
+* `~/start_rover.sh` starts llama-server then `$BRAIN --vision --portal` (program name kept in
+  `BRAIN=rover_brain.py`). It must contain `--portal` for the web console.
+* **Portal:** `http://192.168.68.109:8000` (Basic auth, any user name, `PORTAL_PASSWORD`).
+  HTTPS :8443 is **off** by default (`PORTAL_HTTPS_PORT` to enable). Tablet mic uses the Chrome flag
+  `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
+* **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
+  ```
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/practical-wozniak-pm2xy4 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  ```
+  Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
+
+---
+
+## 5. Architecture
+
+One process does everything: `rover_brain.py --portal` runs the brain and starts the portal
+(`brightly_portal.start_embedded`) in the same process, so they share singletons:
+`brightly_state.get_state()` (power, mode, settings, personalities, memory, alerts),
+`brightly_nav.get_nav()` (map, dead reckoning, A* guiding), `brightly_gps.start()`,
+`brightly_people.get_service()` (faces), `brightly_scan.get_scanner()` (servo look-around),
+`brightly_net` (internet watch), `brightly_log` (copies every printed line into the day's log).
+
+**Brain flow** (`_run_instruction`, in order): emergency stop → power → modes → **people commands**
+("remember my face, my name is…", "forget my face", "who am I?", "who do you know?") →
+**look-around** ("look around", "scan the room", "what's around you") → memory commands →
+navigation ("take me to…", "where is…") → quick commands (instant, cached voice) → LLM
+(Gemini → NVIDIA → local llama; the reply may carry `[GO:place]` / `[CMD:…]` tags).
+Session (short-term) memory: last turns, cleared after `session_timeout_s` quiet or a mode change.
+Long-term memory: facts in brightly_state; pinned ones always in the prompt, others by relevance.
+
+**Arduino link** (`SerialLink` in rover_brain): reader thread, keeps replies, parses `D f l r`
+distance lines, OBSTACLE / BLOCKED messages, reconnects to the same port, sends `?` after opening.
+Sketch v3 commands: `F B L R S`, `1-9` speed, `K` keep-alive, `?` status, `T` wheel test,
+`+`/`-` obstacle guard on/off. Watchdog stops after 0.8 s without commands.
+
+**Voice** (rover_brain): Piper kept loaded in the background (`_piper_start`, stderr to
+`/dev/shm/brightly_piper.log`); first chunk up to the first comma; cached stock phrases;
+`VOICE_STATUS` = mode `starting | loaded | per-reply | robot-fallback | broken`, voice, error,
+fails, last_ok, first_sound_s. Fallbacks: kept-loaded → one Piper per reply (`_piper_oneshot`)
+→ eSpeak. `_check_voice_file` (onnx > 1 MB, json with sample_rate), `_first_good_voice`,
+`_clean_cache` (deletes empty clips), `voice_selftest()` (portal "Test the voice").
+Thinking beep (`thinking_sound`). Volume via amixer.
+
+**Portal HTTP API** (Basic auth; every POST needs header `X-Brightly: 1`):
+* Pages: `/` (console), `/ears` (tablet), `/static/*`, `/stream.mjpg`, `/snapshot.jpg`,
+  `/people/<id>.jpg` (face thumbnails), `/scans/<scan id>/<view0.jpg|floor.jpg>`.
+* GET `/api/…`: `status`, `busy` (+ `?ears=1&state=…` = tablet heartbeat), `state`, `profile`,
+  `prompt_preview?mode=`, `memory`, `session`, `voices`, `map`, `nav`, `gps`, `logs?day=&since=`,
+  `checks`, `doc?name=X.md`, `people`, `scan` (`?id=` for one report).
+* POST `/api/…`: `drive {dir,speed}`, `instruct {text,source}`, `say {text}`, `look`,
+  `listen` (WAV body → text), `hear` (tablet WAV → text → answer), `state {any setting}`,
+  `prompt {mode,text|reset}`, `memory {action:add|update|delete|examples|import}`,
+  `session {action:clear}`, `map`, `nav {action:go|stop|pose|home|set_home|calibrate_run|calibrate_set}`,
+  `checks {id,status,note}`, `voice_test`, `people {action:enroll(name,consent)|add_sample(id)|rename(id,name)|delete(id)|identify}`,
+  `scan {action:run | test, test:wiggle|left|right|turn|front|level|down|up}`.
+
+**Settings** (`~/brightly_data/settings.json`, all changed via POST /api/state, validated in
+`brightly_state.update`): `power, mode, voice_engine (piper|espeak), voice_model, thinking_sound,
+crisis_scan, crisis_scan_s, session_timeout_s, robot_mic (off|usb|esp32), robot_mic_device,
+tablet_listen, tablet_answer_all, greet_people, greet_strangers, scan{pan '360'|'180'|'none',
+pan_pin 12, tilt '180'|'none', tilt_pin 13, turn_s 2.0, speed 0.4, tilt_level 90, tilt_down 60,
+steps 8, flip false, ai true}`, plus `personas{standby,crisis}`.
+
+**Environment variables** used by the code: `BRIGHTLY_DATA, BRIGHTLY_LOG_DIR, BRIGHTLY_STATIC,
+BRIGHTLY_FRAME, BRIGHTLY_MODELS, BRIGHTLY_VOICE, BRIGHTLY_ESPEAK_VOICE, FACES_PYTHON, FACE_MATCH,
+PORTAL_PORT (8000), PORTAL_PASSWORD, PORTAL_HTTPS_PORT, PORTAL_SERIAL, PORTAL_CAMERA_CMD,
+PORTAL_JPEG_QUALITY, GPS_PORT, GPS_BAUD, WHISPER_BIN, WHISPER_MODEL, EARS_PORT, EARS_USB_DEVICE,
+EARS_WAKE, EARS_THRESHOLD, VISION_PERSON_MIN, NET_CHECK_HOSTS`, the LLM ones in
+software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_PIN_FACTORY=mock`.
+
+---
+
+## 6. Every file (what it is, status)
+
+| File | What | Tested |
+|---|---|---|
+| `rover_brain.py` (v7.3) | the brain (see §5) | v6 parts on the real robot; v7.x with fakes |
+| `brightly_portal.py` | web server, camera (rpicam-vid only while watched, settles 25 frames), drive dead-man, APIs | fakes + Playwright |
+| `brightly_static/index.html, app.js, app.css` | **console v4** (session 5) | Playwright with fakes, desktop |
+| `brightly_static/face.js` | animated SVG face: `createFace(el).set({state, mode})`; states idle/listening/hearing/thinking/talking/off/offline; teal standby, red crisis | browser |
+| `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
+| `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
+| `brightly_static/checks.json` | 44 test checks (Checks & help page) | – |
+| `brightly_state.py` | power, modes, settings, personalities, memory, alerts, examples | unit + browser |
+| `brightly_nav.py` | map, dead reckoning, A*, closed-loop moves, obstacle waits | simulation only |
+| `brightly_gps.py` | NMEA reader, stuck flag, demo mode | fake GPS on a pty |
+| `brightly_log.py` | logs every line, kinds heard/said/saw/did/llm/net/error/system; `[people]`, `[scan] done/saw` → saw | fakes |
+| `brightly_net.py` | internet watch → local model when offline | fakes |
+| `brightly_ears.py` | whisper.cpp transcribe, wake words, robot mic (USB / ESP32 UDP) | fakes |
+| `brightly_people.py` (new) | people store + face worker client, commands, C-3PO greetings | real photos (Lena) via the fake robot |
+| `faces_worker.py` (new) | OpenCV YuNet 2023mar (needs OpenCV ≥ 4.8) + SFace; JSON lines; match ≥ 0.40 | real photos: same person 0.90–1.0, stranger 0.16 |
+| `brightly_scan.py` (new) | servo rig (gpiozero) + look-around scanner + reports | gpiozero mock pins |
+| `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
+| `rover_controller.py` | manual keyboard driver | real robot |
+| `firmware/rover_motor/rover_motor.ino` (v3) | motors + 3 sonars + guard | g++ mock only; v2 on the real robot |
+| `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
+| `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), now `vision()` + `GeminiProvider.see()` (inline_data images) | 16 unit tests pass |
+| `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
+| `tools/pi/get_face_models.sh` (new) | downloads YuNet + SFace into ~/brightly_models, checks OpenCV version | URLs checked in session 5 |
+| `tools/pi/voice_test.py`, `powerlog.sh` | voice timing test, power logger | – |
+| `tools/dev/*` (new) | **fake robot test rig** (see tools/dev/README.md) | used in session 5 |
+| `docs/PARTS_GUIDE.md` | where to plug every part | needs servo + face-model section (to-do) |
+| `docs/TEST_SHEET.md` | printable 44 tests, generated by `tools/make_test_sheet.py` from checks.json | needs new checks (to-do) |
+| `docs/VOICE_INTEGRATION.md`, `docs/PLAN.md`, `README.md` | voice/mic options, plan, install | README needs a session-5 note |
+
+---
+
+## 7. What session 5 built (all uncommitted work is now pushed with this file)
+
+KK's requests (messages 35–36) and what was done:
+1. **"Natural voice not working, robotic works."** Rewrote the voice path (v7.2): checks the voice
+   file, falls back to another good voice, cleans broken cache clips, kept-loaded → per-reply →
+   eSpeak, `VOICE_STATUS`, Settings **Test the voice** button + status, Health card.
+   **Found two likely causes:** (a) the portal silently **dropped most settings** (voice model,
+   beep, robot mic, session timeout) because `_api_state_set` only passed 5 keys. Fixed: all keys go
+   to `brightly_state.update` (which validates). (b) if the default `en_US-ryan-high.onnx` was
+   missing, `voice_check()` switched speech **off entirely**. Fixed: picks another good voice, else
+   the robot voice. **Not verified on the real Pi yet.**
+2. **Drive and Talk merged** into one "Drive & talk" page (camera + talk box with Ask / Say exactly
+   + conversation on the left; move pad, sensors, Arduino replies, mic check on the right).
+   Old links `#talk` → `#drive`, `#personality` → `#teach/talks`.
+3. **Teach with sub-tabs:** What it knows (memory) · How it talks (personality) · People (faces).
+4. **Tablet ears 24 h:** `/ears` listens until Stop is pressed or the program stops; the on/off is
+   kept on the robot (`tablet_listen`) so it survives reloads and can be switched from Settings;
+   answers everything (`tablet_answer_all`, no "Rover" needed) or only wake-word sentences;
+   pauses while the robot talks/thinks (+0.8 s echo guard); restarts the mic itself (watchdog,
+   track ended, tab visible again); keeps the screen on; "tap anywhere" overlay if Chrome needs a
+   tap to start audio; reports its state to the robot (`/api/busy?ears=1&state=`).
+5. **Animated face + profile + live camera on Home:** face follows the robot (talking, thinking,
+   tablet hearing/listening, off, offline; red in crisis); profile ("Hello, I am Brightly", about
+   line from the personality, facts/people/places/heard today/uptime, status chips); live camera
+   with LIVE badge, "Brightly sees: Raj" overlay, Pause button (remembered per browser).
+   One camera stream at a time (home / drive / people), stopped when the tab is hidden.
+6. **Professional look:** new top bar with page links + icons (drawn SVG, no downloads), cards,
+   tiles, settings grid, consistent statuses. Logs badge no longer counts the first load.
+7. **Person identification, C-3PO style:** faces_worker + brightly_people. Add people by voice
+   ("Rover, remember my face, my name is Raj") or in Teach → People (consent box required).
+   Greets known people by name (once per 10 min each), says hello to new faces in standby (every
+   3 min max), crisis greeting is calm. "Who am I?", "Who do you know?", "Forget my face".
+   Only a 96x96 face thumbnail + numbers are stored (people.json), never full photos.
+   Default standby personality is now a polite protocol droid; the old one is an example.
+8. **Servo look-around ("topography"):** `brightly_scan.py`. 360 servo turns in timed steps
+   (8 photos per turn), tilt servo takes a floor photo, always turns back to the front (cable never
+   winds up). Then on the Pi: Coral objects per direction (batch), known faces, distance sensors,
+   a local summary + most open side; then the **vision AI** (Gemini via `CLOUD_LLM.vision`, all
+   photos in one request) describes place, people, hazards, open direction and gives a `SAY:` line
+   in protocol-droid style; the robot speaks it. Reports saved in `~/brightly_data/scans/` (last
+   10). Look around page shows photos per direction, AI text, history. Settings → Camera servos:
+   types, pins, turn seconds, speed, photos per turn, tilt angles, flip, AI on/off, test buttons
+   (wiggle, nudge left/right = new front, turn once to calibrate, face front, tilt ahead/floor).
+   CLI on the Pi: `python3 ~/brightly_scan.py wiggle|turn|left|right|front|down|level`.
+   If gpiozero/servos are missing it still works with one photo straight ahead.
+9. **Bug sweep so far:** settings-drop bug, voice-off bug, empty scan folder on failure, unused
+   `_detect_file` removed, people loop skips during scans, logs badge, icon boxes.
+
+**Tested in session 5 (fakes only, via tools/dev):** all 12 routes load with no JS errors; talk
+works; servo test (mock pins) works; scan with 8 views + floor + fake vision AI + spoken line;
+tablet ears page listens with Chromium's fake mic and the home face follows it; add Lena via API,
+identify 100%, "who am I?" → "You are Lena, of course!", automatic greeting "recognised Lena";
+AI client unit tests (16) pass. **Nothing of session 5 has run on the real Pi yet.**
+
+---
+
+## 8. Known problems / honest limits
+
+* **Natural voice on the real Pi: unverified.** Ask KK to press Settings → Voice → Test the voice
+  and send the status box text, or run `python3 ~/brightly_voice_test.py`.
+* **Tablet mic still failing for KK (session 4), cause unknown.** Check with Drive & talk → Mic
+  check on the tablet: flag value exactly `http://192.168.68.109:8000`, Relaunch, Chrome (not
+  Samsung Internet), permission not blocked. The new ears page shows the exact error.
+* **Pi power supply too weak** → shutdowns, slow voice. Official 5.1 V 3 A supply needed.
+* Face recognition needs: `bash ~/robotics-Brightly-/tools/pi/get_face_models.sh` once, and
+  OpenCV ≥ 4.8 in `~/Coral/bin/python3` (script prints the pip command:
+  `~/Coral/bin/pip install 'opencv-python-headless>=4.8,<4.11'`). The YuNet 2022mar fallback URL
+  is dead (404), so only 2023mar is used. Greeting uses the camera every 4 s (CPU cost; switch
+  off in Settings → People).
+* First "[people] the camera gave no picture" line at start-up is harmless (camera still
+  starting); later errors of the same loop are not printed again (only the first one is shown).
+* Servos are timed (no position feedback): calibrate `turn_s`; drift is possible; nudge buttons
+  reset the front. Software PWM jitter is avoided by detaching after every move. gpiozero on the
+  Pi: `sudo apt install -y python3-gpiozero python3-lgpio` if missing.
+* `vision_worker.py --images` batch mode not tested with a real Coral.
+* Map position is dead reckoning: drifts; calibrate and drag to correct. Guiding not tried on
+  the real floor. GPS module not bought; GPS needs open sky.
+* Sketch v3 (sonars) not flashed/wired yet as far as we know.
+* Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
+
+---
+
+## 9. Next session: to-do list (in this order)
+
+1. **Docs for session 5:**
+   * `docs/PARTS_GUIDE.md`: add "Camera servos" (wiring above, separate supply, common GND,
+     pins 32/33/34, calibration steps) and "Face recognition" (get_face_models.sh, OpenCV ≥ 4.8,
+     consent, how to add people).
+   * `brightly_static/checks.json` + regenerate `docs/TEST_SHEET.md` with
+     `python3 tools/make_test_sheet.py`: new checks for Test the voice, Home face/camera, Drive &
+     talk merged, tablet ears 24 h (stop/start from Settings, survives reload, pauses while
+     talking), add a person / who am I / greeting / forget, servo wiggle / turn-once calibration /
+     nudge / look around report + spoken summary, settings now saved (voice model).
+   * `README.md`: short "what's new" + face-model and servo commands.
+2. **More testing with the fake robot** (`tools/dev/run_fake_robot.sh`, see tools/dev/README.md):
+   phone width (375 px) screenshots of Home, Drive & talk, Teach → People, Look around,
+   Settings; crisis-mode colours; people page enrol through the browser; ears page Stop/Start
+   and Settings toggle sync; power OFF behaviour on ears/face; offline (stop fake_llama) banner.
+3. **Commit + push**, then give KK the install block (§4) and these one-time commands:
+   ```
+   bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
+   ```
+   ```
+   sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
+   ```
+   then `~/start_rover.sh`, open the console, Settings → Test the voice; Teach → People → add
+   themself; say "Rover, who am I?"; wire the servos (§3) → Settings → Camera servos → Wiggle,
+   Turn once (calibrate) → Look around.
+4. Ask KK for results: voice status text, tablet ears behaviour, face greeting, servo calibration.
+5. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
+   scan re-test (the red board false person); battery voltage divider → A0 → portal; calibrate
+   map moves on the real floor; GPS module; USB mic; institutional chat API; handover logic.
+
+---
+
+## 10. History (short)
+
+* Session 1–2: brain v6 (quick commands, cloud LLM failover, local llama, Piper), vision worker,
+  support portal (camera, drive, say, look), voice streaming, tablet ears, logs, offline switch.
+* Session 3: motor pin fix (KK's real wiring), controller reconnect, Gemini 503 diagnosis
+  (gemini_diag.py), "uno is detected 100%" (port auto-detect reverted), portal stream fix.
+* Session 4: power/modes/personalities/memory/map/GPS (v7), console v2 → v3 (home tiles, simple
+  pages, drive tap/hold fix, mic check, checks list), sonar sketch v3, SerialLink, session vs
+  long-term memory, examples, test sheet, parts guide, installer.
+* Session 5: everything in §7.

@@ -1,49 +1,63 @@
 /*
- * BRIGHTLY / ROVER-1 motor controller
- * Board : Arduino Uno OR Arduino Mega 2560 (same pins work on both)
- * Driver: L298N, 4x4 chassis (two left motors on OUT1/OUT2, two right motors on OUT3/OUT4)
- * Link  : USB serial to the Raspberry Pi, 9600 baud (matches rover_brain.py / rover_controller.py)
+ * BRIGHTLY / ROVER-1 motor controller  v3  (Arduino Uno + L298N + 3x HC-SR04)
  *
- * Commands (one character each, same as before so the Pi scripts keep working):
- *   F  forward      B  backward     L  pivot left     R  pivot right     S  stop
- *   1..9  set speed (1 = slowest that still moves, 9 = full)
- *   K  keep-alive: "I'm still here, keep doing what you're doing"
- *   ?  print status
+ * Commands from the Pi (USB serial, 9600 baud, one character each):
+ *   F forward  B backward  L pivot left  R pivot right  S stop  1-9 speed  K keep-alive
+ *   ? status (version, pins, distances)   T wheel test (one side at a time)
+ *   + obstacle guard ON (default)          - obstacle guard OFF (until + or a reset)
+ * Sent to the Pi:
+ *   D <front> <left> <right>   distances in cm every 0.25 s (-1 = nothing in range / no sensor)
+ *   OBSTACLE ...               it was driving forward and stopped because something is close
+ *   BLOCKED ...                a forward command was refused because something is close
+ *   OK ..., WATCHDOG ..., READY ..., PINS ..., STATUS ...
  *
- * SAFETY: the motors stop by themselves if no character arrives for WATCHDOG_MS.
- * The Pi scripts in this repo send K every ~250 ms while moving, so normal use is unchanged.
- * If the Pi crashes, Wi-Fi drops, or the USB cable comes out, the rover stops within 0.8 s.
+ * SAFETY: motors stop by themselves if no character arrives for 0.8 s (the Pi sends K while moving),
+ * and forward driving stops when something is closer than STOP_CM_FRONT (front sensor) or
+ * STOP_CM_SIDE (left/right sensors). Reversing is not protected (no rear sensor).
  *
- * WIRING (change the numbers below if your wiring differs):
- *   L298N ENA -> D5 (PWM)     IN1 -> D7     IN2 -> D8      (left side)
- *   L298N ENB -> D6 (PWM)     IN3 -> D9     IN4 -> D10     (right side)
- *   Remove the two jumpers on ENA and ENB, or speed control will not work.
- *   L298N GND -> Arduino GND -> battery minus (all grounds joined).
- *   Motor battery -> L298N 12V terminal. Do NOT power motors from the Arduino or the Pi.
+ * WIRING
+ *   L298N:  ENA -> D5 (PWM)  IN1 -> D6  IN2 -> D7   (left)     ENB -> D10 (PWM)  IN3 -> D8  IN4 -> D9  (right)
+ *           ENA/ENB jumpers removed. L298N GND joined to Arduino GND and battery minus.
+ *   HC-SR04 (each: VCC -> 5V, GND -> GND)
+ *           FRONT (middle, facing forward):            TRIG -> D2   ECHO -> D3
+ *           LEFT  (front-left corner, ~30 deg outward): TRIG -> D4   ECHO -> D11
+ *           RIGHT (front-right corner, ~30 deg outward):TRIG -> D12  ECHO -> D13
+ *   Free for later: A0 (battery voltage divider), A1-A3, A4/A5 (I2C: MPU6050 / PCA9685 servo board).
  */
 
-// ---------------- configuration ----------------
+// ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
-const uint8_t PIN_IN1 = 7;
-const uint8_t PIN_IN2 = 8;
-const uint8_t PIN_ENB = 6;   // right PWM
-const uint8_t PIN_IN3 = 9;
-const uint8_t PIN_IN4 = 10;
-
-// If one side spins the wrong way, flip its flag instead of rewiring.
-const bool INVERT_LEFT  = false;
+const uint8_t PIN_IN1 = 6;
+const uint8_t PIN_IN2 = 7;
+const uint8_t PIN_ENB = 10;  // right PWM
+const uint8_t PIN_IN3 = 8;
+const uint8_t PIN_IN4 = 9;
+const bool INVERT_LEFT  = false;   // if one side spins the wrong way, set its flag to true
 const bool INVERT_RIGHT = false;
 
-const unsigned long WATCHDOG_MS = 800;  // stop if the Pi goes silent this long
-const uint8_t MIN_PWM = 90;             // lowest PWM that still turns the wheels; tune on your chassis
+const unsigned long WATCHDOG_MS = 800;
+const uint8_t MIN_PWM = 90;
 const uint8_t MAX_PWM = 255;
-const uint8_t TURN_PERCENT = 85;        // pivot turns at 85% of the chosen speed
-const unsigned long REVERSE_PAUSE_MS = 60; // brief stop before changing direction (protects gearboxes)
+const uint8_t TURN_PERCENT = 85;
+const unsigned long REVERSE_PAUSE_MS = 60;
 
-// ---------------- state ----------------
+// ---------------- ultrasonic sensors ----------------
+const uint8_t US_TRIG[3] = {2, 4, 12};      // front, left, right
+const uint8_t US_ECHO[3] = {3, 11, 13};
+const int STOP_CM_FRONT = 25;               // stop / refuse forward if the front sees closer than this
+const int STOP_CM_SIDE  = 15;               // same for the corner sensors
+const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m; longer = nothing there
+const unsigned long US_GAP_MS = 40;         // one sensor at a time, so they don't hear each other
+const unsigned long REPORT_MS = 250;
+
 char currentDir = 'S';
 uint8_t speedLevel = 6;
 unsigned long lastRxMs = 0;
+bool guardOn = true;
+int distCm[3] = {-1, -1, -1};
+uint8_t nearCount[3] = {0, 0, 0};           // readings in a row under the limit (2 needed: ignores one-off echoes)
+uint8_t usNext = 0;
+unsigned long lastUsMs = 0, lastReportMs = 0;
 
 uint8_t levelToPwm(uint8_t level) {
   if (level < 1) level = 1;
@@ -51,16 +65,11 @@ uint8_t levelToPwm(uint8_t level) {
   return MIN_PWM + (uint16_t)(MAX_PWM - MIN_PWM) * (level - 1) / 8;
 }
 
-// speed: -255..255, sign = direction
 void driveSide(uint8_t pinA, uint8_t pinB, uint8_t pinPwm, int speed, bool invert) {
   if (invert) speed = -speed;
-  if (speed > 0) {
-    digitalWrite(pinA, HIGH); digitalWrite(pinB, LOW);
-  } else if (speed < 0) {
-    digitalWrite(pinA, LOW);  digitalWrite(pinB, HIGH);
-  } else {
-    digitalWrite(pinA, LOW);  digitalWrite(pinB, LOW);
-  }
+  if (speed > 0)      { digitalWrite(pinA, HIGH); digitalWrite(pinB, LOW); }
+  else if (speed < 0) { digitalWrite(pinA, LOW);  digitalWrite(pinB, HIGH); }
+  else                { digitalWrite(pinA, LOW);  digitalWrite(pinB, LOW); }
   analogWrite(pinPwm, speed < 0 ? -speed : speed);
 }
 
@@ -74,17 +83,38 @@ void stopMotors() {
   currentDir = 'S';
 }
 
+int limitFor(uint8_t i) { return i == 0 ? STOP_CM_FRONT : STOP_CM_SIDE; }
+
+bool isNear(uint8_t i) {
+  return distCm[i] > 0 && distCm[i] < limitFor(i) && nearCount[i] >= 2;
+}
+
+bool forwardBlocked() {
+  return guardOn && (isNear(0) || isNear(1) || isNear(2));
+}
+
+void printDistances() {
+  Serial.print(distCm[0]); Serial.print(' ');
+  Serial.print(distCm[1]); Serial.print(' ');
+  Serial.println(distCm[2]);
+}
+
+void printNearest() {
+  const char *names[3] = {"front", "left", "right"};
+  for (uint8_t i = 0; i < 3; i++) {
+    if (isNear(i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(distCm[i]); Serial.print(F("cm ")); }
+  }
+  Serial.println();
+}
+
 void applyDirection(char dir) {
   int pwm = levelToPwm(speedLevel);
   int turn = (int)((long)pwm * TURN_PERCENT / 100);
   if (turn < MIN_PWM) turn = MIN_PWM;
-
-  // Changing between non-stop directions: pause briefly so motors don't slam into reverse.
   if (currentDir != 'S' && dir != 'S' && dir != currentDir) {
     setMotors(0, 0);
     delay(REVERSE_PAUSE_MS);
   }
-
   switch (dir) {
     case 'F': setMotors( pwm,   pwm);  break;
     case 'B': setMotors(-pwm,  -pwm);  break;
@@ -95,59 +125,124 @@ void applyDirection(char dir) {
   currentDir = dir;
 }
 
+int readCm(uint8_t i) {
+  digitalWrite(US_TRIG[i], LOW);
+  delayMicroseconds(3);
+  digitalWrite(US_TRIG[i], HIGH);
+  delayMicroseconds(10);
+  digitalWrite(US_TRIG[i], LOW);
+  unsigned long us = pulseIn(US_ECHO[i], HIGH, US_TIMEOUT_US);
+  if (us == 0) return -1;
+  return (int)(us / 58UL);
+}
+
+void updateSensors() {
+  unsigned long now = millis();
+  if (now - lastUsMs >= US_GAP_MS) {
+    lastUsMs = now;
+    uint8_t i = usNext;
+    usNext = (usNext + 1) % 3;
+    distCm[i] = readCm(i);
+    if (distCm[i] > 0 && distCm[i] < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
+    else nearCount[i] = 0;
+    if (currentDir == 'F' && forwardBlocked()) {
+      stopMotors();
+      Serial.print(F("OBSTACLE stopped: "));
+      printNearest();
+    }
+  }
+  if (now - lastReportMs >= REPORT_MS) {
+    lastReportMs = now;
+    Serial.print(F("D "));
+    printDistances();
+  }
+}
+
+void printPins() {
+  Serial.print(F("PINS ENA=")); Serial.print(PIN_ENA);
+  Serial.print(F(" IN1=")); Serial.print(PIN_IN1);
+  Serial.print(F(" IN2=")); Serial.print(PIN_IN2);
+  Serial.print(F(" ENB=")); Serial.print(PIN_ENB);
+  Serial.print(F(" IN3=")); Serial.print(PIN_IN3);
+  Serial.print(F(" IN4=")); Serial.print(PIN_IN4);
+  Serial.print(F(" US front=")); Serial.print(US_TRIG[0]); Serial.print('/'); Serial.print(US_ECHO[0]);
+  Serial.print(F(" left=")); Serial.print(US_TRIG[1]); Serial.print('/'); Serial.print(US_ECHO[1]);
+  Serial.print(F(" right=")); Serial.print(US_TRIG[2]); Serial.print('/'); Serial.println(US_ECHO[2]);
+}
+
 void printStatus() {
-  Serial.print(F("STATUS dir=")); Serial.print(currentDir);
+  Serial.print(F("STATUS v3 dir=")); Serial.print(currentDir);
   Serial.print(F(" speed=")); Serial.print(speedLevel);
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
-  Serial.print(F(" watchdog_ms=")); Serial.println(WATCHDOG_MS);
+  Serial.print(F(" guard=")); Serial.print(guardOn ? F("on") : F("off"));
+  Serial.print(F(" dist=")); printDistances();
+  printPins();
+}
+
+void testStep(const __FlashStringHelper *label, int left, int right) {
+  Serial.println(label);
+  setMotors(left, right);
+  delay(1500);
+  setMotors(0, 0);
+  delay(500);
+}
+
+void wheelTest() {
+  int pwm = levelToPwm(speedLevel);
+  stopMotors();
+  testStep(F("TEST 1/4 LEFT wheels FORWARD"),  pwm, 0);
+  testStep(F("TEST 2/4 LEFT wheels BACKWARD"), -pwm, 0);
+  testStep(F("TEST 3/4 RIGHT wheels FORWARD"),  0, pwm);
+  testStep(F("TEST 4/4 RIGHT wheels BACKWARD"), 0, -pwm);
+  Serial.println(F("TEST done"));
+  while (Serial.available() > 0) Serial.read();
+  lastRxMs = millis();
 }
 
 void handleChar(char c) {
   if (c >= 'a' && c <= 'z') c = c - 'a' + 'A';
-  if (c == '\r' || c == '\n' || c == ' ') return;  // ignore line endings from serial monitor
-
+  if (c == '\r' || c == '\n' || c == ' ') return;
   lastRxMs = millis();
-
   if (c >= '1' && c <= '9') {
     speedLevel = c - '0';
-    if (currentDir != 'S') applyDirection(currentDir);  // apply new speed right away
+    if (currentDir != 'S') applyDirection(currentDir);
     Serial.print(F("OK speed ")); Serial.println(speedLevel);
     return;
   }
   switch (c) {
-    case 'F': case 'B': case 'L': case 'R':
-      applyDirection(c);
-      Serial.print(F("OK ")); Serial.println(c);
+    case 'F':
+      if (forwardBlocked()) { stopMotors(); Serial.print(F("BLOCKED forward: ")); printNearest(); break; }
+      applyDirection(c); Serial.println(F("OK F"));
       break;
-    case 'S':
-      stopMotors();
-      Serial.println(F("OK S"));
+    case 'B': case 'L': case 'R':
+      applyDirection(c); Serial.print(F("OK ")); Serial.println(c);
       break;
-    case 'K':
-      break;  // keep-alive: lastRxMs already refreshed; stay quiet to keep the line clean
-    case '?':
-      printStatus();
-      break;
-    default:
-      Serial.print(F("ERR unknown ")); Serial.println(c);
+    case 'S': stopMotors(); Serial.println(F("OK S")); break;
+    case 'K': break;
+    case '?': printStatus(); break;
+    case 'T': wheelTest(); break;
+    case '+': guardOn = true;  Serial.println(F("OK guard on")); break;
+    case '-': guardOn = false; Serial.println(F("OK guard off")); break;
+    default:  Serial.print(F("ERR unknown ")); Serial.println(c);
   }
 }
 
 void setup() {
   pinMode(PIN_ENA, OUTPUT); pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
   pinMode(PIN_ENB, OUTPUT); pinMode(PIN_IN3, OUTPUT); pinMode(PIN_IN4, OUTPUT);
+  for (uint8_t i = 0; i < 3; i++) { pinMode(US_TRIG[i], OUTPUT); digitalWrite(US_TRIG[i], LOW); pinMode(US_ECHO[i], INPUT); }
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
-  Serial.println(F("READY rover_motor v1 (F B L R S 1-9 K ?)"));
+  Serial.println(F("READY rover_motor v3 (F B L R S 1-9 K ? T + -)"));
+  printPins();
 }
 
 void loop() {
-  while (Serial.available() > 0) {
-    handleChar((char)Serial.read());
-  }
+  while (Serial.available() > 0) handleChar((char)Serial.read());
   if (currentDir != 'S' && (millis() - lastRxMs) > WATCHDOG_MS) {
     stopMotors();
     Serial.println(F("WATCHDOG stop (no command from Pi)"));
   }
+  updateSensors();
 }
