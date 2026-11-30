@@ -13,7 +13,8 @@ rm -rf "$W"; mkdir -p "$W/home/piper/piper" "$W/data" "$W/gpz"
 cp "$DEV/bin/piper" "$W/home/piper/piper/piper"
 for v in en_US-ryan-medium en_US-ryan-low; do        # fake voices: >1 MB + a valid .json
   head -c 1500000 /dev/zero > "$W/home/piper/piper/$v.onnx"
-  echo '{"audio": {"sample_rate": 22050}}' > "$W/home/piper/piper/$v.onnx.json"; done
+  echo '{"audio": {"sample_rate": 22050}, "phoneme_id_map": {"_": [0], "a": [14], "aɪ": [161]}}' > "$W/home/piper/piper/$v.onnx.json"; done
+echo codepoint > "$W/fake_mode"     # like KK's Pi: an older Piper program with newer voice files
 echo "-1 -1 -1" > "$W/dist.txt"; : > "$W/camsrc"; echo "what is your name" > "$W/say.txt"; head -c 1100000 /dev/zero > "$W/ggml-fake.bin"
 EXTRA=""
 if [ -n "$VENV" ]; then

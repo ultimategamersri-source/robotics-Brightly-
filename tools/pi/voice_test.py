@@ -21,6 +21,7 @@ TEXT = 'Hello there, I am Brightly. How can I help you today?'
 PLAY = '--play' in sys.argv
 problems = []
 no_data = False
+ok = False
 
 
 def sh(cmd, timeout=10):
@@ -39,6 +40,28 @@ def wav_seconds(path):
 def tail(text, n=6):
     lines = [l for l in str(text).splitlines() if l.strip()]
     return '\n      '.join(lines[-n:]) if lines else '(no message)'
+
+
+def clean_config(voice):
+    """Like the robot: a copy of the .onnx.json without two-letter sounds ("aɪ") for older Piper programs."""
+    try:
+        with open(voice + '.json', encoding='utf-8') as f:
+            cfg = json.load(f)
+    except Exception:
+        return None, []
+    bad = []
+    for key in ('phoneme_id_map', 'phoneme_map', 'phoneme_silence'):
+        m = cfg.get(key) or {}
+        for k in [k for k in m if len(k) != 1]:
+            bad.append(k)
+            m.pop(k)
+    if not bad:
+        return None, []
+    os.makedirs(TMP, exist_ok=True)
+    out = os.path.join(TMP, os.path.basename(voice) + '.json')
+    with open(out, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, ensure_ascii=False)
+    return out, bad
 
 
 def voice_ok(path):
@@ -77,9 +100,18 @@ print(f"   model : {model}   ({platform.machine()}, python {platform.python_vers
 mem = sh(['free', '-m']).splitlines()
 print(f"   memory: {mem[1] if len(mem) > 1 else mem}   (MB: total used free shared cache available)")
 thr = sh(['vcgencmd', 'get_throttled'])
-print(f"   power : {thr}   (0x0 = fine; anything else = the charger is too weak, the Pi slows down)")
-if 'throttled=0x0' not in thr and 'throttled' in thr:
-    problems.append('Weak power supply: the Pi slows down and Piper can time out. Use the official 5.1 V 3 A supply.')
+print(f"   power : {thr}   (0x0 = all fine since start-up)")
+try:
+    bits = int(thr.split('=')[1], 16)
+except (IndexError, ValueError):
+    bits = 0
+if bits & 0x10001:
+    problems.append('Weak power supply (under-voltage): the Pi slows down and Piper can time out. Use the official 5.1 V 3 A supply.')
+if bits & 0x80008:
+    problems.append('The Pi got hot (soft temperature limit since start-up), so it slowed down. Add a heatsink / fan, '
+                    'keep it out of the sun.')
+if bits & 0x60006 and not bits & 0x10001:
+    problems.append('The Pi was throttled (slowed down) since start-up: check cooling and the power supply.')
 
 print('\n1) the files')
 if not os.path.isfile(PIPER):
@@ -121,15 +153,24 @@ else:
             pass
     print('\n2) a new Piper for one sentence (loads the model every time)')
     out = os.path.join(TMP, 'one.wav')
+    args = ['--model', voice]
+    cfg, bad = clean_config(voice)
+    if cfg:
+        print(f'   note: {os.path.basename(voice)}.json lists {len(bad)} two-letter sound(s) ({", ".join(bad[:4])}).')
+        print('         Older Piper programs stop on these; testing with a cleaned copy, like the robot does now.')
+        args += ['--config', cfg]
     t = time.time()
     try:
-        r = subprocess.run([PIPER, '--model', voice, '--output_file', out], input=TEXT.encode(), capture_output=True, timeout=120)
+        r = subprocess.run([PIPER] + args + ['--output_file', out], input=TEXT.encode(), capture_output=True, timeout=120)
         ok = r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 44
         if ok:
             print(f'   OK: {time.time() - t:.1f} s to make {wav_seconds(out):.1f} s of speech')
         else:
             print(f'   FAILED (exit {r.returncode}):\n      {tail(r.stderr.decode(errors="replace"))}')
-            if r.returncode == -9:
+            if 'codepoint' in r.stderr.decode(errors='replace'):
+                problems.append('The voice file has sounds this Piper program cannot read, even after cleaning: '
+                                'send this output to Claude.')
+            elif r.returncode == -9:
                 problems.append('Piper was killed: the Pi ran out of memory. Use a smaller voice (medium / low).')
             elif r.returncode in (-4, 126) or 'format error' in r.stderr.decode(errors='replace').lower():
                 problems.append('This Piper is built for another computer: download the Linux aarch64 (arm64) Piper.')
@@ -151,7 +192,7 @@ else:
     print('\n3) Piper kept loaded (the fast way)')
     outdir = os.path.join(TMP, 'dir')
     os.makedirs(outdir, exist_ok=True)
-    p = subprocess.Popen([PIPER, '--model', voice, '--output_dir', outdir], stdin=subprocess.PIPE,
+    p = subprocess.Popen([PIPER] + args + ['--output_dir', outdir], stdin=subprocess.PIPE,
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1)
 
     def wait_file(before, limit):
@@ -199,10 +240,14 @@ else:
         subprocess.run(['aplay', '-q'], input=r.stdout)
 
 print('\nRESULT')
+cleaned = os.path.isfile(PIPER) and voice_ok(voice) == 'ok' and clean_config(voice)[0] and ok
+if cleaned:
+    print('  The natural voice works with the cleaned voice settings. The updated robot does this by itself:')
+    print('  restart it (~/start_rover.sh) and press Settings -> Voice -> Test the voice.')
 if problems:
     for i, pr in enumerate(dict.fromkeys(problems), 1):
         print(f'  {i}. {pr}')
-else:
+elif not cleaned:
     print('  The natural voice works here. If the robot still says FAILED: restart it (~/start_rover.sh),')
     print('  then Settings -> Voice -> Test the voice.')
 print('Send this whole output to Claude if it still does not work.')

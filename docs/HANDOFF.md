@@ -334,7 +334,14 @@ the supervisor" should reach the operator; update the checks to test everything 
    memory, wrong Piper build, crash, permissions, missing .so / espeak-ng-data, too slow, broken
    voice file, aplay) shown in Settings → Voice and the Test result; Test the voice uses the loaded
    Piper when it runs (one model copy in memory). `tools/pi/voice_test.py` rewritten as a voice doctor.
-   **The real cause on KK's Pi is still unknown**: ask for the doctor output / the "What to do" line.
+   **Cause found (KK's doctor output):** `"aɪ" is not a single codepoint … Phonemes must be one
+   codepoint (phoneme id map)`, exit -6: KK's voice `.onnx.json` files are newer than the Piper
+   program (old C++ Piper rejects multi-letter phoneme keys). Fix: `_piper_args()` gives Piper
+   `--config ~/piper/fixed_configs/<voice>.onnx.json`, a copy without those keys (old Piper never
+   produces them); the original file is untouched. The doctor tests the same way. The fake rig now
+   copies this situation (`fake_mode` = `codepoint` by default). **Not yet confirmed on the Pi.**
+   KK's Pi showed `throttled=0x80000` = it got hot (soft temperature limit), not under-voltage
+   (the doctor now decodes the bits).
 2. **Mic tap/tap** (chat + Drive → Speak exactly), red Stop button, auto-stop after 20 s.
 3. **Touch driving:** real touch events (`bindPress`: touch → touch events, mouse/pen → pointer events),
    vibration tick, **Tap to go** mode (default on touch screens: tap = go, tap again/STOP = stop,
@@ -370,8 +377,9 @@ runs), fake Piper can be broken at run time (`$W/fake_mode`), fake llama saves t
 
 ## 8. Known problems / honest limits
 
-* **Natural voice on the real Pi FAILS (KK, session 7), cause unknown.** Ask for the output of
-  `python3 ~/brightly_voice_test.py --play` and the "What to do" line in Settings → Voice.
+* **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
+  §7c.1), fix pushed, **not yet confirmed on the Pi**. If it still fails: doctor output again.
+* The Pi reached its soft temperature limit (`0x80000`): heatsink / fan.
 * Touch driving failure on KK's device was not reproduced (works in emulation); retest with "Tap to go".
 * The supervisor call only reaches someone with the console open (no phone push yet).
 * **Tablet mic still failing for KK (session 4), cause unknown.** Check with Drive & talk → Mic
@@ -401,7 +409,8 @@ runs), fake Piper can be broken at run time (`$W/fake_mode`), fake llama saves t
 
 ## 9. Next session: to-do list (in this order)
 
-1. KK's voice doctor output → fix the natural voice on the Pi.
+1. Confirm the natural voice works on the Pi after the update (doctor: "works with the cleaned voice
+   settings"; Settings → Test the voice).
 2. KK's results of the fresh test list (74 checks; especially touch driving, mic tap/tap, supervisor
    call from the tablet, Conversations, "moves only when asked" with the real AI).
 3. Anything KK wants changed in the dashboard.
