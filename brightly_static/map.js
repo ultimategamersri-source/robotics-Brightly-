@@ -10,7 +10,7 @@ export function initMap({ api, toast, esc, $, dur }) {
   let drag = null, poseMode = false, three = null, threeLoading = null, hover = null;
   const T = { s: 1, ox: 0, oy: 0, dpr: 1, W: 0, H: 0 };
   const mapNow = () => E || M;
-  const css = (v) => getComputedStyle(document.body).getPropertyValue(v).trim();
+  const css = (v) => getComputedStyle(stage).getPropertyValue(v).trim();   // the map stage is always dark
   const angDiff = (a, b) => ((b - a + 540) % 360) - 180;
   const compass = (h) => ['east (right on the map)', 'south-east', 'south (down)', 'south-west', 'west (left)', 'north-west', 'north (up)', 'north-east'][Math.round(((h % 360) + 360) % 360 / 45) % 8];
 

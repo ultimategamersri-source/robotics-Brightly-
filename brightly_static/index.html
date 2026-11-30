@@ -1,37 +1,53 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="navy">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#070d1a">
+<meta name="theme-color" content="#26365f">
 <title>Brightly Console</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='6' width='26' height='22' rx='8' fill='%230b1426' stroke='%2322d3c5' stroke-width='2.5'/%3E%3Crect x='9' y='13' width='5' height='7' rx='2.5' fill='%2322d3c5'/%3E%3Crect x='18' y='13' width='5' height='7' rx='2.5' fill='%2322d3c5'/%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="/static/brightly-icon.png">
+<link rel="apple-touch-icon" href="/static/brightly-icon.png">
+<script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
 <link rel="stylesheet" href="/static/app.css">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
-<header class="top">
-  <a href="#home" class="brand" title="Home">
-    <span class="logo" id="logoface" aria-hidden="true"></span>
-    <span class="brandtext"><b id="pagetitle">Brightly</b><small id="pagesub">robot console</small></span>
+<!-- ═══════════ LEFT: page tabs ═══════════ -->
+<aside class="side" id="side" aria-label="Pages">
+  <a href="#home" class="brand" title="Dashboard">
+    <img class="brandimg" src="/static/brightly-avatar.webp" alt="" width="44" height="44">
+    <span class="brandtext"><b>Brightly</b><small>ROVER-1 console</small></span>
   </a>
-  <nav class="crumbs" aria-label="Pages">
-    <a href="#home" data-nav="home"><i data-icon="home"></i><span>Home</span></a>
-    <a href="#drive" data-nav="drive"><i data-icon="drive"></i><span>Drive &amp; talk</span></a>
-    <a href="#map" data-nav="map"><i data-icon="map"></i><span>Map</span></a>
+  <nav class="crumbs">
+    <a href="#home" data-nav="home"><i data-icon="home"></i><span>Dashboard</span></a>
+    <a href="#drive" data-nav="drive"><i data-icon="drive"></i><span>Drive</span></a>
+    <a href="#map" data-nav="map"><i data-icon="map"></i><span>Map &amp; guide</span></a>
     <a href="#teach" data-nav="teach"><i data-icon="teach"></i><span>Teach</span></a>
     <a href="#scan" data-nav="scan"><i data-icon="scan"></i><span>Look around</span></a>
     <a href="#health" data-nav="health"><i data-icon="health"></i><span>Health</span></a>
     <a href="#logs" data-nav="logs"><i data-icon="logs"></i><span>Logs</span><span id="lbadge2" class="badge" hidden>0</span></a>
     <a href="#settings" data-nav="settings"><i data-icon="settings"></i><span>Settings</span></a>
-    <a href="#help" data-nav="help"><i data-icon="help"></i><span>Checks</span></a>
+    <a href="#help" data-nav="help"><i data-icon="help"></i><span>Checks &amp; help</span></a>
   </nav>
+  <div class="sidefoot">
+    <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
+    <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
+  </div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
+
+<!-- ═══════════ MIDDLE: top bar + pages ═══════════ -->
+<div class="shell">
+<header class="top">
+  <button type="button" class="iconbtn menubtn" id="menubtn" aria-label="Open the page list"><i data-icon="menu"></i></button>
+  <div class="titles"><b id="pagetitle">Dashboard</b><small id="pagesub">robot console</small></div>
   <div class="controls">
     <div class="seg" id="modes" role="group" aria-label="Robot mode">
       <button data-mode="standby" title="Answers questions and guides people"><b>Standby</b><small>helps &amp; guides</small></button>
       <button data-mode="crisis" title="Rescue operations"><b>Crisis</b><small>rescue</small></button>
     </div>
     <button id="power" class="power" title="Switch the robot on or off"><span class="dot"></span><span id="powertext">ON</span></button>
+    <button type="button" id="chatbtn" class="chatbtn" title="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="26" height="26"><span>Chat</span></button>
   </div>
   <div class="pills">
     <span id="link" class="pill">connecting…</span>
@@ -44,60 +60,74 @@
 <div id="banners"></div>
 
 <main>
-<!-- ═══════════ HOME ═══════════ -->
+<!-- ═══════════ HOME (dashboard) ═══════════ -->
 <section class="page" data-page="home">
-  <div class="homegrid">
-    <div class="card hero">
-      <div class="herofacebox">
-        <div class="heroface" id="heroface"></div>
-        <div class="facestate"><span class="live-dot"></span><span id="facestate">Connecting…</span></div>
+  <div class="kpis" id="kpis">
+    <div class="kpi navy"><span class="kl"><i data-icon="people"></i>People</span><b id="k-people">–</b><small id="k-people-s">known by face</small><a class="kact" href="#teach/people" title="Introduce someone" aria-label="Introduce someone"><i data-icon="plus"></i></a></div>
+    <div class="kpi navy"><span class="kl"><i data-icon="chat"></i>Talks today</span><b id="k-heard">–</b><small id="k-heard-s">things heard</small><button type="button" class="kact" data-openchat title="Talk to Brightly" aria-label="Talk to Brightly"><i data-icon="send"></i></button></div>
+    <div class="kpi navy"><span class="kl"><i data-icon="teach"></i>Facts</span><b id="k-facts">–</b><small id="k-facts-s">long-term memory</small><a class="kact" href="#teach" title="Teach a new fact" aria-label="Teach a new fact"><i data-icon="plus"></i></a></div>
+    <div class="kpi navy"><span class="kl"><i data-icon="map"></i>Places</span><b id="k-places">–</b><small id="k-places-s">on the map</small><a class="kact" href="#map" title="Take someone to a place" aria-label="Take someone to a place"><i data-icon="arrow"></i></a></div>
+  </div>
+
+  <div class="homemain">
+    <div class="card homecam navy">
+      <div class="camhead">
+        <b class="camtitle"><i data-icon="eye"></i> What Brightly sees</b>
+        <span class="spacer"></span>
+        <span class="tag dark" id="camfps"></span>
+        <button id="homecampause" class="ghost small onnavy" title="Pause the camera on this screen (saves the robot's CPU)">Pause</button>
+        <a class="btn small onnavy" href="#drive">Drive</a>
       </div>
-      <div class="profile">
-        <p class="eyebrow" id="pmodel">ROVER-1 · service &amp; rescue robot</p>
-        <h1 id="herotitle">Hello, I am Brightly</h1>
-        <p id="herotext" class="lead">One moment.</p>
-        <div class="stats" id="pstats"></div>
-        <div id="herofacts" class="facts"></div>
-      </div>
-    </div>
-    <div class="card homecam">
-      <div class="camwrap">
+      <div class="camwrap big">
         <img id="homecam" alt="What the robot's camera sees">
         <div id="homecammsg" class="cammsg">Starting the camera…</div>
         <span class="livebadge" id="homelive" hidden>LIVE</span>
         <div class="camwho" id="camwho" hidden></div>
       </div>
-      <div class="camfoot">
-        <b class="camtitle"><i data-icon="eye"></i> What Brightly sees</b>
-        <span class="spacer"></span>
-        <button id="homecampause" class="ghost small" title="Pause the camera on this screen (saves the robot's CPU)">Pause</button>
-        <a class="btn small" href="#drive">Drive &amp; talk</a>
-      </div>
+    </div>
+    <div class="card statuscard">
+      <h2 style="margin:0">Robot status</h2>
+      <p class="hint" id="statuscount" style="margin:4px 0 0"></p>
+      <div class="statusbar" id="statusbar" aria-hidden="true"></div>
+      <ul class="checkrows" id="herofacts"></ul>
     </div>
   </div>
-  <div class="tiles">
-    <a class="tile" href="#drive"><i data-icon="drive" class="ico"></i><b>Drive &amp; talk</b><small>Camera, move it, tell it what to do</small></a>
-    <a class="tile" href="#map"><i data-icon="map" class="ico"></i><b>Map &amp; guide</b><small>Where it is · take people to rooms</small></a>
-    <a class="tile" href="#teach"><i data-icon="teach" class="ico"></i><b>Teach</b><small>What it knows · how it talks · people</small></a>
-    <a class="tile" href="#scan"><i data-icon="scan" class="ico"></i><b>Look around</b><small>Camera servos scan the surroundings</small></a>
-    <a class="tile" href="#health"><i data-icon="health" class="ico"></i><b>Health</b><small>Power, sensors, voice, Wi-Fi</small></a>
-    <a class="tile" href="#logs"><i data-icon="logs" class="ico"></i><b>Logs</b><small>Everything it heard, said, saw and did<span id="lbadge" class="badge" hidden>0</span></small></a>
-    <a class="tile" href="#settings"><i data-icon="settings" class="ico"></i><b>Settings</b><small>Voice, tablet ears, servos, crisis</small></a>
-    <a class="tile" href="#help"><i data-icon="help" class="ico"></i><b>Checks &amp; help</b><small>Test list and setup guides</small></a>
-    <a class="tile accent" href="/ears"><i data-icon="ear" class="ico"></i><b>Tablet ears</b><small>Open this on the tablet on the robot</small></a>
+
+  <div class="homerow">
+    <div class="card navy actcard">
+      <div class="row wrap"><h2 style="margin:0">Activity today</h2><span class="spacer"></span><span class="legend" id="actlegend"></span></div>
+      <div class="actchart" id="actchart"></div>
+      <details class="numbers"><summary>Show the numbers</summary><div id="acttable"></div></details>
+    </div>
+    <div class="card vitals">
+      <div class="row"><h2 style="margin:0">CPU temperature</h2><span class="spacer"></span><b class="bignum" id="v-temp">–</b></div>
+      <div class="spark" id="v-chart"></div>
+      <div class="minis"><span><small>Load</small><b id="v-load">–</b></span><span><small>RAM</small><b id="v-ram">–</b></span><span><small>Wi-Fi</small><b id="v-wifi">–</b></span><span><small>Running</small><b id="v-up">–</b></span></div>
+      <p class="hint" id="herotext"></p>
+    </div>
   </div>
-  <div class="card tip">
-    <h2>New here? Try these</h2>
-    <ol class="steps">
-      <li><a href="#drive">Drive &amp; talk</a>: tap a "Try saying" example, like <i>take me to the library</i>.</li>
-      <li><a href="#teach/people">Teach → People</a>: introduce yourself, so Brightly greets you by name.</li>
-      <li><a href="#scan">Look around</a>: let it scan the room with its camera and describe it.</li>
-      <li><a href="#help">Checks &amp; help</a>: go through the test list and tick what works.</li>
-    </ol>
+
+  <div class="homerow">
+    <div class="card recent">
+      <div class="row"><h2 style="margin:0">Recent activity</h2><span class="spacer"></span><a href="#logs" class="seeall">See all <i data-icon="arrow"></i></a></div>
+      <ul class="feed" id="feed"><li class="empty">Nothing yet today.</li></ul>
+    </div>
+    <div class="card peoplecard">
+      <div class="row"><h2 style="margin:0">People it knows</h2><span class="spacer"></span><a href="#teach/people" class="seeall">Add <i data-icon="plus"></i></a></div>
+      <ul class="plist" id="homepeople"><li class="empty">…</li></ul>
+    </div>
+  </div>
+
+  <div class="tipbar" id="tipbar">
+    <i data-icon="spark"></i>
+    <span><b>New here?</b> Introduce yourself in Teach → People so Brightly greets you by name, then ask it something in the chat.</span>
+    <span class="spacer"></span>
+    <a class="btn small primary" href="#teach/people">Introduce yourself</a>
+    <a class="btn small ghost" href="#help">Test list</a>
   </div>
 </section>
 
-<!-- ═══════════ DRIVE & TALK ═══════════ -->
+<!-- ═══════════ DRIVE ═══════════ -->
 <section class="page" data-page="drive" hidden>
   <div class="grid2">
     <div class="col">
@@ -113,23 +143,10 @@
           <span id="lookres" class="muted"></span>
         </div>
       </div>
-      <div class="card talkcard">
-        <div class="row wrap">
-          <h2 style="margin:0">Talk to Brightly</h2><span class="spacer"></span>
-          <div class="seg small" id="talkmode"><button data-tm="ask" class="on" title="The robot thinks and answers">Ask</button><button data-tm="say" title="The robot says your words exactly">Say exactly</button></div>
-        </div>
-        <form class="talkrow" id="insf">
-          <button type="button" id="mic" class="mic" title="Hold to talk"><i data-icon="mic"></i><span>Hold to talk</span></button>
-          <input type="text" id="ins" maxlength="300" placeholder="Ask or tell it something…" autocomplete="off" aria-label="Message">
-          <button class="primary" aria-label="Send"><i data-icon="send"></i></button>
-        </form>
-        <p id="insres" class="note">It goes to the robot's brain, as if you said it to the robot.</p>
-        <div class="chips" id="trychips"></div>
-      </div>
       <div class="card">
-        <div class="row wrap"><h2 style="margin:0">This conversation <small>(short-term memory)</small></h2><span class="spacer"></span><button id="sessclear" class="ghost small">Forget it</button></div>
-        <div id="bubbles" class="bubbles"></div>
-        <p id="sessinfo" class="hint"></p>
+        <h2>Obstacle sensors</h2>
+        <canvas id="radar" width="320" height="170"></canvas>
+        <p id="sonartext" class="hint">Waiting for the sensors…</p>
       </div>
     </div>
     <div class="col">
@@ -145,11 +162,7 @@
         <p id="driveres" class="note center">Ready.</p>
         <p class="hint center">Keyboard: W A S D or arrows · Space = stop</p>
       </div>
-      <div class="card">
-        <h2>Obstacle sensors</h2>
-        <canvas id="radar" width="320" height="170"></canvas>
-        <p id="sonartext" class="hint">Waiting for the sensors…</p>
-      </div>
+      <button type="button" class="card talkhint" data-openchat><img src="/static/brightly-avatar.webp" alt="" width="40" height="40"><span><b>Talk to Brightly</b><small>Ask, give orders, or make it say exact words: the chat is on the right.</small></span></button>
       <details class="card">
         <summary><b>What the Arduino says</b></summary>
         <ul id="replies" class="replies"><li>…</li></ul>
@@ -488,6 +501,36 @@
   </div>
 </section>
 </main>
+</div>
+
+<!-- ═══════════ RIGHT: chat with Brightly ═══════════ -->
+<aside class="chat" id="chat" aria-label="Chat with Brightly">
+  <div class="chathead">
+    <div class="avatar" id="chatavatar" data-state="offline"><img src="/static/brightly-avatar.webp" alt="Brightly" width="48" height="48"><span class="ring"></span></div>
+    <div class="grow">
+      <b class="chatname">Brightly <span class="aitag">AI</span></b>
+      <small class="facestate" id="facestate">Connecting…</small>
+    </div>
+    <button type="button" class="iconbtn" id="sessclear" title="Start a new conversation (forgets this one; long-term facts stay)" aria-label="New conversation"><i data-icon="refresh"></i></button>
+    <button type="button" class="iconbtn" id="chatclose" title="Hide the chat" aria-label="Hide the chat"><i data-icon="close"></i></button>
+  </div>
+  <div class="chatmode">
+    <div class="seg small" id="talkmode"><button data-tm="ask" class="on" title="The robot thinks and answers">Ask</button><button data-tm="say" title="The robot says your words exactly">Say exactly</button></div>
+    <span id="sessinfo" class="hint"></span>
+  </div>
+  <div id="bubbles" class="bubbles chatlog" aria-live="polite"></div>
+  <div class="suggest">
+    <span class="suglabel">Suggested</span>
+    <div class="chips" id="trychips"></div>
+  </div>
+  <form class="talkrow" id="insf">
+    <button type="button" id="mic" class="mic" title="Hold to talk"><i data-icon="mic"></i><span>Hold</span></button>
+    <input type="text" id="ins" maxlength="300" placeholder="Ask Brightly something…" autocomplete="off" aria-label="Message">
+    <button class="primary" aria-label="Send"><i data-icon="send"></i></button>
+  </form>
+  <p id="insres" class="note">It goes to the robot's brain, as if you said it to the robot.</p>
+</aside>
+<button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/static/app.js"></script>
 </body>

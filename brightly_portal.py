@@ -78,7 +78,8 @@ STATIC_DIR = next((d for d in (os.environ.get('BRIGHTLY_STATIC', ''),
                                os.path.expanduser('~/brightly_static')) if d and os.path.isdir(d)), None)
 CONTENT_TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
-                 '.png': 'image/png', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8'}
+                 '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+                 '.txt': 'text/plain; charset=utf-8'}
 
 
 def log(msg):

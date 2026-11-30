@@ -6,7 +6,7 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 checks = json.load(open(os.path.join(root, 'brightly_static', 'checks.json'), encoding='utf-8'))
 out = ['# Brightly test sheet', '',
        'Go through these on the real robot and tick what works. The same list is in the portal',
-       '(Home → Checks & help), where the results are saved on the robot.', '',
+       '(page tabs → Checks & help), where the results are saved on the robot.', '',
        'Before you start: robot started with `~/start_rover.sh`, console open at `http://<pi-ip>:8000`,',
        '**wheels lifted** for the driving tests unless a test says "on the floor".', '']
 group, n = None, 0

@@ -300,7 +300,12 @@ class Scanner:
             self.progress = ''
 
     def _photo(self, folder, name):
-        src = self.capture()
+        src = None
+        for attempt in range(3):            # a camera that is (re)starting can miss one picture
+            src = self.capture()
+            if src and os.path.isfile(src):
+                break
+            time.sleep(0.5)
         if not src or not os.path.isfile(src):
             raise RuntimeError('the camera gave no picture')
         dst = os.path.join(folder, name)

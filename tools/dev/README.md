@@ -35,8 +35,17 @@ Portal: http://localhost:8830 (any user name, password `pw`). Work folder `W=/tm
 cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/smoke.js . && node smoke.js
 ```
 `smoke.js` (Playwright, preinstalled Chromium) opens every page, talks, wiggles the servos, runs a
-look-around, opens `/ears` with Chromium's fake microphone and prints `ERRORS: none` when the
-pages have no script errors. Screenshots: `s_home.png`, `s_settings.png`, `s_scan.png`, `s_ears.png`.
+look-around, opens `/ears` with Chromium's fake microphone, checks the phone layout (375 px: chat and page
+drawers) and prints `ERRORS: none` when the pages have no script errors. Screenshots: `s_home.png`,
+`s_settings.png`, `s_scan.png`, `s_ears.png`, `s_phone.png`.
+
+`scenarios.js` checks whole stories (prints `FAILED: none` when all pass; screenshots `c_*.png`):
+crisis colours in both looks, adding a person in the browser (needs a photo with one face), "who am
+I?", forget, tablet ears Stop ↔ Settings ↔ reload, power OFF on the chat + ears page, the offline
+banner (it stops and restarts `fake_llama.py`):
+```bash
+cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/scenarios.js . && FACE_JPG=/path/face.jpg REPO=~/robotics-Brightly- node scenarios.js
+```
 
 Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
 `echo /path/face.jpg > /tmp/brightly_fake/camsrc` (a face in view),
