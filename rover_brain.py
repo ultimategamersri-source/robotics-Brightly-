@@ -1942,6 +1942,14 @@ def help_status():
 
 def help_action(action):
     """Console buttons: 'answer' (the operator takes over: the robot says so), 'done' (closed)."""
+    if action == 'call':                   # the "Call a person" button on the robot's tablet
+        _call_supervisor('(pressed "Call a person" on the tablet)', 'tablet')
+        line = "Of course. I am calling my supervisor, who will speak to you through me in a moment."
+        speak(line)
+        print(f"ROVER-1: {line}")
+        _note({'user': '(pressed "Call a person")', 'bot': line, 't': round(time.time()), 'source': 'tablet',
+               'who': 'visitor', 'help': True})
+        return dict(help_status(), ok=True)
     if action == 'answer' and _HELP['open']:
         _HELP['state'] = 'answering'
         line = 'My supervisor is listening now. Please go ahead.'

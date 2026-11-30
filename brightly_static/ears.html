@@ -30,6 +30,9 @@ button.off{background:#1b2a48;color:var(--text)}
 .help.on{display:block}.help ol{padding-left:20px;margin:8px 0}.help code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all;font-size:14px}
 #tap{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:9;font-size:24px;font-weight:700;padding:30px;text-align:center}
 #tap.on{display:flex}
+button.call{background:#f47230;color:#fff;font-size:22px;padding:18px 34px;margin-bottom:6px}
+button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
+@keyframes callpulse{to{background:#c2410c}}
 </style></head><body>
 <div id="tap">Tap anywhere to start listening</div>
 <main>
@@ -47,6 +50,8 @@ button.off{background:#1b2a48;color:var(--text)}
   </ol>
   <span class="hint">Why: browsers only allow microphones on "secure" pages. This tells Chrome to trust only your robot's address on your own network. If the Pi's address ever changes, update the box.</span>
 </div>
+<button id="callbtn" class="call">🙋 Call a person</button>
+<p id="callstate" class="cap"></p>
 <button id="toggle">Start listening</button>
 <div class="meter"><div id="lvl"></div><div id="thr"></div></div>
 <div class="opts">
@@ -180,6 +185,10 @@ function watchdog() {                    // mic lost (another app, a call, the t
   if (!running()) openMic();
 }
 setInterval(watchdog, 2500);
+$('callbtn').onclick = async () => {
+  $('callbtn').textContent = '🙋 Calling a person…'; $('callbtn').classList.add('calling');
+  try { await fetch('/api/help', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ action: 'call' }) }); } catch {}
+};
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); watchdog(); } });
 async function poll() {
   try {
@@ -191,6 +200,10 @@ async function poll() {
     document.body.classList.toggle('crisis', mode === 'crisis');
     $('mode').textContent = mode === 'crisis' ? 'crisis mode · rescue' : 'standby mode';
     if (document.activeElement !== $('all')) $('all').checked = r.answer_all !== false;
+    const h = r.help || '';
+    $('callbtn').classList.toggle('calling', h === 'calling');
+    $('callbtn').textContent = h === 'calling' ? '🙋 Calling a person…' : h === 'answering' ? '🙋 A person is listening' : '🙋 Call a person';
+    $('callstate').textContent = h === 'calling' ? 'Please wait: my supervisor will speak to you through me.' : h === 'answering' ? 'Go ahead and speak: my supervisor hears you.' : '';
     const serverWant = r.listen !== false;
     if (want === null || (serverWant !== want && Date.now() - lastLocal > 3000)) setWant(serverWant, false);   // follows the console switch too
   } catch {

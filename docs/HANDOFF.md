@@ -373,6 +373,15 @@ emulated touch phone, voice failure → "What to do" → comes back, stories don
 smoke.js no script errors. Fake rig fixes: fake whisper model is now > 1 MB (speech-to-text really
 runs), fake Piper can be broken at run time (`$W/fake_mode`), fake llama saves the last prompt.
 
+**Session 7, later:** KK said the mic button / Drive card / supervisor call weren't changed. They
+were in the installed version (the doctor output proved it was installed), so most likely the
+browser showed a cached old console. Now: page files are sent with `Cache-Control: no-store`,
+`app.js?v=5.3`, and a **"console v5.3 · session 7"** label at the bottom of the page tabs to check.
+Added: tablet ears **🙋 Call a person** button (POST `/api/help {action:'call'}`; `/api/busy` has
+`help`), "I need assistance / I need help / customer service" also call; answering banner has a
+**🎤 Speak** button (tap/tap, robot says the operator's words). KK's servos: **Tower Pro SG90 (180°
+tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scenarios.js 61/61.
+
 ---
 
 ## 8. Known problems / honest limits

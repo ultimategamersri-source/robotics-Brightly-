@@ -117,6 +117,18 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   await p.click('[data-act=helpdone]');
   check('supervisor: Done closes it', await until(async () => !(await get('help')).open));
 
+  // 6b the "Call a person" button on the tablet, and "I need assistance"
+  const ce = await page('ears'); await ce.waitForTimeout(1500);
+  await ce.click('#callbtn');
+  check('call button: console rings', await until(async () => (await p.textContent('#banners')).includes('asks for the supervisor')));
+  check('call button: tablet shows calling', await until(async () => (await ce.textContent('#callbtn')).includes('Calling')));
+  await p.click('[data-act=helpanswer]');
+  check('call button: operator gets a Speak button', await until(async () => p.isVisible('[data-act=helpmic]')));
+  check('call button: tablet shows a person is listening', await until(async () => (await ce.textContent('#callbtn')).includes('listening')));
+  await p.click('[data-act=helpdone]'); await ce.close();
+  check('assistance: "I need assistance" calls too', /calling|called my supervisor/.test((await post('instruct', { text: 'I need assistance', source: 'tablet' })).reply || ''));
+  await post('help', { action: 'done' });
+
   // 7 conversations + who said what for the AI
   await post('instruct', { text: 'please greet the visitor', source: 'portal text' });
   await post('instruct', { text: 'tell me a joke', source: 'tablet' });

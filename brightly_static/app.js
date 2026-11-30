@@ -162,7 +162,7 @@ function banners(s) {
   const out = [];
   const hp = s?.help;
   if (hp?.open) out.push(hp.state === 'answering'
-    ? `<div class="banner help answering">🙋 You are answering the visitor. Type in the chat (Say exactly) or use Drive → Speak exactly. <button data-act="helpdone">Done</button></div>`
+    ? `<div class="banner help answering">🙋 You are talking to the visitor through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
     : `<div class="banner help">🙋 <b>Someone asks for the supervisor:</b> <q>${esc(hp.text)}</q> <small>(${esc(hp.how)}, ${dur(hp.age_s)} ago)</small> <button class="primary" data-act="helpanswer">Answer</button><button data-act="helpdone">Done</button></div>`);
   helpAlarm(hp);
   if (reconnect) out.push(`<div class="banner info">${esc(reconnect)} <button data-act="showlogs">Show in Logs</button><button data-act="hidere" aria-label="Hide">✕</button></div>`);
@@ -185,6 +185,7 @@ $('banners').onclick = async (e) => {
   if (a === 'hidere') { reconnect = null; banners(ST); }
   if (a === 'helpanswer') { const r = await api('help', { action: 'answer' }); if (r.ok === false) return toast(r.error, true);
     setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the visitor…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
+  if (a === 'helpmic') { setChat(true); setTalkMode('say'); if (rec || recBusy) micStop(); else micStart('chat'); return; }
   if (a === 'helpdone') { const r = await api('help', { action: 'done' }); if (r.ok === false) return toast(r.error, true); setTalkMode('ask'); toast('Supervisor call closed'); }
 };
 // a ringing sound + the tab title until someone presses Answer or Done

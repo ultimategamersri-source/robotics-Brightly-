@@ -129,7 +129,12 @@ Or move everything to the Mega (more pins and interrupts).
 it (straight ahead / floor). "Look around" takes 8 photos round the robot + one of the floor,
 finds things and people in them, and the vision AI describes the place out loud.
 
-**Connect** (each servo has 3 wires: brown/black = minus, red = plus, orange/yellow/white = signal):
+**KK's servos:** Tower Pro micro servos: **SG90 (180°)** for the camera angle (tilt) and the **Tower Pro
+360° micro servo** (SG90-360 / MG90S-360) for turning. The software is set up for them (180°: 0.5–2.4 ms;
+360°: 1.5 ms = stop). Micro servos are light: keep the camera + mount small, about 20–30 g at most.
+Each pulls up to ~0.7 A when it starts or is blocked, so 4×AA (or a 5 V 2 A buck) is enough for both.
+
+**Connect** (Tower Pro wires: **brown** = minus, **red** = +5 V, **orange** = signal):
 * 360° servo signal → Pi **header pin 32 (GPIO12)**
 * 180° servo signal → Pi **header pin 33 (GPIO13)**
 * Both servos' red + black → their **own 5–6 V supply**: 4×AA batteries, or a 5 V buck converter
