@@ -17,6 +17,8 @@ is written to stderr as one line starting with "VISION:" so rover_brain can show
 
 Frame source, in this order:
     --image PATH                  a JPEG file you pass in
+    --images P1 P2 ...            several photos in one go (the look-around scan); prints
+                                  {"P1": [...], "P2": [...]} so the model loads only once
     /dev/shm/brightly_frame.jpg   the support portal's live frame, if under 3 s old
                                   (the portal holds the camera, so rpicam-still can't)
     rpicam-still                  otherwise
@@ -118,16 +120,35 @@ def fix_person_confusion(results):
     return [r for r in results if r['label'] not in PERSON_CONFUSION]
 
 
+def detect_one(interpreter, labels, img, model_w, model_h):
+    img_resized = img.resize((model_w, model_h), Image.LANCZOS)
+    common.set_input(interpreter, img_resized)
+    interpreter.invoke()
+    objs = detect.get_objects(interpreter, score_threshold=THRESHOLD)
+    results, seen = [], set()
+    for obj in objs[:8]:
+        label = labels.get(obj.id, f'object_{obj.id}')
+        if label == 'person' and obj.score < PERSON_MIN:
+            continue
+        if label not in seen:
+            results.append({'label': label, 'score': round(obj.score, 2)})
+            seen.add(label)
+        if len(results) >= 5:
+            break
+    return fix_person_confusion(results)
+
+
 def main():
     # Check files exist
     image_path = None
     if '--image' in sys.argv:
         i = sys.argv.index('--image')
         image_path = sys.argv[i + 1] if i + 1 < len(sys.argv) else None
+    many = sys.argv[sys.argv.index('--images') + 1:] if '--images' in sys.argv else None
 
     if not os.path.isfile(MODEL_PATH) or not os.path.isfile(LABELS_PATH):
         why(f"model or labels missing: {MODEL_PATH} / {LABELS_PATH}")
-        print('[]')
+        print('{}' if many is not None else '[]')
         return
 
     labels = load_labels(LABELS_PATH)
@@ -139,7 +160,15 @@ def main():
         model_w, model_h = common.input_size(interpreter)
     except Exception as e:
         why(f"Coral Edge TPU not available (is it plugged into a blue USB 3 port?): {e}")
-        print('[]')
+        print('{}' if many is not None else '[]')
+        return
+
+    if many is not None:
+        out = {}
+        for path in many:
+            img = load_jpeg(path)
+            out[path] = detect_one(interpreter, labels, img, model_w, model_h) if img is not None else []
+        print(json.dumps(out))
         return
 
     # Capture frame
@@ -148,27 +177,8 @@ def main():
         print('[]')
         return
 
-    # Resize and infer
-    img_resized = img.resize((model_w, model_h), Image.LANCZOS)
-    common.set_input(interpreter, img_resized)
-    interpreter.invoke()
-    objs = detect.get_objects(interpreter, score_threshold=THRESHOLD)
-
-    # Build results (deduplicated, top 5)
-    results = []
-    seen = set()
-    for obj in objs[:8]:
-        label = labels.get(obj.id, f'object_{obj.id}')
-        if label == 'person' and obj.score < PERSON_MIN:
-            continue
-        if label not in seen:
-            results.append({'label': label, 'score': round(obj.score, 2)})
-            seen.add(label)
-        if len(results) >= 5:
-            break
-
-    # Fix person/animal confusion
-    results = fix_person_confusion(results)
+    # Resize, infer, deduplicate (top 5), fix person/animal confusion
+    results = detect_one(interpreter, labels, img, model_w, model_h)
     if not results:
         why(f"camera and Coral worked; nothing recognised above {int(THRESHOLD*100)}% confidence")
 

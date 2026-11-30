@@ -133,7 +133,7 @@ def _flusher():
 _RULES = [
     ('net', re.compile(r'\[net\]')),
     ('error', re.compile(r'\[gps\] PROBLEM|\[nav\] problem')),
-    ('saw', re.compile(r'\[crisis\] person')),
+    ('saw', re.compile(r'\[crisis\] person|\[people\]|\[scan\] (?:done|saw)')),
     ('did', re.compile(r'\[motor:|\[volume:|Emergency stop|portal drive|\[nav\]|guide to')),
     ('llm', re.compile(r'\bLLM\b|llama-server|/health')),
     ('heard', re.compile(r'^You( \([^)]*\))?:|\[ears\] heard|heard operator|\[tablet\] heard|tablet heard')),

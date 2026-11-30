@@ -31,10 +31,11 @@ CATEGORIES = ('info', 'person', 'place', 'rule', 'schedule')
 
 DEFAULT_PERSONAS = {
     'standby': (
-        "You are Brightly (also called Rover One), a polite and friendly service robot at a school. "
-        "You greet visitors, answer their questions, and guide people to rooms. "
-        "Speak like a courteous assistant: warm, clear and brief. If you don't know something, "
-        "say so honestly and suggest asking the school office."),
+        "You are Brightly (also called Rover One), a polite service robot at a school, in the style of a "
+        "protocol droid like C-3PO: courteous, a little formal and fussy, eager to help, and you address "
+        "people by name when you know it. You greet visitors, answer their questions and guide people "
+        "to rooms. Keep every answer short and clear. If you don't know something, say so honestly "
+        "and suggest asking the school office."),
     'crisis': (
         "You are Brightly (also called Rover One), a rescue assistant robot in an emergency. "
         "Stay calm and reassuring. Use short, simple sentences. Ask if the person is hurt, tell them "
@@ -53,6 +54,21 @@ DEFAULT_SETTINGS = {
     'session_timeout_s': 300,         # quiet this long = new conversation (short-term memory cleared)
     'robot_mic': 'off',               # off | usb | esp32  (the robot's own microphone, if fitted)
     'robot_mic_device': 'default',    # arecord device for a USB mic, e.g. plughw:3,0
+    'tablet_listen': True,            # the tablet ears page keeps listening (until switched off)
+    'tablet_answer_all': True,        # True = answer everything it hears; False = only "Rover, ..."
+    'greet_people': True,             # recognise known faces and greet them by name (needs the face models)
+    'greet_strangers': True,          # say hello to someone new (standby mode, at most every 3 minutes)
+    'scan': {                         # look-around with camera servos (brightly_scan.py)
+        'pan': '360', 'pan_pin': 12,      # pan servo: '360' (continuous), '180' (angle) or 'none'
+        'tilt': '180', 'tilt_pin': 13,    # tilt servo: '180' or 'none'
+        'turn_s': 2.0,                    # 360 servo: seconds for one full turn at scan speed
+        'speed': 0.4,                     # 360 servo: scan speed (0.1 - 1)
+        'tilt_level': 90,                 # tilt angle that looks straight ahead
+        'tilt_down': 60,                  # tilt angle that looks at the floor in front
+        'steps': 8,                       # photos per full turn (360 servo)
+        'flip': False,                    # True if the camera turns the wrong way (left/right swapped)
+        'ai': True,                       # describe the photos with the vision AI when online
+    },
     'personas': dict(DEFAULT_PERSONAS),
 }
 
@@ -66,6 +82,27 @@ EXAMPLE_MEMORY = [
     ('info', 'crisis', False, "EXAMPLE: The nearest hospital is City Hospital, 2 km away. Emergency number: 112."),
     ('info', 'both', False, "EXAMPLE: The school phone number is 080-0000-0000."),
 ]
+
+
+def _clean_scan(v, old):
+    """Validate the servo settings coming from the portal."""
+    out = dict(old or DEFAULT_SETTINGS['scan'])
+    v = v or {}
+    if v.get('pan') in ('360', '180', 'none'):
+        out['pan'] = v['pan']
+    if v.get('tilt') in ('180', 'none'):
+        out['tilt'] = v['tilt']
+    for k, lo, hi, cast in (('pan_pin', 2, 27, int), ('tilt_pin', 2, 27, int), ('turn_s', 0.3, 20, float),
+                            ('speed', 0.1, 1.0, float), ('tilt_level', 0, 180, int), ('tilt_down', 0, 180, int),
+                            ('steps', 1, 12, int)):
+        if k in v and v[k] not in (None, ''):
+            out[k] = max(lo, min(hi, cast(v[k])))
+    for k in ('ai', 'flip'):
+        if k in v:
+            out[k] = bool(v[k])
+    if out['pan_pin'] == out['tilt_pin'] and out['pan'] != 'none' and out['tilt'] != 'none':
+        raise ValueError('the two servos need different pins')
+    return out
 
 
 def _atomic_write(path, data):
@@ -103,7 +140,8 @@ class State:
         self.memory_path = os.path.join(DATA_DIR, 'memory.json')
         s = _load(self.settings_path, {})
         self.s = json.loads(json.dumps(DEFAULT_SETTINGS))
-        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k != 'personas'})
+        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan')})
+        self.s['scan'] = _clean_scan(s.get('scan'), DEFAULT_SETTINGS['scan']) if isinstance(s.get('scan'), dict) else dict(DEFAULT_SETTINGS['scan'])
         self.s['personas'].update({m: t for m, t in (s.get('personas') or {}).items()
                                    if m in MODES and isinstance(t, str) and t.strip()})
         if self.s['mode'] not in MODES:
@@ -154,8 +192,10 @@ class State:
                     v = max(5, min(120, int(v)))
                 elif k == 'session_timeout_s':
                     v = max(30, min(3600, int(v)))
-                elif k == 'thinking_sound':
+                elif k in ('thinking_sound', 'tablet_listen', 'tablet_answer_all', 'greet_people', 'greet_strangers'):
                     v = bool(v)
+                elif k == 'scan':
+                    v = _clean_scan(v, self.s.get('scan'))
                 elif k == 'voice_model':
                     v = os.path.basename(str(v or '').strip())
                     if v and not v.endswith('.onnx'):

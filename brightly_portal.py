@@ -58,6 +58,9 @@ PORT = int(os.environ.get('PORTAL_PORT', '8000'))
 HTTPS_PORT = int(os.environ.get('PORTAL_HTTPS_PORT', '0'))   # off by default (self-made certificate confused the tablet)
 CERT_DIR = os.path.expanduser('~/.brightly')
 MAX_AUDIO_BYTES = 2_000_000      # about 60 s of 16 kHz mono
+# whisper sometimes "hears" these in plain noise; never answer them on their own
+PHANTOM_PHRASES = {'', 'you', 'thank you', 'thanks', 'thank you very much', 'thanks for watching', 'bye', 'okay',
+                   'the end', 'subtitles by the amaraorg community', 'music', 'applause', 'so'}
 CAM_W, CAM_H, CAM_FPS = 640, 480, 15
 CAM_QUALITY = int(os.environ.get('PORTAL_JPEG_QUALITY', '70'))
 FRAME_FILE = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
@@ -448,6 +451,8 @@ class Portal:
         self._hear_lock = threading.Lock()
         self.is_busy = is_busy or (lambda: False)   # True while the robot is talking
         self.tablet_last = None
+        self.tablet_seen = 0.0           # when the tablet ears page last checked in
+        self.tablet_state = None
         self.mode = mode
         self.camera = Camera()
         self.started = time.time()
@@ -520,10 +525,33 @@ class Portal:
             'instruct': self.instruct_fn is not None,
             'ears': self._ears_status(),
             'tablet_last': self.tablet_last,
+            'tablet': {'online': time.time() - getattr(self, 'tablet_seen', 0) < 5,
+                       'state': getattr(self, 'tablet_state', None),
+                       'seen_s': round(time.time() - self.tablet_seen, 1) if getattr(self, 'tablet_seen', 0) else None},
             'net': self._net_status(),
             'state': self._state_summary(),
+            'voice': self.extra['voice_status']() if self.extra.get('voice_status') else None,
             'gps': self._gps_summary(),
+            'people': self._people_summary(),
+            'scan': self._scan_summary(),
         }
+
+    @staticmethod
+    def _people_summary():
+        svc = _people()
+        if svc is None:
+            return None
+        names, unknown = svc.in_view(20)
+        return {'ready': svc.error is None and svc.proc is not None and svc.proc.poll() is None,
+                'error': svc.error, 'known': len(svc.names()), 'in_view': names, 'unknown_in_view': unknown}
+
+    @staticmethod
+    def _scan_summary():
+        sc = _scanner()
+        if sc is None:
+            return None
+        return {'busy': sc.busy, 'progress': sc.progress, 'rig': sc.rig.describe(),
+                'last': (sc.last or {}).get('id')}
 
     @staticmethod
     def _state_summary():
@@ -584,8 +612,9 @@ class Portal:
         st = _state()
         if st is not None and not st.power:
             return {'ok': True, 'ignored': 'robot is switched off'}
-        if self.is_busy():
-            return {'ok': True, 'ignored': 'robot was talking'}
+        think = self.extra.get('thinking')
+        if self.is_busy() or (think and think()):
+            return {'ok': True, 'ignored': 'robot was talking or thinking'}
         if not self._hear_lock.acquire(blocking=False):
             return {'ok': True, 'ignored': 'still working on the last sentence'}
         try:
@@ -596,7 +625,12 @@ class Portal:
             if not text:
                 return {'ok': True, 'ignored': 'nothing clear'}
             import brightly_ears
+            if re.sub(r'[^a-z ]', '', text.lower()).strip() in PHANTOM_PHRASES:
+                return {'ok': True, 'heard': text, 'ignored': 'only noise'}
             command = brightly_ears.strip_wake_word(text)
+            st = _state()
+            if command is None and (st is None or st.s.get('tablet_answer_all', True)):
+                command = text.strip()              # answer everything mode: no wake word needed
             self.tablet_last = {'t': time.time(), 'text': text, 'command': command}
             if command is None:
                 blog('heard', f'[tablet] heard (ignored, no wake word): {text}')
@@ -731,6 +765,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self._json(API_GET[path[5:]](self.portal, self._query()))
             except Exception as e:
                 self._json({'ok': False, 'error': f'{type(e).__name__}: {e}'}, 500)
+        elif path.startswith('/people/') or path.startswith('/scans/'):
+            self._image(path)
         elif path == '/stream.mjpg':
             self._stream()
         elif path == '/snapshot.jpg':
@@ -756,8 +792,17 @@ class PortalHandler(BaseHTTPRequestHandler):
                         'days': brightly_log.days(), 'events': brightly_log.get(day, since)})
         elif path == '/api/busy':
             st = _state()
-            self._json({'busy': bool(self.portal.is_busy()), 'power': st.power if st else True,
-                        'mode': st.mode if st else 'standby'})
+            think = self.portal.extra.get('thinking')
+            q = self._query()
+            if q.get('ears'):                    # the tablet page polls this: remember it is there
+                self.portal.tablet_seen = time.time()
+                self.portal.tablet_state = q.get('state', '')[:20]
+            ears_age = time.time() - getattr(self.portal, 'tablet_seen', 0)
+            self._json({'busy': bool(self.portal.is_busy()), 'thinking': bool(think and think()),
+                        'ears': self.portal.tablet_state if ears_age < 5 else None,
+                        'power': st.power if st else True, 'mode': st.mode if st else 'standby',
+                        'listen': st.s.get('tablet_listen', True) if st else True,
+                        'answer_all': st.s.get('tablet_answer_all', True) if st else True})
         elif path == '/api/status':
             self._json(self.portal.status())
         else:
@@ -839,6 +884,30 @@ class PortalHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _image(self, path):
+        """Face thumbnails (/people/<id>.jpg) and look-around photos (/scans/<scan id>/<view0.jpg>).
+        Only names the robot itself writes are accepted, so no other file can be read."""
+        full = None
+        parts = path.strip('/').split('/')
+        try:
+            if parts[0] == 'people' and len(parts) == 2 and parts[1].endswith('.jpg') and _people() is not None:
+                full = _people().thumb_path(parts[1][:-4])
+            elif parts[0] == 'scans' and len(parts) == 3:
+                import brightly_scan
+                full = brightly_scan.image_path(parts[1], parts[2])
+        except Exception:
+            full = None
+        if not full:
+            return self._json({'error': 'not found'}, 404)
+        with open(full, 'rb') as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/jpeg')
+        self.send_header('Cache-Control', 'max-age=3600' if parts[0] == 'scans' else 'no-cache')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _stream(self):
         cam = self.portal.camera
         cam.clients += 1
@@ -887,7 +956,9 @@ def _api_state(p, q):
 
 def _api_state_set(p, d):
     st = _need(_state, 'state')
-    changes = {k: d[k] for k in ('power', 'mode', 'voice_engine', 'crisis_scan', 'crisis_scan_s') if k in d}
+    # every setting is checked by brightly_state.update (unknown names are ignored);
+    # personalities have their own API (/api/prompt)
+    changes = {k: v for k, v in d.items() if k != 'personas'}
     applied = st.update(source='portal', **changes)
     if applied:
         blog('system', f'[portal] settings changed: {applied}')
@@ -934,7 +1005,46 @@ def _api_session_set(p, d):
 def _api_voices(p, q):
     voices = p.extra.get('voices')
     now = p.extra.get('voice_now')
-    return {'voices': voices() if voices else [], 'current': now() if now else None}
+    check = p.extra.get('voice_check')
+    names = voices() if voices else []
+    vdir = os.path.expanduser('~/piper/piper')
+    info = {n: (check(os.path.join(vdir, n))[1] if check else '') for n in names}
+    status = p.extra.get('voice_status')
+    return {'voices': names, 'problems': {n: w for n, w in info.items() if w},
+            'current': now() if now else None, 'status': status() if status else None}
+
+
+def _api_voice_test(p, d):
+    fn = p.extra.get('voice_test')
+    if not fn:
+        return {'ok': False, 'error': 'the brain is not running'}
+    return fn()
+
+
+def _api_profile(p, q):
+    st, nav = _state(), _nav()
+    heard = 0
+    try:
+        import brightly_log
+        heard = sum(1 for e in brightly_log.get(None, -1, 20000) if e['kind'] == 'heard')
+    except Exception:
+        pass
+    persona = st.persona() if st else ''
+    first = re.split(r'(?<=[.!?])\s', persona.strip(), 1)[0] if persona else ''
+    first = re.sub(r'^You are\b', 'I am', first)
+    first = re.sub(r'\byou\b', 'I', re.sub(r'\byour\b', 'my', first))
+    svc, sc = _people(), _scanner()
+    vs = p.extra['voice_status']() if p.extra.get('voice_status') else {}
+    up = _read('/proc/uptime').split()
+    return {'name': 'Brightly', 'model': 'ROVER-1 · Raspberry Pi 4 + Arduino Uno',
+            'mode': st.mode if st else 'standby', 'power': st.power if st else True,
+            'about': first, 'facts': sum(1 for m in (st.memory if st else []) if m.get('enabled', True)),
+            'places': len(nav.places()) if nav else 0, 'heard_today': heard,
+            'voice': ('robot voice' if vs.get('engine') == 'espeak' or vs.get('mode') in ('robot-fallback', 'broken')
+                      else 'natural voice') if vs else 'unknown',
+            'people': len(svc.names()) if svc else 0, 'faces': bool(svc and svc.error is None and svc._started),
+            'servos': sc.rig.describe() if sc else None,
+            'uptime_s': int(float(up[0])) if up else None}
 
 
 CHECKS_PATH = os.path.join(os.path.expanduser(os.environ.get('BRIGHTLY_DATA', '~/brightly_data')), 'checks.json')
@@ -1076,11 +1186,127 @@ def _api_gps(p, q):
     return g.status() if g is not None else {'state': 'not running'}
 
 
+# ───────────────────────── people (faces) and the look-around scan ─────────────────────────
+def _people():
+    try:
+        import brightly_people
+        return brightly_people.SERVICE
+    except Exception:
+        return None
+
+
+def _scanner():
+    try:
+        import brightly_scan
+        return brightly_scan.SCANNER
+    except Exception:
+        return None
+
+
+def _api_people(p, q):
+    svc = _people()
+    if svc is None:
+        return {'status': {'ready': False, 'error': 'face recognition is not running (start the robot with start_rover.sh)'},
+                'people': [], 'in_view': []}
+    names, unknown = svc.in_view(20)
+    st = svc.status() if svc._started else {'ready': False, 'error': svc.error or 'starting',
+                                            'people': len(svc.list())}
+    return {'status': st, 'people': svc.list(), 'in_view': names, 'unknown_in_view': unknown,
+            'last': svc.last}
+
+
+def _api_people_set(p, d):
+    svc = _people()
+    if svc is None:
+        return {'ok': False, 'error': 'face recognition is not running'}
+    act = d.get('action')
+    if act in ('enroll', 'add_sample'):
+        if act == 'enroll' and not d.get('consent'):
+            return {'ok': False, 'error': 'tick the box to confirm the person agreed to be remembered'}
+        name = d.get('name') if act == 'enroll' else next((x['name'] for x in svc.list() if x['id'] == d.get('id')), None)
+        if not name:
+            raise ValueError('a name is needed')
+        if svc.capture is None:
+            svc.capture = lambda: p.camera.save_frame() if p.camera.wait_fresh_frame() is not None else None
+        try:
+            r = svc.enroll(name, source='portal', shots=3)
+        except RuntimeError as e:
+            return {'ok': False, 'error': str(e)}
+        blog('saw', f"[people] {'added' if act == 'enroll' else 'more photos of'} {r['name']} ({r['samples']} samples)")
+        return {'ok': True, 'person': r, 'people': svc.list()}
+    if act == 'rename':
+        name = svc.rename(str(d.get('id', '')), d.get('name', ''))
+        return {'ok': True, 'name': name, 'people': svc.list()}
+    if act == 'delete':
+        name = svc.forget(str(d.get('id', '')))
+        if not name:
+            raise KeyError('no such person')
+        blog('system', f'[portal] forgot the face of {name}')
+        return {'ok': True, 'people': svc.list()}
+    if act == 'identify':
+        if svc.capture is None:
+            svc.capture = lambda: p.camera.save_frame() if p.camera.wait_fresh_frame() is not None else None
+        try:
+            faces = svc.identify()
+        except RuntimeError as e:
+            return {'ok': False, 'error': str(e)}
+        return {'ok': True, 'faces': faces}
+    raise ValueError('action must be enroll, add_sample, rename, delete or identify')
+
+
+def _api_scan(p, q):
+    import brightly_scan
+    sc = _scanner()
+    if q.get('id'):
+        r = brightly_scan.load_report(q['id'])
+        if r is None:
+            raise KeyError('no such scan')
+        return r
+    past = []
+    for sid in brightly_scan.list_scans():
+        r = brightly_scan.load_report(sid)
+        if r:
+            past.append({'id': sid, 't': r.get('t'), 'summary': r.get('summary'), 'views': len(r.get('views', [])),
+                         'ai': bool(r.get('ai'))})
+    if sc is None:
+        rig = brightly_scan.ServoRig()
+        return {'busy': False, 'progress': '', 'rig': rig.status(), 'camera': False, 'running': False,
+                'last': past and brightly_scan.load_report(past[0]['id']), 'scans': past}
+    out = sc.status()
+    out.update(running=True, scans=past)
+    return out
+
+
+def _api_scan_set(p, d):
+    sc = _scanner()
+    if sc is None:
+        return {'ok': False, 'error': 'the look-around scan runs with the brain: start the robot with start_rover.sh'}
+    st = _state()
+    act = d.get('action')
+    if act == 'run':
+        if st is not None and not st.power:
+            return {'ok': False, 'error': 'the robot is switched OFF'}
+        ok, msg = sc.start(source='portal')
+        if ok:
+            p.speak(msg)
+            blog('did', '[scan] look-around started from the portal')
+        return {'ok': ok, 'message': msg}
+    if act == 'test':
+        if sc.busy:
+            return {'ok': False, 'error': 'a look-around is running: wait for it to finish'}
+        ok, msg = sc.rig.test(str(d.get('test', '')))
+        blog('did', f"[scan] servo test {d.get('test')}: {msg}")
+        return {'ok': ok, 'message' if ok else 'error': msg, 'rig': sc.rig.status()}
+    raise ValueError('action must be run or test')
+
+
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
            'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
-           'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc}
+           'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
+           'people': _api_people, 'scan': _api_scan}
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
-            'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set}
+            'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
+            'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set}
 
 
 # ───────────────────────── entry points ─────────────────────────

@@ -1,113 +1,202 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#060b17">
 <title>Brightly Ears</title>
 <style>
-:root{--bg:#070d1a;--panel:#0f1a30;--line:#1e2d4d;--text:#e6edf8;--muted:#8c9bb8;--idle:#5d6c8a;--listen:#22d3c5;--hear:#34d399;--think:#fbbf24;--talk:#a78bfa;--bad:#f87171}
-body.crisis{--bg:#12070b;--panel:#1d0e16;--line:#3a1a29;--listen:#f43f5e}
+:root{--bg:#060b17;--panel:#0d182d;--line:#1b2a48;--line2:#273a5f;--text:#e8eef9;--muted:#97a5c0;--accent:#22d3c5;--ink:#022320;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
+body.crisis{--bg:#100509;--panel:#1b0c15;--line:#371828;--line2:#522238;--accent:#f43f5e;--ink:#2a0710}
 *{box-sizing:border-box}html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center}
-main{width:100%;max-width:720px;padding:24px 16px;text-align:center}
-.mode{display:inline-block;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:3px 12px;margin-bottom:16px}
-body.crisis .mode{color:#ffe4ea;background:#5b1426;border-color:#f43f5e}
-.face{width:min(56vw,260px);aspect-ratio:1;border-radius:50%;margin:0 auto 22px;border:6px solid var(--c,var(--idle));display:flex;align-items:center;justify-content:center;gap:18%;transition:border-color .2s}
-.face i{width:14%;aspect-ratio:1;border-radius:50%;background:var(--c,var(--idle));transition:transform .15s,background .2s}
-.face.listening{--c:var(--listen)}.face.hearing{--c:var(--hear)}.face.thinking{--c:var(--think)}.face.talking{--c:var(--talk)}.face.error,.face.off{--c:var(--bad)}
-.face.hearing i{transform:scaleY(1.35)}.face.thinking i{animation:blink 1s infinite}.face.off i{transform:scaleY(.15)}
-@keyframes blink{50%{transform:scaleY(.15)}}
-h1{font-size:24px;margin:0 0 8px;font-weight:600}
-#heard{color:var(--muted);min-height:1.5em;margin:6px 0}#reply{font-size:22px;min-height:1.5em;margin:6px 0 18px}
-button{background:var(--listen);color:#04201e;border:0;border-radius:10px;font:inherit;font-weight:650;padding:12px 22px;cursor:pointer}
-button.off{background:#1e2d4d;color:var(--text)}
-.meter{position:relative;height:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;margin:20px auto 8px;max-width:420px;overflow:hidden}
-#lvl{height:100%;width:0;background:var(--hear)}#thr{position:absolute;top:0;bottom:0;width:2px;background:var(--think)}
-label{color:var(--muted);font-size:14px;display:flex;gap:10px;align-items:center;justify-content:center}
-.hint{color:var(--muted);font-size:14px}a{color:var(--listen)}
-.help{display:none;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:16px 0;font-size:15px}
+body{margin:0;background:radial-gradient(900px 600px at 50% -10%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 65%),var(--bg);color:var(--text);font:17px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;overflow-x:hidden}
+main{width:100%;max-width:760px;padding:18px 16px 26px;text-align:center}
+.top{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.chip{font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line2);border-radius:99px;padding:3px 12px}
+body.crisis #mode{color:#ffe4ea;background:#5b1426;border-color:#f43f5e}
+#net.bad{color:#ffe1e1;background:#5b1414;border-color:var(--bad)}
+#face{width:min(86vw,460px);aspect-ratio:400/320;margin:4px auto 0}
+#face svg{width:100%;height:100%;display:block;overflow:visible}
+h1{font-size:26px;margin:6px 0 4px;font-weight:650}
+.cap{min-height:1.5em;margin:4px 0;overflow-wrap:anywhere}
+#heard{color:var(--muted)}#reply{font-size:22px;min-height:1.6em;margin:6px 0 14px}
+button{background:var(--accent);color:var(--ink);border:0;border-radius:14px;font:inherit;font-weight:700;padding:14px 26px;cursor:pointer;font-size:18px}
+button.off{background:#1b2a48;color:var(--text)}
+.meter{position:relative;height:10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;margin:18px auto 8px;max-width:420px;overflow:hidden}
+#lvl{height:100%;width:0;background:var(--ok);transition:width .06s}#thr{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
+.opts{display:flex;gap:18px;justify-content:center;flex-wrap:wrap;color:var(--muted);font-size:14.5px;margin-top:8px}
+.opts label{display:flex;gap:8px;align-items:center}
+.hint{color:var(--muted);font-size:14px;margin-top:14px}a{color:var(--accent)}
+.help{display:none;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:14px 0;font-size:15px}
 .help.on{display:block}.help ol{padding-left:20px;margin:8px 0}.help code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all;font-size:14px}
-</style></head><body><main>
-<div class="mode" id="mode">standby</div>
-<div id="face" class="face"><i></i><i></i></div>
-<h1 id="state">Tap Start so Brightly can listen</h1>
-<p id="heard"></p><p id="reply"></p>
+#tap{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:9;font-size:24px;font-weight:700;padding:30px;text-align:center}
+#tap.on{display:flex}
+</style></head><body>
+<div id="tap">Tap anywhere to start listening</div>
+<main>
+<div class="top"><span class="chip" id="mode">standby mode</span><span class="chip" id="net">connecting…</span></div>
+<div id="face"></div>
+<h1 id="state">Starting…</h1>
+<p id="heard" class="cap"></p><p id="reply" class="cap"></p>
 <div id="help" class="help">
   <b>One-time setting so this tablet's microphone works (no certificate needed)</b>
   <ol>
     <li>Open this page in <b>Chrome</b> (not Samsung Internet).</li>
     <li>In Chrome's address bar type: <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code></li>
     <li>Set it to <b>Enabled</b>, and in the box type exactly: <code id="origin"></code> (with the :8000, no / at the end)</li>
-    <li>Tap <b>Relaunch</b>, come back to this page and tap Start.</li>
+    <li>Tap <b>Relaunch</b>, come back to this page.</li>
   </ol>
   <span class="hint">Why: browsers only allow microphones on "secure" pages. This tells Chrome to trust only your robot's address on your own network. If the Pi's address ever changes, update the box.</span>
 </div>
-<button id="start">Start listening</button>
+<button id="toggle">Start listening</button>
 <div class="meter"><div id="lvl"></div><div id="thr"></div></div>
-<label>Sensitivity <input type="range" id="sens" min="1" max="10" value="6"></label>
-<p class="hint">Say <b>"Rover, …"</b> or <b>"Brightly, …"</b> then the instruction. Keep this page open and in front; the screen stays on.<br>
-<a href="/">← operator console</a></p>
+<div class="opts">
+  <label>Sensitivity <input type="range" id="sens" min="1" max="10" value="6"></label>
+  <label><input type="checkbox" id="all"> Answer everything (no "Rover" needed)</label>
+</div>
+<p class="hint">Keeps listening until you press Stop (or the robot program stops), and comes back by itself after a power cut or Wi-Fi drop. It pauses while the robot talks or thinks.<br>
+Keep this page open; the screen stays on. <a href="/">Operator console</a></p>
 </main>
-<script>
-const $=id=>document.getElementById(id);
-const PRE_S=0.3,END_S=0.8,MAX_S=10,MIN_LOUD_S=0.25,START_S=0.1;
-let ctx=null,node=null,stream=null,wake=null,on=false,busy=false,power=true,sending=false;
-let noise=0.01,speaking=false,loudRun=0,loudTotal=0,lastLoud=0,buf=[],bufLen=0,pre=[],preLen=0;
-$('origin').textContent=location.origin;
-function state(cls,text){$('face').className='face '+cls;$('state').textContent=text}
-function reset(){speaking=false;loudRun=0;loudTotal=0;buf=[];bufLen=0}
-function wav(chunks,len,rate){
- const all=new Float32Array(len);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
- const ratio=rate/16000,n=Math.floor(all.length/ratio),pcm=new Int16Array(n);
- for(let i=0;i<n;i++){let a=0,s=Math.floor(i*ratio),e=Math.min(all.length,Math.floor((i+1)*ratio));for(let j=s;j<e;j++)a+=all[j];pcm[i]=Math.max(-1,Math.min(1,a/Math.max(1,e-s)))*32767}
- const b=new ArrayBuffer(44+pcm.length*2),v=new DataView(b),w=(p,t)=>{for(let i=0;i<t.length;i++)v.setUint8(p+i,t.charCodeAt(i))};
- w(0,'RIFF');v.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
- v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,pcm.length*2,true);
- new Int16Array(b,44).set(pcm);return b}
-function idleState(){if(!on)return;if(!power)state('off','Robot is switched off');else state(busy?'talking':'listening',busy?'Talking…':'Listening')}
-async function send(chunks,len,rate){
- sending=true;state('thinking','Thinking…');
- let r;try{r=await (await fetch('/api/hear',{method:'POST',headers:{'Content-Type':'audio/wav','X-Brightly':'1'},body:wav(chunks,len,rate)})).json()}
- catch(e){r={ok:false,error:e.message}}
- if(!r.ok){$('heard').textContent='Problem: '+(r.error||'unknown')}
- else if(r.reply!==undefined){$('heard').textContent='Heard: “'+r.heard+'”';$('reply').textContent=r.reply||'(done)'}
- else if(r.heard){$('heard').textContent='Heard: “'+r.heard+'” ('+r.ignored+')'}
- else if(r.ignored==='robot is switched off'){$('heard').textContent='The robot is switched off.'}
- sending=false;idleState();
+<script type="module">
+import { createFace } from '/static/face.js';
+const $ = (id) => document.getElementById(id);
+const face = createFace($('face'));
+const PRE_S = 0.3, END_S = 0.8, MAX_S = 12, MIN_LOUD_S = 0.25, START_S = 0.1, ECHO_S = 0.8;
+let want = null, lastLocal = 0;  // should it listen? (kept on the robot: survives reloads)
+let ctx = null, node = null, stream = null, wake = null, starting = false;
+let busy = false, thinking = false, power = true, online = false, sending = false, mode = 'standby', quietUntil = 0;
+let noise = 0.01, speaking = false, loudRun = 0, loudTotal = 0, lastLoud = 0, buf = [], bufLen = 0, pre = [], preLen = 0, phase = 'off';
+$('origin').textContent = location.origin;
+try { $('sens').value = localStorage.getItem('brightly.ears.sens') || 6; } catch {}
+$('sens').oninput = () => { try { localStorage.setItem('brightly.ears.sens', $('sens').value); } catch {} };
+
+const running = () => !!(ctx && ctx.state === 'running' && stream && stream.getAudioTracks().some((t) => t.readyState === 'live'));
+function show() {
+  let st, text;
+  if (!online) { st = 'offline'; text = "Can't reach the robot · I'll carry on when it's back"; }
+  else if (!power) { st = 'off'; text = 'The robot is switched off'; }
+  else if (!want) { st = 'idle'; text = 'Not listening · press Start'; }
+  else if (!running()) { st = 'idle'; text = starting ? 'Opening the microphone…' : 'Microphone not running'; }
+  else if (busy) { st = 'talking'; text = 'Talking…'; }
+  else if (sending || thinking) { st = 'thinking'; text = 'Thinking…'; }
+  else if (speaking) { st = 'hearing'; text = 'Hearing you…'; }
+  else { st = 'listening'; text = 'Listening'; }
+  face.set({ state: st, mode });
+  $('state').textContent = text;
+  phase = !want || !running() ? 'off' : st;
+  $('toggle').textContent = want ? 'Stop listening' : 'Start listening';
+  $('toggle').className = want ? 'off' : '';
 }
-function process(e){
- const d=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(const x of d)sum+=x*x;
- const rms=Math.sqrt(sum/d.length),dur=d.length/ctx.sampleRate,now=ctx.currentTime;
- const sens=+$('sens').value,thr=Math.max(0.003,noise*(1.4+(10-sens)*0.55));
- $('lvl').style.width=Math.min(100,rms/0.1*100)+'%';$('thr').style.left=Math.min(100,thr/0.1*100)+'%';
- if(busy||sending||!power){reset();pre=[];preLen=0;return}
- if(!speaking){noise=rms<noise?noise*0.9+rms*0.1:noise*0.998+rms*0.002}
- const loud=rms>thr;
- if(!speaking){pre.push(d);preLen+=d.length;while(preLen>PRE_S*ctx.sampleRate&&pre.length>1)preLen-=pre.shift().length;
-  loudRun=loud?loudRun+dur:0;
-  if(loudRun>=START_S){speaking=true;buf=pre;bufLen=preLen;pre=[];preLen=0;loudTotal=loudRun;lastLoud=now;state('hearing','Hearing you…')}
-  return}
- buf.push(d);bufLen+=d.length;if(loud){lastLoud=now;loudTotal+=dur}
- if(now-lastLoud>END_S||bufLen>MAX_S*ctx.sampleRate){const c=buf,l=bufLen,lt=loudTotal;reset();
-  if(lt>=MIN_LOUD_S)send(c,l,ctx.sampleRate);else idleState()}
+function reset() { speaking = false; loudRun = 0; loudTotal = 0; buf = []; bufLen = 0; }
+function wav(chunks, len, rate) {
+  const all = new Float32Array(len); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = rate / 16000, n = Math.floor(all.length / ratio), pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) { let a = 0; const s = Math.floor(i * ratio), e = Math.min(all.length, Math.floor((i + 1) * ratio)); for (let j = s; j < e; j++) a += all[j]; pcm[i] = Math.max(-1, Math.min(1, a / Math.max(1, e - s))) * 32767; }
+  const b = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(b), w = (p, t) => { for (let i = 0; i < t.length; i++) v.setUint8(p + i, t.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(b, 44).set(pcm); return b;
 }
-async function keepAwake(){try{if(on&&navigator.wakeLock&&document.visibilityState==='visible')wake=await navigator.wakeLock.request('screen')}catch(e){}}
-document.addEventListener('visibilitychange',keepAwake);
-async function start(){
- if(!window.isSecureContext||!navigator.mediaDevices){state('error','The microphone needs one Chrome setting');$('help').classList.add('on');return}
- try{stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
- catch(e){state('error',e.name==='NotAllowedError'?'Microphone permission is blocked':'Microphone problem');
-  $('heard').textContent=e.name==='NotAllowedError'?'In Chrome tap the icon left of the address (ⓘ or the lock) → Permissions → Microphone → Allow, then reload this page.':e.message;return}
- ctx=new (window.AudioContext||window.webkitAudioContext)();
- node=ctx.createScriptProcessor(2048,1,1);node.onaudioprocess=process;
- ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination);
- on=true;reset();$('start').textContent='Stop listening';$('start').className='off';idleState();keepAwake();
+async function send(chunks, len, rate) {
+  sending = true; show();
+  let r;
+  try { r = await (await fetch('/api/hear', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Brightly': '1' }, body: wav(chunks, len, rate) })).json(); }
+  catch (e) { r = { ok: false, error: "couldn't reach the robot" }; }
+  if (!r.ok) $('heard').textContent = 'Problem: ' + (r.error || 'unknown');
+  else if (r.reply !== undefined) { $('heard').textContent = 'You: “' + r.heard + '”'; $('reply').textContent = r.reply || '(done)'; }
+  else if (r.heard && r.ignored) $('heard').textContent = 'Heard “' + r.heard + '” (' + r.ignored + ')';
+  else if (r.ignored === 'robot is switched off') $('heard').textContent = 'The robot is switched off.';
+  sending = false; quietUntil = performance.now() / 1000 + ECHO_S; show();
 }
-function stop(){on=false;reset();if(node)node.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());if(ctx)ctx.close();
- ctx=node=stream=null;if(wake){wake.release();wake=null}$('start').textContent='Start listening';$('start').className='';state('','Stopped. Tap Start to listen')}
-$('start').onclick=()=>on?stop():start();
-if(!window.isSecureContext)$('help').classList.add('on');
-async function poll(){try{const r=await (await fetch('/api/busy',{cache:'no-store'})).json();
- const changed=busy!==r.busy||power!==r.power;busy=r.busy;power=r.power!==false;
- document.body.classList.toggle('crisis',r.mode==='crisis');$('mode').textContent=r.mode==='crisis'?'crisis mode · rescue':'standby mode';
- if(on&&!sending&&changed)idleState()}catch(e){}}
-setInterval(poll,300);poll();
+function processAudio(e) {
+  const d = new Float32Array(e.inputBuffer.getChannelData(0)); let sum = 0; for (const x of d) sum += x * x;
+  const rms = Math.sqrt(sum / d.length), dt = d.length / ctx.sampleRate, now = ctx.currentTime;
+  const sens = +$('sens').value, thr = Math.max(0.003, noise * (1.4 + (10 - sens) * 0.55));
+  $('lvl').style.width = Math.min(100, rms / 0.1 * 100) + '%'; $('thr').style.left = Math.min(100, thr / 0.1 * 100) + '%';
+  if (!want || busy || thinking || sending || !power || !online || performance.now() / 1000 < quietUntil) { if (speaking) { reset(); show(); } pre = []; preLen = 0; return; }
+  if (!speaking) noise = rms < noise ? noise * 0.9 + rms * 0.1 : noise * 0.998 + rms * 0.002;
+  const loud = rms > thr;
+  if (!speaking) {
+    pre.push(d); preLen += d.length; while (preLen > PRE_S * ctx.sampleRate && pre.length > 1) preLen -= pre.shift().length;
+    loudRun = loud ? loudRun + dt : 0;
+    if (loudRun >= START_S) { speaking = true; buf = pre; bufLen = preLen; pre = []; preLen = 0; loudTotal = loudRun; lastLoud = now; show(); }
+    return;
+  }
+  buf.push(d); bufLen += d.length; if (loud) { lastLoud = now; loudTotal += dt; }
+  if (now - lastLoud > END_S || bufLen > MAX_S * ctx.sampleRate) {
+    const c = buf, l = bufLen, lt = loudTotal; reset();
+    if (lt >= MIN_LOUD_S) send(c, l, ctx.sampleRate); else show();
+  }
+}
+async function keepAwake() { try { if (want && navigator.wakeLock && document.visibilityState === 'visible' && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => (wake = null)); } } catch {} }
+async function openMic() {
+  if (starting || running()) return;
+  if (!window.isSecureContext || !navigator.mediaDevices) { $('help').classList.add('on'); $('heard').textContent = 'The microphone needs one Chrome setting (below).'; return; }
+  starting = true; show();
+  closeMic();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream.getAudioTracks().forEach((t) => (t.onended = () => setTimeout(watchdog, 500)));
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    node = ctx.createScriptProcessor(2048, 1, 1); node.onaudioprocess = processAudio;
+    ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);
+    if (ctx.state !== 'running') { try { await ctx.resume(); } catch {} }
+    $('tap').classList.toggle('on', ctx.state !== 'running');   // Chrome wants one tap before sound can start
+    $('heard').textContent = '';
+    reset(); keepAwake();
+  } catch (e) {
+    closeMic();
+    $('heard').textContent = e.name === 'NotAllowedError' ? 'Microphone permission is blocked: tap the icon left of the address (ⓘ or the lock) → Permissions → Microphone → Allow, then reload.'
+      : e.name === 'NotFoundError' ? 'No microphone found on this tablet.' : 'Microphone problem: ' + e.message;
+  }
+  starting = false; show();
+}
+function closeMic() {
+  try { if (node) node.disconnect(); } catch {}
+  try { if (stream) stream.getTracks().forEach((t) => t.stop()); } catch {}
+  try { if (ctx && ctx.state !== 'closed') ctx.close(); } catch {}
+  ctx = node = stream = null; reset();
+  if (wake) { try { wake.release(); } catch {} wake = null; }
+}
+async function setWant(v, tell = true) {
+  want = v;
+  if (tell) {
+    try { await fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ tablet_listen: v }) }); } catch {}
+  }
+  if (v) openMic(); else { closeMic(); $('tap').classList.remove('on'); }
+  show();
+}
+$('toggle').onclick = () => { lastLocal = Date.now(); setWant(!want); };
+$('all').onchange = async () => { try { await fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ tablet_answer_all: $('all').checked }) }); } catch {} };
+document.addEventListener('pointerdown', async () => {           // any tap: wake the audio up if Chrome paused it
+  if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch {} }
+  $('tap').classList.toggle('on', !!(want && ctx && ctx.state !== 'running'));
+  if (want && !running() && !starting) openMic();
+  show();
+});
+function watchdog() {                    // mic lost (another app, a call, the tablet slept)? open it again
+  if (!want || starting) return;
+  if (ctx && ctx.state === 'suspended') { ctx.resume().catch(() => {}); if (ctx.state !== 'running') $('tap').classList.add('on'); return; }
+  if (!running()) openMic();
+}
+setInterval(watchdog, 2500);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { keepAwake(); watchdog(); } });
+async function poll() {
+  try {
+    const r = await (await fetch('/api/busy?ears=1&state=' + phase, { cache: 'no-store' })).json();
+    const wasBusy = busy || thinking;
+    busy = !!r.busy; thinking = !!r.thinking; power = r.power !== false; mode = r.mode || 'standby';
+    if (wasBusy && !busy && !thinking) quietUntil = performance.now() / 1000 + ECHO_S;   // no echo of its own voice
+    if (!online) { online = true; $('net').textContent = 'robot online'; $('net').className = 'chip'; }
+    document.body.classList.toggle('crisis', mode === 'crisis');
+    $('mode').textContent = mode === 'crisis' ? 'crisis mode · rescue' : 'standby mode';
+    if (document.activeElement !== $('all')) $('all').checked = r.answer_all !== false;
+    const serverWant = r.listen !== false;
+    if (want === null || (serverWant !== want && Date.now() - lastLocal > 3000)) setWant(serverWant, false);   // follows the console switch too
+  } catch {
+    if (online || want === null) { online = false; $('net').textContent = "can't reach robot"; $('net').className = 'chip bad'; }
+    if (want === null) { want = true; openMic(); }        // robot not up yet: get the mic ready anyway
+  }
+  show();
+}
+setInterval(poll, 350); poll();
+if (!window.isSecureContext) $('help').classList.add('on');
 </script></body></html>
