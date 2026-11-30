@@ -76,9 +76,9 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   (KK's motors failed when it was down to 9 V; charged to 12.5 V they work).
 * **Motor pins (real wiring, KK confirmed):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10.
   All four directions worked with sketch v2 (session 3).
-* **3x HC-SR04 ultrasonic** (sketch v3, **not flashed/wired yet** as far as we know):
+* **3x HC-SR04 ultrasonic** (sketch v3 flashed, wired, **working**: KK 2026-11-30):
   FRONT TRIG D2 / ECHO D3, LEFT TRIG D4 / ECHO D11, RIGHT TRIG D12 / ECHO D13, VCC 5 V, GND.
-* **Servos (KK has them, not wired yet):** one **360° continuous** servo (pan: turns the camera
+* **Servos (KK has them, not wired yet): Tower Pro** micro servos: a **360° continuous** one (pan: turns the camera
   round) and one **180°** servo (tilt). Plan (implemented in software, see §6):
   360 signal → **GPIO12 (header pin 32)**, 180 signal → **GPIO13 (pin 33)**, both powered from
   their **own 5–6 V supply** (4xAA or a 5 V buck converter off the 12 V battery), supply minus
@@ -408,7 +408,6 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 * `vision_worker.py --images` batch mode not tested with a real Coral.
 * Map position is dead reckoning: drifts; calibrate and drag to correct. Guiding not tried on
   the real floor. GPS module not bought; GPS needs open sky.
-* Sketch v3 (sonars) not flashed/wired yet as far as we know.
 * Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
 * Console v5: the chat panel polls `/api/busy` every 0.5 s while it is open (2.5 s when closed and not
   on the Dashboard). The CPU temperature line only covers the time the Dashboard is open. On old
@@ -423,7 +422,7 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 2. KK's results of the fresh test list (74 checks; especially touch driving, mic tap/tap, supervisor
    call from the tablet, Conversations, "moves only when asked" with the real AI).
 3. Anything KK wants changed in the dashboard.
-4. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
+4. Then the older list: test the obstacle guard on the floor (checks sonar-stop, sonar-block); Coral + crisis
    scan re-test; battery voltage divider → A0 → portal; calibrate map moves on the real floor; GPS
    module; USB mic; institutional chat API; supervisor call to a phone (push); handover logic.
 
