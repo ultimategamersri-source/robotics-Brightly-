@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-11-30, end of session 5. This file is the single source of truth for continuing the
+Updated 2026-11-30, end of session 6. This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -9,7 +9,7 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `claude/practical-wozniak-pm2xy4`). First read `docs/HANDOFF.md` completely, then
+> branch `claude/gallant-knuth-l20x3a`). First read `docs/HANDOFF.md` completely, then
 > `docs/PARTS_GUIDE.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Then do the "Next session: to-do list" in
 > section 9 of HANDOFF.md, in order. Keep messages short and practical; give me copy-paste blocks
@@ -31,11 +31,13 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** develop and push only on branch `claude/practical-wozniak-pm2xy4`. No pull request
-  unless KK asks. Commit messages end with:
+* **Git:** session 6 continued from `claude/practical-wozniak-pm2xy4` (sessions 4–5) and pushed to
+  `claude/gallant-knuth-l20x3a` (the branch that session was given; it holds everything). Develop on
+  the branch your own session is given, starting from the newest of these. No pull request unless
+  KK asks. Commit messages end with the attribution lines your session's system gives, e.g.:
   ```
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_013Hw1MCusXmsk6pgVgFZsDq
+  Claude-Session: https://claude.ai/code/session_013Hw1MCUBD9qVJX1vnPVBxx
   ```
   (a new session should use the attribution lines its own system gives). No model identifiers in
   commits, code comments or docs.
@@ -117,7 +119,7 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
 * **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
   ```
-  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/practical-wozniak-pm2xy4 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
   ```
   Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
 
@@ -188,11 +190,12 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 |---|---|---|
 | `rover_brain.py` (v7.3) | the brain (see §5) | v6 parts on the real robot; v7.x with fakes |
 | `brightly_portal.py` | web server, camera (rpicam-vid only while watched, settles 25 frames), drive dead-man, APIs | fakes + Playwright |
-| `brightly_static/index.html, app.js, app.css` | **console v4** (session 5) | Playwright with fakes, desktop |
-| `brightly_static/face.js` | animated SVG face: `createFace(el).set({state, mode})`; states idle/listening/hearing/thinking/talking/off/offline; teal standby, red crisis | browser |
+| `brightly_static/index.html, app.js, app.css` | **console v5** (session 6): left page tabs, Dashboard, chat panel on the right, navy / night looks | Playwright with fakes: desktop 1366/1440, tablet 1024, phone 375 |
+| `brightly_static/brightly-avatar.webp`, `brightly-icon.png` (new) | KK's Brightly logo (round crop): chat picture, page tabs, favicon | – |
+| `brightly_static/face.js` | animated SVG face (`createFace`) now only on the tablet ears page; `FACE_WORDS` is also used by the chat state line | browser |
 | `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
 | `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
-| `brightly_static/checks.json` | 44 test checks (Checks & help page) | – |
+| `brightly_static/checks.json` | 59 test checks (Checks & help page) | – |
 | `brightly_state.py` | power, modes, settings, personalities, memory, alerts, examples | unit + browser |
 | `brightly_nav.py` | map, dead reckoning, A*, closed-loop moves, obstacle waits | simulation only |
 | `brightly_gps.py` | NMEA reader, stuck flag, demo mode | fake GPS on a pty |
@@ -210,10 +213,10 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
 | `tools/pi/get_face_models.sh` (new) | downloads YuNet + SFace into ~/brightly_models, checks OpenCV version | URLs checked in session 5 |
 | `tools/pi/voice_test.py`, `powerlog.sh` | voice timing test, power logger | – |
-| `tools/dev/*` (new) | **fake robot test rig** (see tools/dev/README.md) | used in session 5 |
-| `docs/PARTS_GUIDE.md` | where to plug every part | needs servo + face-model section (to-do) |
-| `docs/TEST_SHEET.md` | printable 44 tests, generated by `tools/make_test_sheet.py` from checks.json | needs new checks (to-do) |
-| `docs/VOICE_INTEGRATION.md`, `docs/PLAN.md`, `README.md` | voice/mic options, plan, install | README needs a session-5 note |
+| `tools/dev/*` | **fake robot test rig** (see tools/dev/README.md); `smoke.js` (all pages, chat, theme, phone drawers, scan, ears) and new `scenarios.js` (crisis colours, add a person, ears sync, power off, offline) | used in sessions 5–6 |
+| `docs/PARTS_GUIDE.md` | where to plug every part; §10 camera servos, §10b face recognition (session 6) | – |
+| `docs/TEST_SHEET.md` | printable **59** tests, generated by `tools/make_test_sheet.py` from checks.json | – |
+| `docs/VOICE_INTEGRATION.md`, `docs/PLAN.md`, `README.md` | voice/mic options, plan, install + "what's new" | – |
 
 ---
 
@@ -271,6 +274,48 @@ tablet ears page listens with Chromium's fake mic and the home face follows it; 
 identify 100%, "who am I?" → "You are Lena, of course!", automatic greeting "recognised Lena";
 AI client unit tests (16) pass. **Nothing of session 5 has run on the real Pi yet.**
 
+## 7b. What session 6 built
+
+KK's requests (session 6): do the §9 to-do list; use the Brightly logo (yellow robot with headset in a
+starry ring) as the **chatbot's profile picture**; dashboard like two example pictures KK sent:
+(1) a dark analytics dashboard with stat cards, a big central picture (there a map: here **the camera
+as the big screen**) and an **AI chat panel on the right**; (2) a navy admin dashboard with **page tabs
+on the left**, navy stat tiles with round + buttons, an area chart, "recent activity" list and a light
+info strip. Only the layout ideas were used, no copying of those products.
+
+1. **Console v5** (index.html / app.css / app.js rewritten around the same IDs and APIs):
+   * Left: navy page tabs with the logo (Dashboard, Drive, Map & guide, Teach, Look around, Health,
+     Logs, Settings, Checks & help), Tablet ears link, **Night look / Navy look** switch (saved per
+     browser in `localStorage brightly.theme`). Crisis turns accents + tabs red in both looks.
+   * Dashboard: 4 navy number tiles (people, talks today, facts, places; round buttons go to the
+     page), **live camera as the big screen** (LIVE, fps, "Brightly sees: …", Pause), Robot status
+     (8 checks + OK/check/problem bar), Activity today (heard / said / did & saw per hour from the
+     logs; colour-blind-safe colours checked with a validator, hover tooltip, "Show the numbers"
+     table), CPU temperature line (kept while the page is open) + load/RAM/Wi-Fi/uptime, Recent
+     activity (plain words, motor lines left to Logs), People it knows (thumbnails), tip strip.
+   * Right: **chat with Brightly** (logo as the picture; ring shows listening / hearing / thinking /
+     talking, grey when off/offline), greeting, the short-term conversation (also what the tablet
+     heard), typing dots, Ask / Say exactly, hold-to-talk mic, suggestions, ⟳ new conversation.
+     Docked on screens ≥ 1280 px (✕ hides it, remembered); a slide-in drawer below that (round
+     Brightly button bottom right); page tabs become a ☰ drawer below 1000 px. The talk box moved
+     from Drive into this chat (Drive keeps camera, sensors, move pad, Arduino replies, mic check).
+   * Grids follow the space really left (CSS container queries), so the chat never squeezes pages.
+   * Map stage stays dark in both looks (map.js reads its colours from the stage).
+2. **Docs:** parts guide §10 camera servos (wiring pins 32/33/34, own supply, calibration) and §10b
+   face recognition; 15 new checks (59 total) + old wording fixed for v5; README "what's new".
+3. **Fixes found by testing:** adding a person right after opening Teach → People failed with "the
+   camera gave no picture" (camera still starting) → `brightly_people._frames(wait_s=5)` for
+   enrolling; look-around floor photo could fail the same way → `brightly_scan._photo` retries 3×;
+   portal serves `.webp` / `.jpg` static files.
+
+**Tested in session 6 (fakes only):** smoke.js (12 routes, chat answer, theme switch, servo wiggle,
+scan 8 views + floor + spoken line, ears page, phone 375 px: no sideways scroll, drawers open/close)
+and scenarios.js (24 checks: crisis colours in both looks, add a person in the browser with the
+consent tick, "who am I?" → name, dashboard card, forget; ears Stop ↔ Settings ↔ reload; power OFF on
+chat + ears + banner + refused instruction; offline banner and back). Screenshots looked at for
+desktop 1366/1440 (chat docked and closed), tablet 1024, phone 375, night look, crisis.
+**Still nothing of sessions 5–6 has run on the real Pi.**
+
 ---
 
 ## 8. Known problems / honest limits
@@ -296,39 +341,23 @@ AI client unit tests (16) pass. **Nothing of session 5 has run on the real Pi ye
   the real floor. GPS module not bought; GPS needs open sky.
 * Sketch v3 (sonars) not flashed/wired yet as far as we know.
 * Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
+* Console v5: the chat panel polls `/api/busy` every 0.5 s while it is open (2.5 s when closed and not
+  on the Dashboard). The CPU temperature line only covers the time the Dashboard is open. On old
+  browsers without CSS container queries (Chrome < 105) the page grids stay in two columns.
 
 ---
 
 ## 9. Next session: to-do list (in this order)
 
-1. **Docs for session 5:**
-   * `docs/PARTS_GUIDE.md`: add "Camera servos" (wiring above, separate supply, common GND,
-     pins 32/33/34, calibration steps) and "Face recognition" (get_face_models.sh, OpenCV ≥ 4.8,
-     consent, how to add people).
-   * `brightly_static/checks.json` + regenerate `docs/TEST_SHEET.md` with
-     `python3 tools/make_test_sheet.py`: new checks for Test the voice, Home face/camera, Drive &
-     talk merged, tablet ears 24 h (stop/start from Settings, survives reload, pauses while
-     talking), add a person / who am I / greeting / forget, servo wiggle / turn-once calibration /
-     nudge / look around report + spoken summary, settings now saved (voice model).
-   * `README.md`: short "what's new" + face-model and servo commands.
-2. **More testing with the fake robot** (`tools/dev/run_fake_robot.sh`, see tools/dev/README.md):
-   phone width (375 px) screenshots of Home, Drive & talk, Teach → People, Look around,
-   Settings; crisis-mode colours; people page enrol through the browser; ears page Stop/Start
-   and Settings toggle sync; power OFF behaviour on ears/face; offline (stop fake_llama) banner.
-3. **Commit + push**, then give KK the install block (§4) and these one-time commands:
-   ```
-   bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
-   ```
-   ```
-   sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
-   ```
-   then `~/start_rover.sh`, open the console, Settings → Test the voice; Teach → People → add
-   themself; say "Rover, who am I?"; wire the servos (§3) → Settings → Camera servos → Wiggle,
-   Turn once (calibrate) → Look around.
-4. Ask KK for results: voice status text, tablet ears behaviour, face greeting, servo calibration.
-5. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
-   scan re-test (the red board false person); battery voltage divider → A0 → portal; calibrate
-   map moves on the real floor; GPS module; USB mic; institutional chat API; handover logic.
+1. Ask KK for results of the session 5–6 install (they had the block and the one-time commands):
+   console v5 on laptop + phone (looks, chat, Night look), Settings → Test the voice (status box
+   text), tablet ears 24 h behaviour, add themself in Teach → People + "who am I?" + greeting,
+   servo wiring → Wiggle / Turn once / Look around. Fix what they report first.
+2. Anything KK wants changed in the new dashboard (order of cards, which numbers, colours).
+3. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
+   scan re-test (the red board false person); battery voltage divider → A0 → portal (then the
+   Dashboard gets a battery tile); calibrate map moves on the real floor; GPS module; USB mic;
+   institutional chat API; handover logic.
 
 ---
 
@@ -342,3 +371,5 @@ AI client unit tests (16) pass. **Nothing of session 5 has run on the real Pi ye
   pages, drive tap/hold fix, mic check, checks list), sonar sketch v3, SerialLink, session vs
   long-term memory, examples, test sheet, parts guide, installer.
 * Session 5: everything in §7.
+* Session 6: console v5 (left page tabs, dashboard with the camera as the big screen, chat with the
+  Brightly logo on the right, navy / night looks), servo + face docs, 59 checks, camera-start fixes.
