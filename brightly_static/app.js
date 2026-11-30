@@ -557,7 +557,7 @@ function drawRadar(a) {
   }
   g.fillStyle = css.getPropertyValue('--accent'); g.beginPath(); g.roundRect ? g.roundRect(cx - 22, cy - 10, 44, 30, 7) : g.rect(cx - 22, cy - 10, 44, 30); g.fill();
   $('sonartext').textContent = !d ? (a?.firmware?.includes('v3') ? 'Sketch v3 is running but no distances yet: check the sensor wires.' : 'No distances: flash the Arduino sketch v3 and connect the 3 sensors (see Checks & help → Parts guide).')
-    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within 4 m.';
+    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensors\' range (set in the Arduino sketch: RANGE_CM).';
 }
 
 // ═════════ talk ═════════
@@ -953,7 +953,7 @@ function renderHealth(s) {
   const d = a.distances;
   const allClear = d && ['front', 'left', 'right'].every((k) => d[k] == null);
   card('Obstacle sensors', !d ? 'No data' : allClear ? 'All clear' : ['front', 'left', 'right'].map((k) => `${k} ${d[k] == null ? 'clear' : d[k] + ' cm'}`).join(' · '),
-    d ? 'nothing within 4 m = clear' : 'needs sketch v3 + 3 sensors', d ? 'ok' : 'warn');
+    d ? 'clear = nothing within the sensors\' range' : 'needs sketch v3 + 3 sensors', d ? 'ok' : 'warn');
   card('Camera', c.ok ? `${c.fps} fps` : c.idle ? 'Resting' : 'Starting', c.ok ? 'live' : c.idle ? 'turns on when someone looks' : esc(c.error || ''), c.ok || c.idle ? 'ok' : 'warn');
   if (v) {
     const word = v.engine === 'espeak' ? 'Robot voice' : { loaded: 'Natural · fast', 'per-reply': 'Natural · slower', starting: 'Starting', 'robot-fallback': 'Natural FAILED', broken: 'No voice' }[v.mode] || v.mode;

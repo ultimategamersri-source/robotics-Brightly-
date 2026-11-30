@@ -52,6 +52,9 @@ That's why the ultrasonic sensors go on the Arduino.
 ---
 
 ## 1. Three HC-SR04 ultrasonic sensors (Have, **working** since 2026-11-30)
+> **Troubleshooting setting now (sketch v3.1):** `RANGE_CM = 10` at the top of the sketch: the sensors
+> only count things within **10 cm** (farther = "clear"), so it stops / refuses forward only within 10 cm.
+> Normal value: `RANGE_CM = 400` (about 4 m; then it stops at 25 cm in front, 15 cm on the corners).
 **What it does:** the Arduino stops driving forward when something is closer than 25 cm in front
 (15 cm on the corners), refuses to drive into it, and sends distances to the Pi 4 times a second.
 Guiding waits ("Excuse me, please let me pass") and continues when the way is clear.
