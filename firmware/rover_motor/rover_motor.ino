@@ -1,5 +1,5 @@
 /*
- * BRIGHTLY / ROVER-1 motor controller  v3  (Arduino Uno + L298N + 3x HC-SR04)
+ * BRIGHTLY / ROVER-1 motor controller  v3.1  (Arduino Uno + L298N + 3x HC-SR04)
  *
  * Commands from the Pi (USB serial, 9600 baud, one character each):
  *   F forward  B backward  L pivot left  R pivot right  S stop  1-9 speed  K keep-alive
@@ -46,7 +46,11 @@ const uint8_t US_TRIG[3] = {2, 4, 12};      // front, left, right
 const uint8_t US_ECHO[3] = {3, 11, 13};
 const int STOP_CM_FRONT = 25;               // stop / refuse forward if the front sees closer than this
 const int STOP_CM_SIDE  = 15;               // same for the corner sensors
-const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m; longer = nothing there
+// SENSOR RANGE: anything farther than RANGE_CM counts as "clear" (-1).
+// TROUBLESHOOTING (KK, 2026-11-30): 10 cm, so only something really close counts and stops it.
+// Normal: 400 (about 4 m). With 10 cm the robot stops/refuses forward only within 10 cm.
+const int RANGE_CM = 10;
+const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m: how long to wait for an echo
 const unsigned long US_GAP_MS = 40;         // one sensor at a time, so they don't hear each other
 const unsigned long REPORT_MS = 250;
 
@@ -133,7 +137,8 @@ int readCm(uint8_t i) {
   digitalWrite(US_TRIG[i], LOW);
   unsigned long us = pulseIn(US_ECHO[i], HIGH, US_TIMEOUT_US);
   if (us == 0) return -1;
-  return (int)(us / 58UL);
+  int cm = (int)(us / 58UL);
+  return cm > RANGE_CM ? -1 : cm;
 }
 
 void updateSensors() {
@@ -171,7 +176,7 @@ void printPins() {
 }
 
 void printStatus() {
-  Serial.print(F("STATUS v3 dir=")); Serial.print(currentDir);
+  Serial.print(F("STATUS v3.1 range=")); Serial.print(RANGE_CM); Serial.print(F("cm dir=")); Serial.print(currentDir);
   Serial.print(F(" speed=")); Serial.print(speedLevel);
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
   Serial.print(F(" guard=")); Serial.print(guardOn ? F("on") : F("off"));
@@ -234,7 +239,7 @@ void setup() {
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
-  Serial.println(F("READY rover_motor v3 (F B L R S 1-9 K ? T + -)"));
+  Serial.print(F("READY rover_motor v3.1 range=")); Serial.print(RANGE_CM); Serial.println(F("cm (F B L R S 1-9 K ? T + -)"));
   printPins();
 }
 

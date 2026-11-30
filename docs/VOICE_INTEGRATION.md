@@ -1,7 +1,7 @@
 # Voice and Sriram's parts: where each one plugs in
 
-Written 2026-11-28. What is **ready** has been tested on a PC with fake hardware. Nothing in this
-file has run on the real Pi or ESP32 yet.
+Written 2026-11-28, updated 2026-11-30. The operator mic and the tablet ears run on the real robot;
+the ESP32 parts are still untested (no hardware). Wiring of everything: [PARTS_GUIDE.md](PARTS_GUIDE.md).
 
 ## The idea in one picture
 
@@ -9,7 +9,7 @@ file has run on the real Pi or ESP32 yet.
  OPERATOR (phone / laptop)                      ROBOT
  ─────────────────────────                      ─────────────────────────────────────────────
  portal  http://<pi>:8000                        ESP32-S3 + INMP441 mic  ──UDP 5005──┐
-   🎤 Hold  ──WAV──►  /api/listen ─┐              (or a USB mic on the Pi)           │
+   🎤 Talk  ──WAV──►  /api/listen ─┐              (or a USB mic on the Pi)           │
    [type]   ─────►   /api/instruct │                                                  ▼
                                    ▼                                         brightly_ears.py
                          brightly_ears.transcribe()  ◄── whisper.cpp ──►  loudness detector
@@ -89,29 +89,18 @@ obey its own voice; clips with less than 0.25 s of loud sound (bumps, clicks) ar
 `arecord -l`, then `EARS_USB_DEVICE=plughw:<card>,0 python3 ~/brightly_ears.py usb`, and use
 Portal → Settings → Robot's own microphone → **USB microphone** with that device name (see docs/PARTS_GUIDE.md part 3).
 
-## Part 3: Sriram's other parts (not started, suggested places)
+## Part 3: Sriram's other parts (suggested places)
 
 | Part | Use in the robot | Best place | Why there |
 |---|---|---|---|
-| **HC-SR04** ultrasonic | refuse to drive forward into something closer than ~25 cm | **Uno** (Trig → D12, Echo → D11, 5 V, GND) | the stop happens in the motor board itself, even if the Pi, Wi-Fi or the operator is slow |
+| **HC-SR04** ultrasonic | **done (KK's own 3 sensors, working)**: refuses to drive forward into something closer than 25 cm (15 cm corners) | **Uno**: front TRIG D2 / ECHO D3, left D4 / D11, right D12 / D13, 5 V, GND | the stop happens in the motor board itself, even if the Pi, Wi-Fi or the operator is slow |
 | **MPU6050** tilt sensor | "I have tipped over / been hit" alarm in crisis mode | ESP32-S3 (I2C SDA/SCL) or Uno A4/A5 | report to the portal telemetry |
 | **DHT22** temp/humidity | heat in the room (fire) on the portal | ESP32-S3 | slow sensor, telemetry only |
 | **MQ-135** gas | smoke/air quality **trend** (not real ppm: it is not calibrated) | ESP32-S3 analog pin | telemetry only, show as "relative" |
 | (not Sriram's) battery voltage divider | real battery % on the portal | Uno A0 via 100 kΩ / 33 kΩ divider | portal says "not measured" today |
 
-## Tomorrow (2026-11-29): what to build, in order
+## Status (2026-11-30)
 
-1. **Install today's update** (the paste block in the chat: `brightly_ears.py`, new portal,
-   `patch_instruct.py`), get a whisper model, restart with `~/start_rover.sh`.
-2. **Test the operator mic**: set the Chrome flag on your phone (above), open `http://<pi-ip>:8000` → Talk → Mic check,
-   hold 🎤, say "move forward". Check how long whisper takes (shown after the reply).
-3. **Coral + vision**: Coral in a blue USB 3 port, press "What do you see?". If it still sees
-   nothing, the page now says why.
-4. **Power**: official 5.1 V 3 A supply for the Pi (or a 5 A buck converter from the battery).
-   The portal shows "Pi power" in red while it is too low.
-5. **Tablet ears**: Chrome flag on the tablet, open `http://<pi-ip>:8000/ears`, Start, say
-   "Rover, move forward". Adjust the sensitivity slider so the bar crosses the orange line only
-   when someone talks. (ESP32 + INMP441 is optional now.)
-6. **Next code I can write once you say go**: HC-SR04 front stop on the Uno, battery voltage on
-   the portal, extra quick commands (`forward`, `backward`, `left`, `right`), then the mode state
-   machine (institutional / standby / crisis).
+The old "tomorrow" list from 2026-11-28 is done: operator mic (now **tap to talk, tap again to stop**),
+tablet ears (24 h listening), Coral checks, power warnings, HC-SR04 stop on the Uno (working), modes.
+Current status and next steps: [HANDOFF.md](HANDOFF.md) section 9.
