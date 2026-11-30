@@ -108,6 +108,7 @@ async function send(chunks, len, rate) {
   sending = false; quietUntil = performance.now() / 1000 + ECHO_S; show();
 }
 function processAudio(e) {
+  if (!ctx) return;                  // a last audio block can arrive just after the mic was closed
   const d = new Float32Array(e.inputBuffer.getChannelData(0)); let sum = 0; for (const x of d) sum += x * x;
   const rms = Math.sqrt(sum / d.length), dt = d.length / ctx.sampleRate, now = ctx.currentTime;
   const sens = +$('sens').value, thr = Math.max(0.003, noise * (1.4 + (10 - sens) * 0.55));

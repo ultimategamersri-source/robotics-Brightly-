@@ -472,6 +472,8 @@ _VOICE_HINTS = [   # (pattern in the error, what to do) - shown in Settings -> V
     (r'espeak-ng-data|phontab', "Piper's espeak-ng-data folder is missing next to the piper program: unpack Piper again."),
     (r'timed out|timeout|in time', 'Piper was too slow (a weak charger slows the Pi, or the Pi was busy). '
                                    'Use a smaller voice and the official power supply.'),
+    (r'codepoint', 'The voice file is newer than the Piper program. The robot now uses a cleaned copy by itself: '
+                   'update the robot (install block) and restart it.'),
     (r'json|sample_rate|too small', 'The voice files are incomplete: download the .onnx and .onnx.json again.'),
     (r'protobuf|parsing failed|invalid model|onnxruntime',
      'The voice file is broken or incomplete: download the .onnx and .onnx.json again, or pick another voice.'),
@@ -503,6 +505,45 @@ def _piper_log_tail():
         return ''
 
 
+PIPER_CFG_DIR = os.path.expanduser('~/piper/fixed_configs')
+
+
+def _piper_args(voice=None):
+    """['--model', voice] plus, when needed, '--config' with a cleaned copy of the voice settings.
+    Newer voice files (.onnx.json) list two-letter sounds such as "aɪ"; the older Piper program
+    stops on them ("Phonemes must be one codepoint"). It never makes those sounds itself, so a
+    copy without them works the same. The original file is not touched."""
+    voice = voice or PIPER_VOICE
+    args = ['--model', voice]
+    src = voice + '.json'
+    try:
+        with open(src, encoding='utf-8') as f:
+            cfg = json.load(f)
+        idmap = cfg.get('phoneme_id_map') or {}
+        pmap = cfg.get('phoneme_map') or {}
+        sil = cfg.get('phoneme_silence') or {}
+        bad = [k for k in idmap if len(k) != 1] + [k for k in pmap if len(k) != 1] + [k for k in sil if len(k) != 1]
+        bad_vals = any(len(v) != 1 for vs in pmap.values() for v in (vs if isinstance(vs, list) else [vs]))
+        if not bad and not bad_vals:
+            return args
+        for m in (idmap, pmap, sil):
+            for k in [k for k in m if len(k) != 1]:
+                m.pop(k)
+        for k, vs in list(pmap.items()):
+            if isinstance(vs, list):
+                pmap[k] = [v for v in vs if len(v) == 1]
+        os.makedirs(PIPER_CFG_DIR, exist_ok=True)
+        out = os.path.join(PIPER_CFG_DIR, os.path.basename(src))
+        if not os.path.isfile(out) or os.path.getmtime(out) < os.path.getmtime(src):
+            with open(out, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False)
+            print(f"  [voice] {os.path.basename(src)} is newer than this Piper program: using a cleaned copy "
+                  f"without {len(bad)} two-letter sound(s) ({', '.join(bad[:4])})")
+        return args + ['--config', out]
+    except Exception:
+        return args
+
+
 def _wav_frames(path):
     """Number of audio frames in a WAV file, 0 if missing/empty/broken."""
     try:
@@ -526,7 +567,7 @@ def _piper_start():
         except OSError:
             pass
     with open(PIPER_LOG, 'ab') as log:
-        _piper_proc = subprocess.Popen([PIPER_BIN, '--model', PIPER_VOICE, '--output_dir', PIPER_TMP],
+        _piper_proc = subprocess.Popen([PIPER_BIN] + _piper_args() + ['--output_dir', PIPER_TMP],
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                        stderr=log, text=True, bufsize=1)
     time.sleep(0.3)
@@ -890,7 +931,7 @@ def _piper_oneshot(text, out_path, timeout=60):
         os.remove(tmp)
     except OSError:
         pass
-    r = subprocess.run([PIPER_BIN, '--model', PIPER_VOICE, '--output_file', tmp],
+    r = subprocess.run([PIPER_BIN] + _piper_args() + ['--output_file', tmp],
                        input=text.encode(), capture_output=True, timeout=timeout)
     if r.returncode != 0 or _wav_frames(tmp) == 0:
         err = [l for l in r.stderr.decode(errors='replace').splitlines() if l.strip()]
