@@ -14,7 +14,7 @@ echo "Installing Brightly from $SRC"
 
 FILES="rover_brain.py rover_controller.py vision_worker.py brightly_portal.py brightly_log.py brightly_net.py
        brightly_ears.py brightly_state.py brightly_nav.py brightly_gps.py
-       brightly_people.py faces_worker.py brightly_scan.py"
+       brightly_people.py faces_worker.py brightly_scan.py brightly_talks.py"
 for f in $FILES; do
   [ -f "$HOME/$f" ] && cp -p "$HOME/$f" "$BAK/"
   cp "$SRC/$f" "$HOME/$f"

@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-11-30, end of session 6. This file is the single source of truth for continuing the
+Updated 2026-11-30, end of session 7. This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -31,8 +31,8 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** session 6 continued from `claude/practical-wozniak-pm2xy4` (sessions 4–5) and pushed to
-  `claude/gallant-knuth-l20x3a` (the branch that session was given; it holds everything). Develop on
+* **Git:** sessions 6–7 continued from `claude/practical-wozniak-pm2xy4` (sessions 4–5) and pushed to
+  `claude/gallant-knuth-l20x3a` (the branch those sessions were given; it holds everything). Develop on
   the branch your own session is given, starting from the newest of these. No pull request unless
   KK asks. Commit messages end with the attribution lines your session's system gives, e.g.:
   ```
@@ -166,6 +166,9 @@ Thinking beep (`thinking_sound`). Volume via amixer.
   `prompt {mode,text|reset}`, `memory {action:add|update|delete|examples|import}`,
   `session {action:clear}`, `map`, `nav {action:go|stop|pose|home|set_home|calibrate_run|calibrate_set}`,
   `checks {id,status,note}`, `voice_test`, `people {action:enroll(name,consent)|add_sample(id)|rename(id,name)|delete(id)|identify}`,
+  `help {action:answer|done}` (supervisor call). GET also `conversations?day=`, `help`; status has `help`.
+  `instruct` takes `source` (`portal text|portal voice|portal test|tablet|ears`): the brain notes who said it;
+  `say` is noted as the operator's exact words.
   `scan {action:run | test, test:wiggle|left|right|turn|front|level|down|up}`.
 
 **Settings** (`~/brightly_data/settings.json`, all changed via POST /api/state, validated in
@@ -195,13 +198,14 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_static/face.js` | animated SVG face (`createFace`) now only on the tablet ears page; `FACE_WORDS` is also used by the chat state line | browser |
 | `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
 | `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
-| `brightly_static/checks.json` | 59 test checks (Checks & help page) | – |
+| `brightly_static/checks.json` | 74 test checks in 13 groups (Checks & help page) | – |
 | `brightly_state.py` | power, modes, settings, personalities, memory, alerts, examples | unit + browser |
 | `brightly_nav.py` | map, dead reckoning, A*, closed-loop moves, obstacle waits | simulation only |
 | `brightly_gps.py` | NMEA reader, stuck flag, demo mode | fake GPS on a pty |
 | `brightly_log.py` | logs every line, kinds heard/said/saw/did/llm/net/error/system; `[people]`, `[scan] done/saw` → saw | fakes |
 | `brightly_net.py` | internet watch → local model when offline | fakes |
 | `brightly_ears.py` | whisper.cpp transcribe, wake words, robot mic (USB / ESP32 UDP) | fakes |
+| `brightly_talks.py` (session 7) | conversation notes (`~/brightly_data/conversations/<day>.jsonl`, 90 days), who = operator/visitor, `wants_supervisor()`; `python3 brightly_talks.py` prints today | fakes |
 | `brightly_people.py` (new) | people store + face worker client, commands, C-3PO greetings | real photos (Lena) via the fake robot |
 | `faces_worker.py` (new) | OpenCV YuNet 2023mar (needs OpenCV ≥ 4.8) + SFace; JSON lines; match ≥ 0.40 | real photos: same person 0.90–1.0, stranger 0.16 |
 | `brightly_scan.py` (new) | servo rig (gpiozero) + look-around scanner + reports | gpiozero mock pins |
@@ -212,10 +216,11 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), now `vision()` + `GeminiProvider.see()` (inline_data images) | 16 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
 | `tools/pi/get_face_models.sh` (new) | downloads YuNet + SFace into ~/brightly_models, checks OpenCV version | URLs checked in session 5 |
-| `tools/pi/voice_test.py`, `powerlog.sh` | voice timing test, power logger | – |
+| `tools/pi/voice_test.py` (→ `~/brightly_voice_test.py`) | **voice doctor** (session 7): Pi/memory/power, piper + libs + espeak-ng-data, every voice, one-shot + kept-loaded Piper, aplay, eSpeak, then RESULT with fixes | fake Piper only |
+| `tools/pi/powerlog.sh` | power logger | – |
 | `tools/dev/*` | **fake robot test rig** (see tools/dev/README.md); `smoke.js` (all pages, chat, theme, phone drawers, scan, ears) and new `scenarios.js` (crisis colours, add a person, ears sync, power off, offline) | used in sessions 5–6 |
 | `docs/PARTS_GUIDE.md` | where to plug every part; §10 camera servos, §10b face recognition (session 6) | – |
-| `docs/TEST_SHEET.md` | printable **59** tests, generated by `tools/make_test_sheet.py` from checks.json | – |
+| `docs/TEST_SHEET.md` | printable **74** tests, generated by `tools/make_test_sheet.py` from checks.json | – |
 | `docs/VOICE_INTEGRATION.md`, `docs/PLAN.md`, `README.md` | voice/mic options, plan, install + "what's new" | – |
 
 ---
@@ -316,12 +321,59 @@ chat + ears + banner + refused instruction; offline banner and back). Screenshot
 desktop 1366/1440 (chat docked and closed), tablet 1024, phone 375, night look, crisis.
 **Still nothing of sessions 5–6 has run on the real Pi.**
 
+## 7c. What session 7 built
+
+KK's feedback after session 6: "natural voice FAILED"; holding the mic button is annoying (tap to
+start, tap to stop); touch driving doesn't work; put "speak exactly" on Drive instead of the "Talk to
+Brightly" card; every conversation should be noted; the robot should understand using the context of
+both the operator and the person talking, and act only when asked; a visitor saying "I want to see
+the supervisor" should reach the operator; update the checks to test everything from fresh.
+
+1. **Voice:** the fallback to eSpeak is no longer for good: `_voice_retry_loop` tries Piper again every
+   2 min (`BRIGHTLY_VOICE_RETRY_S`); every failure gets a plain "What to do" (`_voice_hint`: out of
+   memory, wrong Piper build, crash, permissions, missing .so / espeak-ng-data, too slow, broken
+   voice file, aplay) shown in Settings → Voice and the Test result; Test the voice uses the loaded
+   Piper when it runs (one model copy in memory). `tools/pi/voice_test.py` rewritten as a voice doctor.
+   **The real cause on KK's Pi is still unknown**: ask for the doctor output / the "What to do" line.
+2. **Mic tap/tap** (chat + Drive → Speak exactly), red Stop button, auto-stop after 20 s.
+3. **Touch driving:** real touch events (`bindPress`: touch → touch events, mouse/pen → pointer events),
+   vibration tick, **Tap to go** mode (default on touch screens: tap = go, tap again/STOP = stop,
+   auto-stop 15 s, keep-alive every 200 ms) or **Hold**. It worked in Chrome touch emulation before
+   too, so the old failure on KK's device is not reproduced, only made more robust.
+4. **Drive → Speak exactly** card (type / mic / phrase chips), replacing the "Talk to Brightly" card.
+5. **Conversations:** the portal now passes the source to the brain (it used to pass only "portal",
+   even for the tablet). Each turn has `who` (operator = console/Pi keyboard, visitor = tablet/robot
+   mic) and is noted on disk; operator "say exactly" lines are turns too (`kind: say`). New
+   Conversations page (day list, search, "asked for the supervisor" filter). The chat shows visitors
+   on the left with a person icon.
+6. **Context + act only when asked:** the AI gets the last 8 turns labelled [Visitor]/[Operator]
+   (local model: 2) and CONTEXT_RULES (use the whole conversation; move/guide/look only when the
+   latest message asks; operator first). `is_command()` / `sounds_like_story()`: keyword shortcuts,
+   keyword fallbacks and "go to" intents only act on commands; an AI movement tag is ignored when the
+   sentence is a story. Before this, "I saw a dog turn left" or "my friend came here yesterday" made
+   the robot move (found while testing).
+7. **Supervisor call:** `brightly_talks.wants_supervisor()` ("I want to see the supervisor", "can I
+   talk to a real person", "call your manager", "I want to complain"; not "where is the manager's
+   office"). The robot answers politely (crisis: "I have alerted my rescue operator…"); the console
+   shows a pulsing banner, rings every 8 s, "!" on Conversations, tab title; **Answer** → robot says
+   "My supervisor is listening now", chat switches to Say exactly; **Done** closes it.
+8. **Checks rebuilt for a fresh run:** 74 checks in 13 groups (install → power → voice → chat →
+   ears → driving → memory → people → camera → map → internet → GPS → power).
+
+**Tested in session 7 (fakes only):** scenarios.js 56/56 (incl. supervisor flow, conversations page,
+labelled prompt, mic tap/tap with Chromium's fake mic, Speak exactly, touch tap-to-go + hold on an
+emulated touch phone, voice failure → "What to do" → comes back, stories don't move it, commands do),
+smoke.js no script errors. Fake rig fixes: fake whisper model is now > 1 MB (speech-to-text really
+runs), fake Piper can be broken at run time (`$W/fake_mode`), fake llama saves the last prompt.
+
 ---
 
 ## 8. Known problems / honest limits
 
-* **Natural voice on the real Pi: unverified.** Ask KK to press Settings → Voice → Test the voice
-  and send the status box text, or run `python3 ~/brightly_voice_test.py`.
+* **Natural voice on the real Pi FAILS (KK, session 7), cause unknown.** Ask for the output of
+  `python3 ~/brightly_voice_test.py --play` and the "What to do" line in Settings → Voice.
+* Touch driving failure on KK's device was not reproduced (works in emulation); retest with "Tap to go".
+* The supervisor call only reaches someone with the console open (no phone push yet).
 * **Tablet mic still failing for KK (session 4), cause unknown.** Check with Drive & talk → Mic
   check on the tablet: flag value exactly `http://192.168.68.109:8000`, Relaunch, Chrome (not
   Samsung Internet), permission not blocked. The new ears page shows the exact error.
@@ -349,15 +401,13 @@ desktop 1366/1440 (chat docked and closed), tablet 1024, phone 375, night look, 
 
 ## 9. Next session: to-do list (in this order)
 
-1. Ask KK for results of the session 5–6 install (they had the block and the one-time commands):
-   console v5 on laptop + phone (looks, chat, Night look), Settings → Test the voice (status box
-   text), tablet ears 24 h behaviour, add themself in Teach → People + "who am I?" + greeting,
-   servo wiring → Wiggle / Turn once / Look around. Fix what they report first.
-2. Anything KK wants changed in the new dashboard (order of cards, which numbers, colours).
-3. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
-   scan re-test (the red board false person); battery voltage divider → A0 → portal (then the
-   Dashboard gets a battery tile); calibrate map moves on the real floor; GPS module; USB mic;
-   institutional chat API; handover logic.
+1. KK's voice doctor output → fix the natural voice on the Pi.
+2. KK's results of the fresh test list (74 checks; especially touch driving, mic tap/tap, supervisor
+   call from the tablet, Conversations, "moves only when asked" with the real AI).
+3. Anything KK wants changed in the dashboard.
+4. Then the older list: flash sketch v3 + wire the 3 HC-SR04 and test the guard; Coral + crisis
+   scan re-test; battery voltage divider → A0 → portal; calibrate map moves on the real floor; GPS
+   module; USB mic; institutional chat API; supervisor call to a phone (push); handover logic.
 
 ---
 
@@ -373,3 +423,5 @@ desktop 1366/1440 (chat docked and closed), tablet 1024, phone 375, night look, 
 * Session 5: everything in §7.
 * Session 6: console v5 (left page tabs, dashboard with the camera as the big screen, chat with the
   Brightly logo on the right, navy / night looks), servo + face docs, 59 checks, camera-start fixes.
+* Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
+  conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).

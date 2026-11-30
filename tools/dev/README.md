@@ -22,8 +22,11 @@ python3 -m venv /tmp/cvenv && /tmp/cvenv/bin/pip install "opencv-python-headless
 BRIGHTLY_MODELS=/tmp/models bash tools/pi/get_face_models.sh
 ```
 ```bash
-VENV=/tmp/cvenv MODELS=/tmp/models tools/dev/run_fake_robot.sh
+VENV=/tmp/cvenv MODELS=/tmp/models BRIGHTLY_VOICE_RETRY_S=8 tools/dev/run_fake_robot.sh
 ```
+(`BRIGHTLY_VOICE_RETRY_S=8`: the natural voice retries every 8 s instead of 2 minutes, for scenario 11.
+Careful: the script runs `pkill -f fake_...`, which also kills a shell whose command line contains those
+names, so start it from a command of its own.)
 Python needs `pyserial` and `pillow`. Without `VENV` the faces and servos are simply off.
 
 Portal: http://localhost:8830 (any user name, password `pw`). Work folder `W=/tmp/brightly_fake`
@@ -39,10 +42,14 @@ look-around, opens `/ears` with Chromium's fake microphone, checks the phone lay
 drawers) and prints `ERRORS: none` when the pages have no script errors. Screenshots: `s_home.png`,
 `s_settings.png`, `s_scan.png`, `s_ears.png`, `s_phone.png`.
 
-`scenarios.js` checks whole stories (prints `FAILED: none` when all pass; screenshots `c_*.png`):
+`scenarios.js` checks whole stories (56 checks, prints `FAILED: none`; screenshots `c_*.png`):
 crisis colours in both looks, adding a person in the browser (needs a photo with one face), "who am
 I?", forget, tablet ears Stop ↔ Settings ↔ reload, power OFF on the chat + ears page, the offline
-banner (it stops and restarts `fake_llama.py`):
+banner (it stops and restarts `fake_llama.py`), the supervisor call (banner, Answer, Done), the
+Conversations page and the labelled AI prompt (`fake_llama.py` saves the last prompt in
+`$W/last_prompt.txt`), chat mic tap/tap, Drive → Speak exactly, touch driving (tap to go / hold),
+natural voice failing and coming back (`$W/fake_mode` = `broken` makes the fake Piper fail), and
+"moves only when asked" (stories don't move it):
 ```bash
 cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/scenarios.js . && FACE_JPG=/path/face.jpg REPO=~/robotics-Brightly- node scenarios.js
 ```

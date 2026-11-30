@@ -293,10 +293,10 @@ body.chat-open .chat{display:flex}
 .chatfab{display:none;position:fixed;right:18px;bottom:18px;width:62px;height:62px;padding:0;border-radius:50%;border:0;background:transparent;box-shadow:0 10px 26px -8px #0009;z-index:30}
 .chatfab img{width:100%;height:100%;border-radius:50%}
 .chatfab .ring{inset:-5px}
-.talkhint{display:flex;gap:12px;align-items:center;text-align:left;justify-content:flex-start;width:100%;cursor:pointer}
-.talkhint img{border-radius:50%;flex:none}
-.talkhint small{display:block;color:var(--muted);font-size:13.5px}
-@media (min-width:1280px){body.chat-open .talkhint{display:none}}
+.sayexact .talkrow{margin-top:12px}
+.sayexact .primary span{font-size:15px}
+@media (max-width:520px){.sayexact .primary span{display:none}}
+.mic.rec{animation:pulse 1.2s infinite}
 
 /* ── smaller screens: chat slides in from the right, page tabs from the left ── */
 @media (max-width:1279px){
@@ -384,6 +384,8 @@ body.chat-open .chat{display:flex}
 .statusbox.warn{border-color:color-mix(in srgb,var(--warn) 50%,transparent)}
 .statusbox.bad{border-color:color-mix(in srgb,var(--bad) 60%,transparent)}
 .statusbox b.ok{color:var(--ok)}.statusbox b.warn{color:var(--warn)}.statusbox b.bad{color:var(--bad)}
+.statusbox.ok,.statusbox.warn,.statusbox.bad,.card.hcard{color:var(--text)}
+.statusbox .fixhint{margin:8px 0 0;font-size:14px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb,var(--warn) 12%,transparent)}
 .statusbox pre{white-space:pre-wrap;font:12px/1.45 var(--mono);margin:6px 0 0;color:var(--muted)}
 
 /* look around */
@@ -520,6 +522,30 @@ pre.box{white-space:pre-wrap;font:12.5px/1.5 var(--mono);background:var(--bg2);b
 .doc table{border-collapse:collapse;width:100%;font-size:13.5px;display:block;overflow-x:auto}
 .doc th,.doc td{border:1px solid var(--line2);padding:5px 8px;text-align:left;vertical-align:top}
 .doc pre{white-space:pre-wrap;font:12.5px/1.5 var(--mono);background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto}
+
+/* chat: three people (the operator = you, a visitor, Brightly) */
+.msg.visitor .bubble{background:color-mix(in srgb,var(--s2) 12%,var(--card));border:1px solid color-mix(in srgb,var(--s2) 35%,var(--line))}
+.vav{width:30px;height:30px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:var(--s2);background:color-mix(in srgb,var(--s2) 15%,var(--card))}
+.vav svg{width:16px;height:16px}
+.bubble small.by{display:block;font-size:11.5px;opacity:.75;margin-bottom:2px}
+.bubble .helptag,.helptag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;background:var(--bad);color:#fff;margin-left:6px;vertical-align:1px}
+/* supervisor call */
+.banner.help{background:color-mix(in srgb,var(--s2) 22%,var(--card));border-left-color:var(--s2);animation:helpglow 1.2s ease-in-out infinite alternate}
+.banner.help.answering{animation:none;background:color-mix(in srgb,var(--ok) 14%,var(--card));border-left-color:var(--ok)}
+.banner.help q{font-weight:500}
+@keyframes helpglow{to{background:color-mix(in srgb,var(--s2) 34%,var(--card))}}
+/* conversations page */
+.convlist{display:flex;flex-direction:column;gap:10px}
+.conv{padding:0;overflow:hidden}
+.conv>summary{padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.conv>summary::after{margin-left:auto}
+.conv .lines{padding:4px 16px 14px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line)}
+.cline{display:grid;grid-template-columns:118px minmax(0,1fr);gap:10px;font-size:14.5px;padding-top:6px}
+.cline .w{font-size:12.5px;font-weight:700;color:var(--muted)}
+.cline .w small{display:block;font-weight:400;color:var(--faint)}
+.cline.visitor .w{color:color-mix(in srgb,var(--s2) 65%,var(--text))}.cline.operator .w{color:var(--accent)}.cline.robot .w{color:color-mix(in srgb,var(--s1) 75%,var(--text))}
+.cline .x{overflow-wrap:anywhere}
+@media (max-width:520px){.cline{grid-template-columns:1fr;gap:0}}
 
 /* toast */
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--card2);border:1px solid var(--line2);border-radius:12px;padding:11px 17px;max-width:min(560px,92vw);transition:.2s;z-index:50;pointer-events:none;box-shadow:0 12px 30px -10px #000}
