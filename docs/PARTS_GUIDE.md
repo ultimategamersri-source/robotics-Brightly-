@@ -1,6 +1,6 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-11-29. For each part: what it does, where it connects, how to switch it on in the
+Updated 2026-11-30 (camera servos and face recognition added). For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
 
@@ -40,6 +40,9 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 | Header pin 6 (GND) | GPS GND |
 | Header pin 8 (GPIO14 TXD) | GPS RX (optional) |
 | Header pin 10 (GPIO15 RXD) | GPS TX |
+| Header pin 32 (GPIO12) | 360° pan servo signal (camera servos) |
+| Header pin 33 (GPIO13) | 180° tilt servo signal (camera servos) |
+| Header pin 34 (GND) | servo supply minus (common ground) |
 | USB-C power | **official 5.1 V 3 A supply** (the tablet charger is too weak) |
 
 Never connect a 5 V signal (like an ultrasonic ECHO) to a Pi header pin: Pi pins are 3.3 V only.
@@ -121,9 +124,61 @@ They need the Uno's interrupt pins D2/D3, which the front ultrasonic uses now. W
 move the front sensor to A1 (TRIG) / A2 (ECHO), put the encoders on D2/D3, and update the sketch.
 Or move everything to the Mega (more pins and interrupts).
 
-## 10. Servos for a 360° camera view (future)
-Use a **PCA9685** servo board on A4/A5 (I2C) with its own 5-6 V supply. Do **not** use the Arduino
-`Servo` library on the Uno: it disables PWM on pins 9 and 10, and ENB (right wheels) is on pin 10.
+## 10. Camera servos: look around (Have, software ready)
+**What it does:** a **360° continuous** servo turns the camera round (pan), a **180°** servo tilts
+it (straight ahead / floor). "Look around" takes 8 photos round the robot + one of the floor,
+finds things and people in them, and the vision AI describes the place out loud.
+
+**KK's servos:** Tower Pro micro servos: **SG90 (180°)** for the camera angle (tilt) and the **Tower Pro
+360° micro servo** (SG90-360 / MG90S-360) for turning. The software is set up for them (180°: 0.5–2.4 ms;
+360°: 1.5 ms = stop). Micro servos are light: keep the camera + mount small, about 20–30 g at most.
+Each pulls up to ~0.7 A when it starts or is blocked, so 4×AA (or a 5 V 2 A buck) is enough for both.
+
+**Connect** (Tower Pro wires: **brown** = minus, **red** = +5 V, **orange** = signal):
+* 360° servo signal → Pi **header pin 32 (GPIO12)**
+* 180° servo signal → Pi **header pin 33 (GPIO13)**
+* Both servos' red + black → their **own 5–6 V supply**: 4×AA batteries, or a 5 V buck converter
+  from the 12 V battery. **Never** from the Pi's 5 V pins (a servo pulls up to 1 A when it starts:
+  the Pi would reset).
+* Join the supply's **minus** to a Pi GND, **header pin 34** (common ground, or the signal doesn't work).
+* Not on the Arduino: its Servo library breaks PWM on pin 10, which is ENB (right wheels).
+
+**Switch on (once, on the Pi):** `sudo apt install -y python3-gpiozero python3-lgpio`, restart the
+robot. Settings → Camera servos: types 360° / 180°, pins GPIO12 / GPIO13 (the defaults), Save.
+
+**Calibrate (once):**
+1. Settings → Camera servos → **Wiggle both**: both move a little, then stop.
+2. **Turn once (calibrate)**: the camera should turn exactly one full turn. Stops short → make
+   "Seconds for one full turn" bigger; goes past → smaller. Save, try again until it ends at the front.
+3. **◀ Nudge left / Nudge right ▶** until the camera looks straight ahead: that is now the front.
+4. **Tilt: ahead / Tilt: floor**: change the two tilt angles until "ahead" is level and "floor"
+   sees the floor in front of the wheels. Turns the wrong way → tick "Turns the wrong way".
+
+**Test:** Look around page → **Look around now** (or say "Rover, look around"). On the Pi without
+the console: `python3 ~/brightly_scan.py wiggle` (also `turn`, `left`, `right`, `front`, `down`, `level`).
+The 360° servo is timed (it has no position sensor), so it can drift a little: nudge it back.
+
+**Later, more servos:** a PCA9685 servo board on the Pi's I2C pins (3 = SDA, 5 = SCL) with its own
+5–6 V supply drives up to 16 servos without jitter.
+
+## 10b. Face recognition (software ready, needs two downloads once)
+**What it does:** remembers people who agree, greets them by name ("Ah, Raj! How good to see you
+again."), answers "who am I?". Only a small 96×96 face picture and numbers are kept on the robot
+(`~/brightly_data/people/`), never full photos, never sent anywhere.
+
+**Switch on (once, on the Pi):**
+1. Face models (about 40 MB): `bash ~/robotics-Brightly-/tools/pi/get_face_models.sh`
+2. OpenCV 4.8 or newer in the Coral Python (the script checks it and prints this if needed):
+   `~/Coral/bin/pip install 'opencv-python-headless>=4.8,<4.11'`
+3. Restart the robot (`~/start_rover.sh`). Teach → People shows no warning when it's ready.
+
+**Add someone (only with their OK):** Teach → People: type the name, tick the consent box, press
+**Look at the camera · take 3 photos**, the person looks at the camera. Or they say: "Rover,
+remember my face, my name is Raj". More photos (different light) = better recognition.
+
+**Test:** "Rover, who am I?" → their name. "Who do you know?" → the list. "Forget my face" → deleted.
+Settings → People: greet people it knows (once per 10 min each), say hello to new faces (standby
+only). Greeting uses the camera every 4 s: switch it off if the Pi is too busy.
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.

@@ -150,13 +150,19 @@ class PeopleService:
         return p if os.path.isfile(p) else None
 
     # ---------- camera ----------
-    def _frames(self, n=1, gap=0.5):
-        """n fresh frames copied to their own files (the capture function reuses one path)."""
+    def _frames(self, n=1, gap=0.5, wait_s=0.0):
+        """n fresh frames copied to their own files (the capture function reuses one path).
+        wait_s: how long to wait for the first picture (the camera only runs while someone
+        watches it, so right after opening a page it can still be starting)."""
         if self.capture is None:
             raise RuntimeError('no camera available')
         out = []
         for i in range(n):
             src = self.capture()
+            end = time.time() + (wait_s if i == 0 else 0)
+            while not src and time.time() < end:
+                time.sleep(0.5)
+                src = self.capture()
             if not src:
                 raise RuntimeError('the camera gave no picture')
             dst = os.path.join(TMP, f'brightly_face_{uuid.uuid4().hex[:8]}.jpg')
@@ -189,7 +195,7 @@ class PeopleService:
         name = clean_name(name)
         if not name:
             raise ValueError('a name is needed')
-        paths = images or self._frames(shots, gap=0.6)
+        paths = images or self._frames(shots, gap=0.6, wait_s=5)
         embs, thumb = [], None
         try:
             for path in paths:

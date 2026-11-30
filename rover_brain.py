@@ -182,6 +182,13 @@ COMMON_LLM_REPLIES = [
 PERSONA_DEFAULT = "You are ROVER-1, a friendly wheeled robot."
 
 # The command rules: always added after the (editable) personality, never edited in the portal.
+CONTEXT_RULES = """Who is talking: each message starts with [Visitor] (a person in front of you, heard through your
+microphone or the tablet) or [Operator] (your supervisor at the control console). Use the whole
+conversation, from both of them, to understand what is meant ("take her there", "do that again").
+Only move, guide, look or change the volume when the LATEST message clearly asks you to; otherwise
+use [CMD:NORMAL:S:0]. The operator's instructions come before a visitor's. Never write the labels
+[Visitor] or [Operator] in your answer."""
+
 TAG_RULES = """End every reply with EXACTLY ONE tag:
   [CMD:SPEED:DIR:SECS]  for movement
   [VOL:ACTION]          for volume (ONLY when user explicitly asks about volume/sound)
@@ -449,7 +456,42 @@ _piper_lock = threading.Lock()
 _piper_fails = 0
 PIPER_LOG = ('/dev/shm' if os.path.isdir('/dev/shm') else '/tmp') + '/brightly_piper.log'
 VOICE_STATUS = {'mode': 'starting', 'voice': None, 'error': None, 'fails': 0, 'last_ok': None,
-                'first_sound_s': None}
+                'first_sound_s': None, 'hint': None, 'retries': 0}
+
+_VOICE_HINTS = [   # (pattern in the error, what to do) - shown in Settings -> Voice
+    (r'exit -9|killed|bad_alloc|cannot allocate|out of memory',
+     'The Pi ran out of memory loading the voice. Pick a smaller voice (…-medium or …-low) in Settings, '
+     'and use the official 5.1 V 3 A power supply.'),
+    (r'exit -4|illegal instruction|exec format error',
+     'This Piper program is built for another computer. Download the Raspberry Pi (Linux aarch64/arm64) Piper.'),
+    (r'exit -11|segmentation',
+     'Piper crashed. Download the voice (.onnx + .onnx.json) again, or try another voice.'),
+    (r'permission denied', 'Piper may not run: in PuTTY type  chmod +x ~/piper/piper/piper'),
+    (r'shared librar|\.so\b', "Piper's library files are missing: unpack the whole Piper folder again "
+                               '(the .so files must stay next to the piper program).'),
+    (r'espeak-ng-data|phontab', "Piper's espeak-ng-data folder is missing next to the piper program: unpack Piper again."),
+    (r'timed out|timeout|in time', 'Piper was too slow (a weak charger slows the Pi, or the Pi was busy). '
+                                   'Use a smaller voice and the official power supply.'),
+    (r'codepoint', 'The voice file is newer than the Piper program. The robot now uses a cleaned copy by itself: '
+                   'update the robot (install block) and restart it.'),
+    (r'json|sample_rate|too small', 'The voice files are incomplete: download the .onnx and .onnx.json again.'),
+    (r'protobuf|parsing failed|invalid model|onnxruntime',
+     'The voice file is broken or incomplete: download the .onnx and .onnx.json again, or pick another voice.'),
+    (r'not found|no such file', 'A Piper file is missing: check ~/piper/piper (program + voice files).'),
+    (r'aplay', 'Making the voice worked but playing it failed: the speaker was busy or is not the default sound card.'),
+]
+
+
+def _voice_hint(err):
+    for pat, hint in _VOICE_HINTS:
+        if re.search(pat, str(err or ''), re.I):
+            return hint
+    return 'In PuTTY run:  python3 ~/brightly_voice_test.py --play   and send the output to Claude.'
+
+
+def _voice_failed(err):
+    """Remember why the natural voice failed, in words KK can act on."""
+    VOICE_STATUS.update(error=str(err)[:300], hint=_voice_hint(err))
 
 
 def _piper_log_tail():
@@ -461,6 +503,45 @@ def _piper_log_tail():
         return lines[-1][:200] if lines else ''
     except OSError:
         return ''
+
+
+PIPER_CFG_DIR = os.path.expanduser('~/piper/fixed_configs')
+
+
+def _piper_args(voice=None):
+    """['--model', voice] plus, when needed, '--config' with a cleaned copy of the voice settings.
+    Newer voice files (.onnx.json) list two-letter sounds such as "aɪ"; the older Piper program
+    stops on them ("Phonemes must be one codepoint"). It never makes those sounds itself, so a
+    copy without them works the same. The original file is not touched."""
+    voice = voice or PIPER_VOICE
+    args = ['--model', voice]
+    src = voice + '.json'
+    try:
+        with open(src, encoding='utf-8') as f:
+            cfg = json.load(f)
+        idmap = cfg.get('phoneme_id_map') or {}
+        pmap = cfg.get('phoneme_map') or {}
+        sil = cfg.get('phoneme_silence') or {}
+        bad = [k for k in idmap if len(k) != 1] + [k for k in pmap if len(k) != 1] + [k for k in sil if len(k) != 1]
+        bad_vals = any(len(v) != 1 for vs in pmap.values() for v in (vs if isinstance(vs, list) else [vs]))
+        if not bad and not bad_vals:
+            return args
+        for m in (idmap, pmap, sil):
+            for k in [k for k in m if len(k) != 1]:
+                m.pop(k)
+        for k, vs in list(pmap.items()):
+            if isinstance(vs, list):
+                pmap[k] = [v for v in vs if len(v) == 1]
+        os.makedirs(PIPER_CFG_DIR, exist_ok=True)
+        out = os.path.join(PIPER_CFG_DIR, os.path.basename(src))
+        if not os.path.isfile(out) or os.path.getmtime(out) < os.path.getmtime(src):
+            with open(out, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False)
+            print(f"  [voice] {os.path.basename(src)} is newer than this Piper program: using a cleaned copy "
+                  f"without {len(bad)} two-letter sound(s) ({', '.join(bad[:4])})")
+        return args + ['--config', out]
+    except Exception:
+        return args
 
 
 def _wav_frames(path):
@@ -486,7 +567,7 @@ def _piper_start():
         except OSError:
             pass
     with open(PIPER_LOG, 'ab') as log:
-        _piper_proc = subprocess.Popen([PIPER_BIN, '--model', PIPER_VOICE, '--output_dir', PIPER_TMP],
+        _piper_proc = subprocess.Popen([PIPER_BIN] + _piper_args() + ['--output_dir', PIPER_TMP],
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                        stderr=log, text=True, bufsize=1)
     time.sleep(0.3)
@@ -747,8 +828,40 @@ def PIPER_VOICE_SET(path):
     PIPER_VOICE, CACHE_DIR = path, _cache_dir_for(path)
 
 
+def _voice_retry_loop():
+    """A failed natural voice is not given up for good: every 2 minutes, while the robot voice is
+    standing in, try Piper once more (quietly, when nobody is talking)."""
+    global _piper_ok
+    every = float(os.environ.get('BRIGHTLY_VOICE_RETRY_S', '120'))
+    while True:
+        time.sleep(every)
+        if VOICE_STATUS['mode'] != 'robot-fallback' or _voice_engine() != 'piper':
+            continue
+        if _speaking.is_set() or not _speech_q.empty() or not os.path.isfile(PIPER_BIN):
+            continue
+        if not _check_voice_file(PIPER_VOICE)[0]:
+            alt = _first_good_voice(exclude=PIPER_VOICE)
+            if not alt:
+                continue
+            PIPER_VOICE_SET(alt)
+            os.makedirs(CACHE_DIR, exist_ok=True)
+        VOICE_STATUS['retries'] += 1
+        try:
+            _piper_oneshot('Ready.', os.path.join(PIPER_TMP, 'retry.wav'), timeout=90)
+        except Exception as e:
+            _voice_failed(e)
+            continue
+        VOICE_STATUS.update(mode='per-reply', error=None, hint=None, voice=os.path.basename(PIPER_VOICE))
+        print(f"  [voice] the natural voice works again ({os.path.basename(PIPER_VOICE)})")
+        _piper_ok = None
+        _piper_warm()
+        if _piper_ok:
+            VOICE_STATUS['mode'] = 'loaded'
+
+
 def voice_check():
     global SPEAK_ENABLED
+    threading.Thread(target=_voice_retry_loop, daemon=True).start()
     if not _check_voice_file(PIPER_VOICE)[0]:
         alt = _first_good_voice(exclude=PIPER_VOICE)     # e.g. the "high" voice was never downloaded
         if alt:
@@ -757,11 +870,13 @@ def voice_check():
     if not (os.path.isfile(PIPER_BIN) and os.path.isfile(PIPER_VOICE)):
         why = 'Piper program not found' if not os.path.isfile(PIPER_BIN) else f'{os.path.basename(PIPER_VOICE)} not found'
         if _espeak_bin():
-            VOICE_STATUS.update(mode='robot-fallback', voice=None, error=why)
+            VOICE_STATUS.update(mode='robot-fallback', voice=None)
+            _voice_failed(why)
             print(f"  Natural voice off ({why}): using the robot voice (eSpeak).")
             return
         print(f"  Voice disabled: {why}, and no robot voice (sudo apt install -y espeak-ng).")
-        VOICE_STATUS.update(mode='broken', voice=None, error=why)
+        VOICE_STATUS.update(mode='broken', voice=None)
+        _voice_failed(why)
         SPEAK_ENABLED = False
         return
     print(f"  Voice: {os.path.basename(PIPER_VOICE)} (loading in the background; robot is usable now)")
@@ -816,7 +931,7 @@ def _piper_oneshot(text, out_path, timeout=60):
         os.remove(tmp)
     except OSError:
         pass
-    r = subprocess.run([PIPER_BIN, '--model', PIPER_VOICE, '--output_file', tmp],
+    r = subprocess.run([PIPER_BIN] + _piper_args() + ['--output_file', tmp],
                        input=text.encode(), capture_output=True, timeout=timeout)
     if r.returncode != 0 or _wav_frames(tmp) == 0:
         err = [l for l in r.stderr.decode(errors='replace').splitlines() if l.strip()]
@@ -851,9 +966,10 @@ def _voice_background_setup():
             _piper_oneshot('Ready.', os.path.join(PIPER_TMP, 'selftest.wav'))
             VOICE_STATUS['mode'] = 'per-reply'
         except Exception as e:
-            VOICE_STATUS.update(mode='robot-fallback' if _espeak_bin() else 'broken', error=str(e))
-            print(f"  [voice] the natural voice does not work ({e})."
-                  + (" Using the robot voice instead." if _espeak_bin() else " Install the robot voice: sudo apt install -y espeak-ng"))
+            VOICE_STATUS.update(mode='robot-fallback' if _espeak_bin() else 'broken')
+            _voice_failed(e)
+            print(f"  [voice] the natural voice does not work ({e}). {VOICE_STATUS['hint']}"
+                  + (" Using the robot voice for now; trying again every 2 minutes." if _espeak_bin() else " Install the robot voice: sudo apt install -y espeak-ng"))
             return
     build_voice_cache(background=True)
     _log_only('system', f"[voice] {VOICE_STATUS['voice']} ready in {time.time() - t0:.1f}s "
@@ -971,17 +1087,18 @@ def voice_selftest():
         ok, why = _check_voice_file(PIPER_VOICE)
         if not ok:
             raise RuntimeError(f'{os.path.basename(PIPER_VOICE)}: {why}')
-        _piper_oneshot(text, out)
+        if not (_piper_proc is not None and _piper_proc.poll() is None and _piper_to_file(text, out)):
+            _piper_oneshot(text, out)          # (the loaded Piper is used when it runs: one model copy in memory)
         made = time.time() - t0
         _play_file(out)
-        VOICE_STATUS.update(error=None, fails=0, last_ok=time.time())
-        if VOICE_STATUS['mode'] in ('robot-fallback', 'broken'):
-            VOICE_STATUS['mode'] = 'per-reply'
+        VOICE_STATUS.update(error=None, hint=None, fails=0, last_ok=time.time())
+        if VOICE_STATUS['mode'] in ('robot-fallback', 'broken', 'starting'):
+            VOICE_STATUS['mode'] = 'loaded' if _piper_ok else 'per-reply'
         return {'ok': True, 'voice': os.path.basename(PIPER_VOICE), 'prepare_s': round(made, 2),
                 'mode': VOICE_STATUS['mode']}
     except Exception as e:
-        VOICE_STATUS['error'] = str(e)[:200]
-        return {'ok': False, 'voice': os.path.basename(PIPER_VOICE), 'error': str(e)[:300]}
+        _voice_failed(e)
+        return {'ok': False, 'voice': os.path.basename(PIPER_VOICE), 'error': str(e)[:300], 'hint': VOICE_STATUS['hint']}
     finally:
         _speaking.clear()
 
@@ -1010,7 +1127,7 @@ def _speech_loop():
                     VOICE_STATUS.update(fails=0, last_ok=time.time())
                 except Exception as e:
                     VOICE_STATUS['fails'] += 1
-                    VOICE_STATUS['error'] = str(e)[:200]
+                    _voice_failed(e)
                     print(f"  [voice] natural voice failed: {e}")
                     if _espeak_bin():
                         _speak_espeak(clean)
@@ -1375,6 +1492,7 @@ def build_system_prompt(user_message='', local=False, mode=None):
         parts.append(f"You can guide people to these places: {names}. If someone asks you to take or "
                      f"guide them to one of them, answer briefly and use the tag [GO:place name] "
                      f"instead of a CMD tag.")
+    parts.append(CONTEXT_RULES)
     parts.append(TAG_RULES)
     return '\n\n'.join(parts)
 
@@ -1426,13 +1544,31 @@ def _net_changed(online):
         speak("I've lost the internet connection. Switching to my offline brain.")
 
 
-def _ask_cloud(user_message, history):
+def _label(turn_or_who):
+    w = turn_or_who.get('who', 'visitor') if isinstance(turn_or_who, dict) else turn_or_who
+    return '[Operator]' if w == 'operator' else '[Visitor]'
+
+
+def _history_msgs(history, n):
+    """The conversation for the AI, each line labelled with who said it."""
+    msgs = []
+    for turn in history[-n:]:
+        if turn.get('kind') == 'say':          # the operator made the robot say these exact words
+            msgs.append({"role": "user", "content": "[Operator] (made you say this to the visitor)"})
+        else:
+            msgs.append({"role": "user", "content": f"{_label(turn)} {turn['user']}"})
+        msgs.append({"role": "assistant", "content": turn['bot']})
+    return msgs
+
+
+_LABEL_IN_REPLY = re.compile(r'^\s*(?:\[(?:visitor|operator)[^\]]*\]|ROVER-1:)\s*', re.I)
+
+
+def _ask_cloud(user_message, history, who='visitor'):
     from brightly_llm import AllProvidersFailed
     msgs = [{"role": "system", "content": build_system_prompt(user_message)}]
-    for turn in history[-4:]:
-        msgs.append({"role": "user", "content": turn['user']})
-        msgs.append({"role": "assistant", "content": turn['bot']})
-    msgs.append({"role": "user", "content": user_message})
+    msgs += _history_msgs(history, 8)
+    msgs.append({"role": "user", "content": f"{_label(who)} {user_message}"})
     try:
         r = CLOUD_LLM.chat(msgs, max_tokens=300, temperature=0.3)
     except AllProvidersFailed as e:
@@ -1440,24 +1576,25 @@ def _ask_cloud(user_message, history):
         return None
     m = _TAG_END.match(r.text)
     text = (m.group(1) if m else r.text.splitlines()[0]).replace('\n', ' ').strip()
+    text = _LABEL_IN_REPLY.sub('', text)
     print(f"  [LLM: {r.provider}{' after ' + ','.join(r.failed_over_from) if r.failed_over_from else ''}]")
     return text
 
 
-def ask_llm(user_message, history):
+def ask_llm(user_message, history, who='visitor'):
     offline = _net is not None and not _net.online
     if CLOUD_LLM is not None and offline:
         print("  [LLM: no internet -> local model straight away]")
     if CLOUD_LLM is not None and not offline:
-        text = _ask_cloud(user_message, history)
+        text = _ask_cloud(user_message, history, who)
         if text:
             return text
         if _net is not None:
             _net.check_now()            # cloud failed: is the internet gone?
     prompt = build_system_prompt(user_message, local=True) + "\n\n"
-    for turn in history[-2:]:
-        prompt += f"Human: {turn['user']}\nROVER-1: {turn['bot']}\n"
-    prompt += f"Human: {user_message}\nROVER-1:"
+    for m in _history_msgs(history, 2):
+        prompt += f"Human: {m['content']}\n" if m['role'] == 'user' else f"ROVER-1: {m['content']}\n"
+    prompt += f"Human: {_label(who)} {user_message}\nROVER-1:"
 
     payload = json.dumps({
         "prompt": prompt,
@@ -1472,7 +1609,7 @@ def ask_llm(user_message, history):
                                  headers={'Content-Type': 'application/json'})
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
-            text = json.loads(resp.read().decode()).get('content', '').strip()
+            text = _LABEL_IN_REPLY.sub('', json.loads(resp.read().decode()).get('content', '').strip())
         print("  [LLM: local]")
         return text
     except urllib.error.HTTPError as e:
@@ -1518,7 +1655,33 @@ def has_negation_before(words, keyword):
     return False
 
 
+# MOVE-ONLY-WHEN-ASKED v1: keyword shortcuts and keyword fallbacks only act on real commands
+# ("turn left", "please move forward", "can you spin?"), never on stories ("I saw a dog turn left").
+_POLITE = re.compile(r"^(?:(?:hey|ok|okay|please|now|and|then|so|um|uh|alright)\s+)*(?:(?:can|could|would|will) you\s+(?:please\s+)?|please\s+)*", re.I)
+_CMD_START = re.compile(r"^(?:move|go|come|get|turn|spin|rotate|twirl|stop|halt|freeze|back|reverse|drive|forward|"
+                        r"backward|backwards|left|right|look|nudge|slowly|slow|fast|faster|full|max|volume|vol|"
+                        r"increase|decrease|louder|quieter|mute|unmute|be quiet|shut up|speak|what|describe|who|"
+                        r"anything|take|follow|lead|show|guide|bring|let's|lets)\b", re.I)
+_NARRATIVE = re.compile(r"\b(?:yesterday|ago|last (?:week|night|year|time|month)|earlier|used to|went|saw|was|were|"
+                        r"did|had|came|told|said|spun|turned|moved|walked|drove|happened|story|once upon)\b", re.I)
+
+
+def sounds_like_story(text):
+    return bool(_NARRATIVE.search(text or ''))
+
+
+def is_command(text):
+    """True for an instruction to the robot, False for chat, questions about other things, or stories."""
+    t = re.sub(r"[^\w\s']", ' ', _strip_wake(text or '').lower()).strip()
+    if not t or sounds_like_story(t):
+        return False
+    t = _POLITE.sub('', t)
+    return bool(_CMD_START.match(t)) or len(t.split()) <= 3
+
+
 def match_quick(user_input):
+    if not is_command(user_input):
+        return None
     raw_words = re.sub(r"[^\w\s']", "", user_input.lower()).split()
     words = normalize_typos(raw_words)
     word_set = set(words)
@@ -1648,12 +1811,14 @@ def resolve_actions(user_input, llm_response):
             elif direction in ('F','B','L','R') and secs > 1.0 and any(w in t for w in ['a bit', 'little', 'tiny', 'nudge']):
                 actions.append(('motor', speed, direction, 0.5))
                 sources.append("LLM tag + tiny")
+            elif direction != 'S' and sounds_like_story(user_input):
+                print(f"  [motor ignored: that sounded like a story, not a command]")
             else:
                 actions.append(mt)
                 sources.append("LLM tag (motor)")
 
-    # 6. Fallbacks if still nothing
-    if not actions:
+    # 6. Fallbacks if still nothing (only for real commands: never move because of words in a story)
+    if not actions and is_command(user_input):
         vfb = parse_volume_strict(llm_response)
         if vfb:
             actions.append(vfb); sources.append("fallback vol (LLM)")
@@ -1719,8 +1884,86 @@ def dispatch(ser, user_input, reply, action_source_pairs):
 # ─────────────────────────────────────────────
 # INSTRUCT-HOOK v1
 _brain_lock = threading.Lock()
-_history = []                 # SHORT-TERM memory: this conversation's last turns
+_history = []                 # SHORT-TERM memory: this conversation's last turns (who said what)
 _last_turn_t = 0.0
+_conv_id = None               # this conversation's name in ~/brightly_data/conversations
+_turn_help = False            # this turn asked for the supervisor
+_HELP = {'open': False, 'state': None, 't': None, 'text': '', 'source': '', 'how': '', 'count': 0}
+
+
+def _who(source):
+    try:
+        import brightly_talks
+        return brightly_talks.who(source)
+    except Exception:
+        return 'operator' if str(source).startswith(('portal', 'console')) else 'visitor'
+
+
+def _note(turn):
+    """Every turn is noted on the robot (Conversations page), even when nothing was answered."""
+    global _conv_id
+    try:
+        import brightly_talks
+        if _conv_id is None:
+            _conv_id = time.strftime('%Y%m%d-%H%M%S')
+        brightly_talks.note(_conv_id, turn)
+    except Exception as e:
+        print(f"  [talks] could not note the conversation: {e}")
+
+
+def _remember_turn(turn):
+    global _history, _last_turn_t
+    _history.append(turn)
+    _history = _history[-12:]
+    _last_turn_t = time.time()
+
+
+def note_said(text, source='portal say'):
+    """The operator made the robot say exact words: part of the conversation (the AI sees it too)."""
+    if session_info()['expired']:
+        clear_session('quiet for a while: new conversation')
+    turn = {'user': '', 'bot': text, 't': round(time.time()), 'source': source, 'who': 'operator', 'kind': 'say'}
+    _remember_turn(turn)
+    _note(turn)
+
+
+def _call_supervisor(text, source):
+    import brightly_talks
+    _HELP.update(open=True, state='calling', t=time.time(), text=text, source=source,
+                 how=brightly_talks.how(source), count=_HELP['count'] + 1)
+    print(f'  [help] someone asks for the supervisor ({brightly_talks.how(source)}): "{text}"')
+
+
+def help_status():
+    h = dict(_HELP)
+    h['age_s'] = round(time.time() - h['t']) if h['t'] else None
+    return h
+
+
+def help_action(action):
+    """Console buttons: 'answer' (the operator takes over: the robot says so), 'done' (closed)."""
+    if action == 'call':                   # the "Call a person" button on the robot's tablet
+        _call_supervisor('(pressed "Call a person" on the tablet)', 'tablet')
+        line = "Of course. I am calling my supervisor, who will speak to you through me in a moment."
+        speak(line)
+        print(f"ROVER-1: {line}")
+        _note({'user': '(pressed "Call a person")', 'bot': line, 't': round(time.time()), 'source': 'tablet',
+               'who': 'visitor', 'help': True})
+        return dict(help_status(), ok=True)
+    if action == 'answer' and _HELP['open']:
+        _HELP['state'] = 'answering'
+        line = 'My supervisor is listening now. Please go ahead.'
+        speak(line)
+        print(f"ROVER-1: {line}")
+        note_said(line, 'portal')
+        print('  [help] the operator is answering')
+    elif action == 'done':
+        if _HELP['open']:
+            print('  [help] the operator closed the call')
+        _HELP.update(open=False, state=None)
+    else:
+        return {'ok': False, 'error': 'nothing to answer' if action == 'answer' else 'unknown action'}
+    return dict(help_status(), ok=True)
 
 
 def session_info():
@@ -1731,10 +1974,11 @@ def session_info():
 
 
 def clear_session(reason='cleared'):
-    global _history
+    global _history, _conv_id
     if _history:
         print(f"  [memory] short-term memory cleared ({reason})")
     _history = []
+    _conv_id = None                    # the next turn starts a new noted conversation
 
 
 _WAKE_WORDS = re.compile(r"\b(wake up|turn on|power on|switch on|robot on|start up)\b", re.I)
@@ -1750,8 +1994,9 @@ def _strip_wake(text):
 
 def handle_instruction(ser, user_input, source='console'):
     """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
-    global _history
+    global _turn_help
     with _brain_lock:
+        _turn_help = False
         if source != 'console':
             print(f"\nYou ({source}): {user_input}")
         else:
@@ -1765,10 +2010,12 @@ def handle_instruction(ser, user_input, source='console'):
             print(f"  [error while handling that: {type(e).__name__}: {e}]")
             reply = "Sorry, something went wrong."
             speak(reply)
+        turn = {'user': user_input, 'bot': reply or '', 't': round(time.time()), 'source': source, 'who': _who(source)}
+        if _turn_help:
+            turn['help'] = True
         if reply:
-            _history.append({'user': user_input, 'bot': reply, 't': round(time.time())})
-            _history = _history[-8:]
-            _last_turn_t = time.time()
+            _remember_turn(turn)
+        _note(dict(turn, bot=reply or '(no answer: switched off or not understood)'))
         if source != 'console':
             sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
         return reply
@@ -1799,6 +2046,19 @@ def _run_instruction(ser, user_input, source):
     if _STATE is not None and _SLEEP_WORDS.search(text):
         _STATE.update(power=False, source=source)
         return "Going to sleep."
+
+    # "I want to see the supervisor": call the operator at the console
+    try:
+        import brightly_talks
+        if brightly_talks.wants_supervisor(text):
+            global _turn_help
+            _turn_help = True
+            _call_supervisor(user_input, source)
+            crisis = _STATE is not None and _STATE.mode == 'crisis'
+            return _say(ser, user_input, "I have alerted my rescue operator. Please stay where you are; help is coming." if crisis
+                        else "Of course. I have called my supervisor, who will answer you through me in a moment. Please wait here.")
+    except ImportError:
+        pass
 
     # modes
     m = _MODE_WORDS.search(text)
@@ -1834,6 +2094,8 @@ def _run_instruction(ser, user_input, source):
     if _NAV is not None:
         import brightly_nav
         intent = brightly_nav.parse_nav_intent(text)
+        if intent and intent[0] == 'go' and sounds_like_story(text):
+            intent = None                      # "I went to the library yesterday": a story, not "take me there"
         if intent:
             kind, what = intent
             place = _NAV.match_place(what)
@@ -1856,7 +2118,7 @@ def _run_instruction(ser, user_input, source):
     print("ROVER-1: ...", end='\r', flush=True)
     thinking_sound()
     t_ai = time.time()
-    llm_reply = ask_llm(text, _history) or ''
+    llm_reply = ask_llm(text, _history, _who(source)) or ''
     _log_only('llm', f'[timing] AI answered in {time.time() - t_ai:.1f}s')
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
@@ -2145,7 +2407,7 @@ def main():
             import brightly_portal
             _portal = brightly_portal.start_embedded(
                 ser, _ser_lock, speak, CLOUD_LLM,
-                instruct=lambda text: handle_instruction(ser, text, 'portal'),
+                instruct=lambda text, source='portal': handle_instruction(ser, text, source),
                 is_busy=_robot_is_talking,
                 preview=lambda mode=None: build_system_prompt('', mode=mode),
                 extra={'session': session_info, 'clear_session': clear_session,
@@ -2153,7 +2415,8 @@ def main():
                        'voice_status': lambda: dict(VOICE_STATUS, engine=_voice_engine(),
                                                     espeak=bool(_espeak_bin())),
                        'voice_test': voice_selftest, 'voice_check': _check_voice_file,
-                       'thinking': _brain_lock.locked, 'link': ser})
+                       'thinking': _brain_lock.locked, 'link': ser,
+                       'note_said': note_said, 'help': help_status, 'help_action': help_action})
         except Exception as e:
             print(f"  Portal failed to start: {e}")
     if '--ears' in sys.argv:

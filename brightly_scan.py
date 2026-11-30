@@ -95,15 +95,17 @@ class ServoRig:
             self._err_t = time.time()
             return
         try:
+            # Tower Pro micro servos (KK's): SG90 180° = 0.5-2.4 ms for 0-180°; SG90 / MG90S 360° continuous =
+            # 1.5 ms stop, 1.0 / 2.0 ms full speed each way. 2.4 ms (not 2.5) so the SG90 never pushes on its end stop.
             if cfg['pan'] == '360':
                 # continuous servo: value -1..1 = full speed one way..the other, None = stop
                 self.pan = Servo(cfg['pan_pin'], initial_value=None, min_pulse_width=1 / 1000, max_pulse_width=2 / 1000)
             elif cfg['pan'] == '180':
                 self.pan = AngularServo(cfg['pan_pin'], initial_angle=None, min_angle=0, max_angle=180,
-                                        min_pulse_width=0.5 / 1000, max_pulse_width=2.5 / 1000)
+                                        min_pulse_width=0.5 / 1000, max_pulse_width=2.4 / 1000)
             if cfg['tilt'] == '180':
                 self.tilt = AngularServo(cfg['tilt_pin'], initial_angle=None, min_angle=0, max_angle=180,
-                                         min_pulse_width=0.5 / 1000, max_pulse_width=2.5 / 1000)
+                                         min_pulse_width=0.5 / 1000, max_pulse_width=2.4 / 1000)
             self.error = None
             self.pos = 0.0
         except Exception as e:
@@ -300,7 +302,12 @@ class Scanner:
             self.progress = ''
 
     def _photo(self, folder, name):
-        src = self.capture()
+        src = None
+        for attempt in range(3):            # a camera that is (re)starting can miss one picture
+            src = self.capture()
+            if src and os.path.isfile(src):
+                break
+            time.sleep(0.5)
         if not src or not os.path.isfile(src):
             raise RuntimeError('the camera gave no picture')
         dst = os.path.join(folder, name)
