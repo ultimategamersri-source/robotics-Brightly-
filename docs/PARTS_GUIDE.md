@@ -1,6 +1,7 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-11-30 (camera servos and face recognition added). For each part: what it does, where it connects, how to switch it on in the
+Updated 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
+**This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
 
@@ -50,7 +51,7 @@ That's why the ultrasonic sensors go on the Arduino.
 
 ---
 
-## 1. Three HC-SR04 ultrasonic sensors (Have, software ready)
+## 1. Three HC-SR04 ultrasonic sensors (Have, **working** since 2026-11-30)
 **What it does:** the Arduino stops driving forward when something is closer than 25 cm in front
 (15 cm on the corners), refuses to drive into it, and sends distances to the Pi 4 times a second.
 Guiding waits ("Excuse me, please let me pass") and continues when the way is clear.
@@ -124,7 +125,7 @@ They need the Uno's interrupt pins D2/D3, which the front ultrasonic uses now. W
 move the front sensor to A1 (TRIG) / A2 (ECHO), put the encoders on D2/D3, and update the sketch.
 Or move everything to the Mega (more pins and interrupts).
 
-## 10. Camera servos: look around (Have, software ready)
+## 10. Camera servos: look around (Have: Tower Pro SG90 + Tower Pro 360°, software ready, not wired yet)
 **What it does:** a **360° continuous** servo turns the camera round (pan), a **180°** servo tilts
 it (straight ahead / floor). "Look around" takes 8 photos round the robot + one of the floor,
 finds things and people in them, and the vision AI describes the place out loud.

@@ -1,5 +1,9 @@
 # Brightly rover: inventory and build plan
 
+> **Old document (2026-11-28, before most of the build).** Kept for the history and the security
+> note in section 0. For what is true **now** read [HANDOFF.md](HANDOFF.md) (status) and
+> [PARTS_GUIDE.md](PARTS_GUIDE.md) (wiring). Notes marked **Now:** were added 2026-11-30.
+
 ## 0. Urgent: secrets exposed in a public repo
 
 `jarvissriramcode.ino` (lines 43 to 46) has a real **Gemini API key**, a **home Wi-Fi name and password**,
@@ -26,6 +30,9 @@ and a **Google Apps Script URL** hard-coded, and this repo is **public**. Anyone
 | `software/llm/` | new | Pi or any PC | Gemini/NVIDIA client with automatic key swap (section 4). | **Yes** |
 
 **Added in this PR:** `firmware/rover_motor/rover_motor.ino`, the Arduino sketch these Python scripts talk to (it was not in the repo).
+**Now:** the Uno runs `firmware/rover_motor/rover_motor.ino` **v3** (motors + 3 HC-SR04, working on the robot).
+The two `*sriramcode.ino` files are Sriram's **ESP32-S3** sketches: their pin numbers are ESP32 pins, **not** Uno pins.
+Don't flash them to the Uno.
 
 ## 2. Hardware
 
@@ -35,6 +42,8 @@ a speaker on a USB/sound card (ALSA card 2), an Arduino (Uno or Mega) on USB, th
 
 **Sriram's (not available):** ESP32-S3, DHT22 temperature/humidity, MQ-135 gas sensor, MPU6050 IMU,
 HC-SR04 ultrasonic, INMP441 I2S mic, MAX98357A I2S amp.
+**Now:** KK has 3 HC-SR04 on the Uno (front D2/D3, left D4/D11, right D12/D13), two Tower Pro micro servos
+(SG90 180° tilt, 360° pan) on the Pi, a Samsung tablet as the robot's ears, a 12 V lead-acid motor battery.
 
 **Still unknown:** GPS module (none of the files use one) and the motor battery.
 
@@ -95,7 +104,10 @@ Verified: 14 offline tests pass. A live call to Gemini with a fake key showed it
 which the client treats as a bad key. NVIDIA was not reachable from the build machine, so it has only been checked against its
 documented OpenAI-compatible format. The local llama-server path is untested. Default model names are set by env vars in case they change.
 
-## 6. Future features (noted 2026-11-28, NOT started: for information only)
+## 6. Future features (noted 2026-11-28)
+
+**Now:** face recognition and the servo look-around were **built in session 5** (see HANDOFF.md). The
+servos are driven by the **Pi** (GPIO12 / GPIO13), not the Uno, so the timer-1 problem below no longer applies.
 
 **Remembering everyday people by face.** The robot should recognise regular people (staff,
 students) and greet them by name, and in a crisis tell the operator who it has found.
@@ -121,6 +133,6 @@ Wi-Fi hotspot so operators nearby can still open the portal (it needs no interne
 
 ## 5. Open questions for KK
 
-1. If your current wiring uses different Arduino pins, tell me which, or edit the pin numbers at the top of the sketch.
+1. ~~Arduino pins~~ **Now:** confirmed, see PARTS_GUIDE.md pin map.
 2. Do you have a GPS module and a motor battery?
 3. Handover: is this right? A human drives through the portal until GPS is shared, and then the robot takes over.
