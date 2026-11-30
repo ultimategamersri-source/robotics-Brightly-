@@ -63,7 +63,8 @@ const PAGES = {
   home: ['Dashboard', 'everything at a glance'], drive: ['Drive', 'camera · move · obstacle sensors'],
   map: ['Map & guide', 'where it is · take people to rooms'], teach: ['Teach', 'what it knows · how it talks · people'],
   scan: ['Look around', 'scan the surroundings with the camera servos'], health: ['Health', 'is everything OK?'],
-  logs: ['Logs', 'everything it heard, said, saw and did'], settings: ['Settings', 'voice, tablet ears, people, servos'],
+  logs: ['Logs', 'everything it heard, said, saw and did'],
+  conversations: ['Conversations', 'every conversation, noted on the robot'], settings: ['Settings', 'voice, tablet ears, people, servos'],
   help: ['Checks & help', 'test list and guides'],
 };
 const ALIASES = { talk: 'drive', personality: 'teach/talks', people: 'teach/people', memory: 'teach', servos: 'settings/servos' };
@@ -87,6 +88,7 @@ function route() {
   if (p === 'logs') { unread = 0; badge(); renderLogs(); }
   if (p === 'settings') { loadSettings().then(() => { if (sub) $('set-' + sub)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }
   if (p === 'help') loadChecks();
+  if (p === 'conversations') loadConvs();
   syncCam();
   if (ST) renderStatus(ST);
   if (p !== 'settings' || !sub) window.scrollTo(0, 0);
@@ -158,6 +160,11 @@ document.querySelectorAll('#modes button').forEach((b) => (b.onclick = async () 
 let lostAt = null, lostSeq = null, reconnect = null;
 function banners(s) {
   const out = [];
+  const hp = s?.help;
+  if (hp?.open) out.push(hp.state === 'answering'
+    ? `<div class="banner help answering">🙋 You are answering the visitor. Type in the chat (Say exactly) or use Drive → Speak exactly. <button data-act="helpdone">Done</button></div>`
+    : `<div class="banner help">🙋 <b>Someone asks for the supervisor:</b> <q>${esc(hp.text)}</q> <small>(${esc(hp.how)}, ${dur(hp.age_s)} ago)</small> <button class="primary" data-act="helpanswer">Answer</button><button data-act="helpdone">Done</button></div>`);
+  helpAlarm(hp);
   if (reconnect) out.push(`<div class="banner info">${esc(reconnect)} <button data-act="showlogs">Show in Logs</button><button data-act="hidere" aria-label="Hide">✕</button></div>`);
   if (!s) out.push('<div class="banner bad">Can\'t reach the robot. Check the Wi-Fi. The robot keeps logging everything meanwhile.</div>');
   else {
@@ -172,7 +179,34 @@ function banners(s) {
   const html = out.join('');
   if ($('banners').dataset.html !== html) { $('banners').innerHTML = html; $('banners').dataset.html = html; }
 }
-$('banners').onclick = (e) => { const a = e.target.dataset?.act; if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; } if (a === 'hidere') { reconnect = null; banners(ST); } };
+$('banners').onclick = async (e) => {
+  const a = e.target.dataset?.act;
+  if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; }
+  if (a === 'hidere') { reconnect = null; banners(ST); }
+  if (a === 'helpanswer') { const r = await api('help', { action: 'answer' }); if (r.ok === false) return toast(r.error, true);
+    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the visitor…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
+  if (a === 'helpdone') { const r = await api('help', { action: 'done' }); if (r.ok === false) return toast(r.error, true); setTalkMode('ask'); toast('Supervisor call closed'); }
+};
+// a ringing sound + the tab title until someone presses Answer or Done
+let helpRing = 0, helpAudio = null;
+function ring() {
+  try {
+    helpAudio = helpAudio || new (window.AudioContext || window.webkitAudioContext)();
+    const c = helpAudio, t = c.currentTime;
+    for (const [f, d] of [[880, 0], [1175, 0.18], [880, 0.36]]) {
+      const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.16);
+      o.connect(g).connect(c.destination); o.start(t + d); o.stop(t + d + 0.17);
+    }
+  } catch {}
+}
+function helpAlarm(hp) {
+  const calling = !!(hp?.open && hp.state === 'calling');
+  $('helpbadge').hidden = !hp?.open;
+  document.title = calling ? '🙋 Someone asks for you · Brightly' : 'Brightly Console';
+  if (calling && Date.now() - helpRing > 8000) { helpRing = Date.now(); ring(); }
+  if (!calling) helpRing = 0;
+}
 
 // ═════════ status (every second) ═════════
 function pill(el, text, cls) { el.textContent = text; el.className = 'pill ' + (cls || ''); }
@@ -440,38 +474,61 @@ function sendHold() {
   if (!held) return;
   api('drive', { dir: held, speed: speed() }).then((r) => { if (r.ok === false) { $('driveres').textContent = '✗ ' + r.error; toast(r.error, true); stopNow(); } });
 }
+// two ways to drive: "Tap to go" (tap = go, tap again or STOP = stop; default on touch screens) and
+// "Hold" (moves while the finger/mouse is down, a quick tap = a small step)
+const LATCH_MAX_MS = 15000;                // tap-to-go stops by itself after 15 s, to be safe
+let moveMode = store.get('brightly.movemode', matchMedia('(pointer: coarse)').matches ? 'tap' : 'hold'), latchTimer = null;
+function setMoveMode(m) {
+  moveMode = m; store.set('brightly.movemode', m); stopNow();
+  document.querySelectorAll('#movemode button').forEach((b) => b.classList.toggle('on', b.dataset.mm === m));
+  $('moveexplain').innerHTML = m === 'tap' ? '<b>Tap</b> an arrow = go. <b>Tap it again</b> or STOP = stop. (It stops by itself after 15 s.)'
+    : '<b>Hold</b> an arrow = keep moving, let go = stop. A quick tap = a small step.';
+}
+document.querySelectorAll('#movemode button').forEach((b) => (b.onclick = () => setMoveMode(b.dataset.mm)));
 function press(d) {
   clearTimeout(tapTimer); tapping = false;
   if (held === d) return;
+  try { navigator.vibrate?.(15); } catch {}
   held = d; pressT = Date.now(); mark(); sendHold();
   clearInterval(holdTimer); holdTimer = setInterval(sendHold, 200);
-  $('driveres').textContent = `Moving ${DIRS[d]}…`;
+  clearTimeout(latchTimer); if (moveMode === 'tap') latchTimer = setTimeout(stopNow, LATCH_MAX_MS);
+  $('driveres').textContent = `Moving ${DIRS[d]}…` + (moveMode === 'tap' ? ' tap again to stop' : '');
 }
+function arrowDown(d) { if (moveMode === 'tap') { if (held === d) stopNow(); else press(d); } else press(d); }
+function arrowUp() { if (moveMode === 'hold') release(); }
 function release() {                       // a quick tap keeps going a little (a small step)
   if (!held || tapping) return;
   const dt = Date.now() - pressT;
   if (dt < 350) { tapping = true; tapTimer = setTimeout(stopNow, 650 - dt); } else stopNow();
 }
 function stopNow() {
-  clearTimeout(tapTimer); tapping = false; clearInterval(holdTimer); holdTimer = null;
+  clearTimeout(tapTimer); clearTimeout(latchTimer); tapping = false; clearInterval(holdTimer); holdTimer = null;
   if (held) { held = null; mark(); api('drive', { dir: 'S' }); $('driveres').textContent = 'Stopped.'; }
 }
 function mark() { document.querySelectorAll('#pad [data-d]').forEach((b) => b.classList.toggle('held', b.dataset.d === held)); }
-document.querySelectorAll('#pad [data-d]').forEach((b) => {
-  b.addEventListener('pointerdown', (e) => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch {} press(b.dataset.d); });
-  ['pointerup', 'pointercancel'].forEach((ev) => b.addEventListener(ev, release));
-  b.addEventListener('contextmenu', (e) => e.preventDefault());
-});
-$('stop').addEventListener('pointerdown', (e) => { e.preventDefault(); stopNow(); api('drive', { dir: 'S' }); api('nav', { action: 'stop' }); $('driveres').textContent = 'Stopped.'; });
+// touch screens get real touch events (some Android browsers cancel "pointer" presses on buttons);
+// mouse and pen use pointer events. A touch also fires pointer events: those are ignored.
+function bindPress(el, down, up) {
+  let lastTouch = 0;
+  const t = () => Date.now() - lastTouch < 800;
+  el.addEventListener('touchstart', (e) => { e.preventDefault(); lastTouch = Date.now(); down(); }, { passive: false });
+  for (const ev of ['touchend', 'touchcancel']) el.addEventListener(ev, (e) => { e.preventDefault(); lastTouch = Date.now(); up(); }, { passive: false });
+  el.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' || t()) return; e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch {} down(); });
+  for (const ev of ['pointerup', 'pointercancel']) el.addEventListener(ev, (e) => { if (e.pointerType === 'touch' || t()) return; up(); });
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+document.querySelectorAll('#pad [data-d]').forEach((b) => bindPress(b, () => arrowDown(b.dataset.d), arrowUp));
+bindPress($('stop'), () => { stopNow(); api('drive', { dir: 'S' }); api('nav', { action: 'stop' }); $('driveres').textContent = 'Stopped.'; try { navigator.vibrate?.(30); } catch {} }, () => {});
+setMoveMode(moveMode);
 const keys = { w: 'F', arrowup: 'F', s: 'B', arrowdown: 'B', a: 'L', arrowleft: 'L', d: 'R', arrowright: 'R' };
 const typing = (e) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
 document.addEventListener('keydown', (e) => {
   if (typing(e) || page !== 'drive' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === ' ') { e.preventDefault(); stopNow(); api('drive', { dir: 'S' }); return; }
-  if (keys[k]) { e.preventDefault(); press(keys[k]); }
+  if (keys[k]) { e.preventDefault(); press(keys[k]); }               // the keyboard always works like "Hold"
 });
-document.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (keys[k] && held === keys[k]) { pressT = 0; release(); } });
+document.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (keys[k] && held === keys[k]) stopNow(); });
 window.addEventListener('blur', stopNow);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow(); });
 function renderDrive(s) {
@@ -529,26 +586,37 @@ async function instruct(text, source, out = $('insres')) {
   else out.textContent = r.ok ? `Brightly: ${r.reply || '(done)'}  (${r.took_s}s)` : `Not sent: ${r.error || 'error'}`;
   await loadSession();
 }
-async function sayExact(text) {
-  const r = await api('say', { text }); if (r.ok === false) return toast(r.error, true);
-  $('insres').textContent = `Speaking: "${text}"`;
+async function sayExact(text, out = $('insres')) {
+  const r = await api('say', { text });
+  if (r.ok === false) { out.textContent = '✗ ' + r.error; return toast(r.error, true); }
+  out.textContent = `✓ Speaking: "${text}"`;
+  loadSession();                                  // it is noted in the conversation too
 }
+// Drive -> Speak exactly
+const SAY_PHRASES = ['Hello! Welcome.', 'Please follow me.', 'Excuse me, coming through.', 'Please wait here a moment.',
+  'My supervisor will be with you shortly.', 'Thank you!', 'Goodbye, have a nice day!'];
+$('saychips').innerHTML = SAY_PHRASES.map((t) => `<button class="chip" type="button">${esc(t)}</button>`).join('');
+$('saychips').onclick = (e) => { if (e.target.classList.contains('chip')) sayExact(e.target.textContent, $('sayres')); };
+$('sayf').onsubmit = (e) => { e.preventDefault(); const t = $('saytext').value.trim(); if (!t) return; $('saytext').value = ''; sayExact(t, $('sayres')); };
 $('insf').onsubmit = (e) => { e.preventDefault(); const t = $('ins').value.trim(); if (!t) return; $('ins').value = ''; talkMode === 'say' ? sayExact(t) : instruct(t, 'portal text'); };
 function bubbles(el, sess) {
   const turns = sess?.turns || [];
-  el.innerHTML = turns.map((t) => `<div class="bubble you">${esc(t.user)}</div><div class="bubble bot">${esc(t.bot)}</div>`).join('')
+  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Visitor</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
     || `<p class="empty">${sess?.note ? esc(sess.note) : 'Nothing said yet in this conversation.'}</p>`;
   el.scrollTop = el.scrollHeight;
 }
 // the chat panel: a greeting, this conversation (short-term memory: typed, spoken to the tablet, or said to the robot), "typing…"
 let SESS = null, PENDING = null;
+const SRC = { tablet: 'tablet ears', ears: "robot's microphone", 'portal text': 'console', 'portal voice': 'console mic', 'portal say': 'say exactly', 'portal test': 'test', console: 'Pi keyboard', portal: 'console' };
 const AV = '<img class="mav" src="/static/brightly-avatar.webp" alt="" width="30" height="30">';
 function renderChat() {
   const el = $('bubbles'), turns = SESS?.turns || [];
   const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
+  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}</div></div>`;
   let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
-  h += turns.map((t) => you(t.user) + bot(esc(t.bot))).join('');
+  h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
+    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + bot(esc(t.bot))).join('');
   if (PENDING) h += you(PENDING) + bot('<span class="typing" aria-label="thinking"><i></i><i></i><i></i></span>');
   if (!turns.length && SESS?.note) h += `<p class="hint center">${esc(SESS.note)}</p>`;
   if (el.dataset.html === h) return;
@@ -594,33 +662,45 @@ function micError(e) {
   if (e.name === 'NotFoundError') return 'No microphone found on this device.';
   return e.message;
 }
-let rec = null, recBusy = false, micUp = false;
-const micBtn = $('mic'), micLabel = micBtn.querySelector('span');
-async function micStart() {
+// microphones: tap once to start, tap again to stop (stops by itself after 20 s).
+// "chat" = the chat panel (Ask or Say exactly), "say" = Drive -> Speak exactly.
+const MIC_MAX_MS = 20000;
+let rec = null, recBusy = false, micUp = false, micOwner = null, micAuto = null;
+const MICS = {
+  chat: { btn: $('mic'), out: () => $('insres'), done: (t) => (talkMode === 'say' ? sayExact(t) : instruct(t, 'portal voice')) },
+  say: { btn: $('saymic'), out: () => $('sayres'), done: (t) => sayExact(t, $('sayres')) },
+};
+function micLook(which, on) { const b = MICS[which].btn; b.classList.toggle('rec', on); b.querySelector('span').textContent = on ? 'Stop' : 'Talk'; b.title = on ? 'Tap to stop and send' : 'Tap to talk, tap again to stop'; }
+async function micStart(which) {
   if (rec || recBusy) return;
-  micUp = false;
-  if (!window.isSecureContext || !navigator.mediaDevices) { $('insres').textContent = 'The microphone needs one Chrome setting first: see Drive → Mic check.'; location.hash = '#drive'; $('miccheck').open = true; renderMicSteps(); return; }
-  recBusy = true;
-  try { rec = await openMic(); } catch (e) { $('insres').textContent = micError(e); rec = null; recBusy = false; return; }
+  const out = MICS[which].out();
+  micUp = false; micOwner = which;
+  if (!window.isSecureContext || !navigator.mediaDevices) { out.textContent = 'The microphone needs one Chrome setting first: see Drive → Mic check.'; location.hash = '#drive'; $('miccheck').open = true; renderMicSteps(); return; }
+  recBusy = true; micLook(which, true); out.textContent = 'Opening the microphone…';
+  try { rec = await openMic(); } catch (e) { out.textContent = micError(e); rec = null; recBusy = false; micLook(which, false); return; }
   recBusy = false;
-  if (micUp) { micStop(); return; }                  // let go while the mic was opening
-  micBtn.classList.add('rec'); micLabel.textContent = 'Let go'; $('insres').textContent = 'Listening… let go of the button when you finish.';
+  if (micUp) { micStop(); return; }                  // tapped Stop while the mic was opening
+  try { navigator.vibrate?.(15); } catch {}
+  out.textContent = 'Listening… tap Stop when you finish.';
+  clearTimeout(micAuto); micAuto = setTimeout(micStop, MIC_MAX_MS);
 }
 async function micStop() {
-  micUp = true;
-  if (!rec) return; const r = rec; rec = null;
-  micBtn.classList.remove('rec'); micLabel.textContent = 'Hold';
-  const rate = closeMic(r);
-  if (r.len < rate * 0.3) { $('insres').textContent = 'Too short: hold the button while you speak.'; return; }
-  $('insres').textContent = 'Understanding what you said…';
+  micUp = true; clearTimeout(micAuto);
+  if (!rec) return; const r = rec, which = micOwner; rec = null;
+  micLook(which, false);
+  const out = MICS[which].out(), rate = closeMic(r);
+  if (r.len < rate * 0.3) { out.textContent = 'Too short: tap Talk, speak, then tap Stop.'; return; }
+  out.textContent = 'Understanding what you said…';
   let res; try { res = await (await fetch('/api/listen', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Brightly': '1' }, body: encodeWav(r.chunks, r.len, rate) })).json(); }
   catch (e) { res = { ok: false, error: e.message }; }
-  if (!res.ok) { $('insres').textContent = 'Could not understand: ' + res.error; return; }
-  if (!res.text) { $('insres').textContent = 'Heard nothing clear. Try again, a bit louder.'; return; }
-  talkMode === 'say' ? sayExact(res.text) : instruct(res.text, 'portal voice');
+  if (!res.ok) { out.textContent = 'Could not understand: ' + res.error; return; }
+  if (!res.text) { out.textContent = 'Heard nothing clear. Try again, a bit louder.'; return; }
+  MICS[which].done(res.text);
 }
-micBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); try { micBtn.setPointerCapture(e.pointerId); } catch {} micStart(); });
-['pointerup', 'pointercancel'].forEach((ev) => micBtn.addEventListener(ev, micStop));
+for (const [which, m] of Object.entries(MICS)) {
+  m.btn.addEventListener('click', (e) => { e.preventDefault(); if (rec || recBusy) { if (micOwner === which) micStop(); } else micStart(which); });
+  m.btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 
 // mic check: says exactly what is wrong
 async function renderMicSteps() {
@@ -937,13 +1017,42 @@ async function fetchLogs() {
 }
 setInterval(() => { if (L.day === L.today || L.day === null) fetchLogs(); }, 1500);
 
+// ═════════ conversations (noted on the robot) ═════════
+let CONV = null, convTimer = null;
+async function loadConvs(day) {
+  clearTimeout(convTimer);
+  const r = await api('conversations' + (day ? '?day=' + encodeURIComponent(day) : ''));
+  if (r.ok === false) { $('convlist').innerHTML = `<p class="empty">${esc(r.error)}</p>`; return; }
+  CONV = r;
+  const sel = $('cday'), days = r.days.length ? r.days : [r.day];
+  sel.innerHTML = days.map((d) => `<option${d === r.day ? ' selected' : ''}>${d}${d === r.today ? ' (today)' : ''}</option>`).join('');
+  renderConvs();
+  if (page === 'conversations' && r.day === r.today) convTimer = setTimeout(() => loadConvs(r.day), 5000);
+}
+function renderConvs() {
+  if (!CONV) return;
+  const q = $('csearch').value.trim().toLowerCase(), onlyHelp = $('chelp').checked;
+  const open = new Set([...document.querySelectorAll('#convlist details[open]')].map((d) => d.dataset.id));
+  const first = !$('convlist').dataset.done;
+  const tm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Visitor'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
+  const list = CONV.conversations.filter((c) => (!onlyHelp || c.help) && (!q || c.turns.some((t) => `${t.user} ${t.bot}`.toLowerCase().includes(q))));
+  $('convlist').innerHTML = list.map((c, i) => `<details class="card conv" data-id="${esc(c.id)}"${open.has(c.id) || (first && i === 0) ? ' open' : ''}>
+    <summary><b>${tm(c.start)}${c.end - c.start > 60 ? '–' + tm(c.end) : ''}</b>${c.who.map((w) => `<span class="tag">${w}</span>`).join('')}<span class="muted">${c.turns.length} turn${c.turns.length === 1 ? '' : 's'}</span>${c.help ? '<span class="helptag">supervisor</span>' : ''}</summary>
+    <div class="lines">${c.turns.map((t) => (t.kind === 'say' ? '' : line(t.who || 'visitor', SRC[t.source] || t.source || '', t.user, t.help)) + (t.bot ? line('robot', t.kind === 'say' ? 'exact words from the operator' : tm(t.t), t.bot) : '')).join('')}</div></details>`).join('')
+    || `<p class="empty">${CONV.conversations.length ? 'Nothing matches.' : 'No conversations on this day yet.'}</p>`;
+  $('convlist').dataset.done = '1';
+}
+$('cday').onchange = () => { $('convlist').dataset.done = ''; loadConvs($('cday').value.slice(0, 10)); };
+$('csearch').oninput = renderConvs; $('chelp').onchange = renderConvs;
+
 // ═════════ settings ═════════
 // GPIO number -> header pin (14/15 are the GPS, 2/3 I2C: avoid those)
 const HEADER = { 2: 3, 3: 5, 4: 7, 5: 29, 6: 31, 7: 26, 8: 24, 9: 21, 10: 19, 11: 23, 12: 32, 13: 33, 14: 8, 15: 10, 16: 36, 17: 11, 18: 12, 19: 35, 20: 38, 21: 40, 22: 15, 23: 16, 24: 18, 25: 22, 26: 37, 27: 13 };
 for (const id of ['sv-pan_pin', 'sv-tilt_pin']) $(id).innerHTML = Object.entries(HEADER).map(([g, h]) => `<option value="${g}">GPIO${g} (pin ${h})${{ 12: ' · default pan', 13: ' · default tilt', 14: ' · GPS!', 15: ' · GPS!' }[g] || ''}</option>`).join('');
 const VOICE_WORDS = {
   loaded: ['ok', 'Natural voice ready, kept loaded (fast).'], 'per-reply': ['ok', 'Natural voice works, but starts a new Piper for every reply (a bit slower).'],
-  starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used.'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
+  starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used for now (it tries again every 2 minutes).'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
 };
 async function loadSettings() {
   const [s, v, sc, pe] = await Promise.all([api('state'), api('voices'), api('scan'), api('people')]);
@@ -980,7 +1089,7 @@ function renderVoiceStatus(vs, engine) {
   if (!vs) { $('voicestatus').className = 'statusbox warn'; $('voicestatus').innerHTML = '<b class="warn">The brain is not running</b>, so the voice can\'t be checked.'; return; }
   const [cls, word] = engine === 'espeak' ? ['ok', 'Instant robot voice selected.'] : VOICE_WORDS[vs.mode] || ['warn', vs.mode];
   $('voicestatus').className = 'statusbox ' + cls;
-  $('voicestatus').innerHTML = `<b class="${cls}">${esc(word)}</b>${vs.voice ? ` · ${esc(vs.voice)}` : ''}${vs.first_sound_s != null ? ` · first sound after ${vs.first_sound_s}s` : ''}${vs.error ? `<pre>${esc(vs.error)}</pre>` : ''}${vs.espeak === false ? '<p class="hint">Robot voice (fallback) not installed: <code>sudo apt install -y espeak-ng</code></p>' : ''}`;
+  $('voicestatus').innerHTML = `<b class="${cls}">${esc(word)}</b>${vs.voice ? ` · ${esc(vs.voice)}` : ''}${vs.first_sound_s != null ? ` · first sound after ${vs.first_sound_s}s` : ''}${vs.hint ? `<p class="fixhint"><b>What to do:</b> ${esc(vs.hint)}</p>` : ''}${vs.error ? `<pre>${esc(vs.error)}</pre>` : ''}${vs.espeak === false ? '<p class="hint">Robot voice (fallback) not installed: <code>sudo apt install -y espeak-ng</code></p>' : ''}`;
 }
 function renderServoStatus(sc) {
   const rig = sc.rig || {};
@@ -991,7 +1100,7 @@ $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
   const r = await api('voice_test', {});
   $('voicetest').disabled = false;
-  $('voicetestres').textContent = r.ok ? `✓ Natural voice works (${r.voice}, prepared in ${r.prepare_s}s). Did you hear it?` : `✗ ${r.error || 'failed'}`;
+  $('voicetestres').textContent = r.ok ? `✓ Natural voice works (${r.voice}, prepared in ${r.prepare_s}s). Did you hear it?` : `✗ ${r.error || 'failed'}${r.hint ? ' → ' + r.hint : ''}`;
   const v = await api('voices'); renderVoiceStatus(v.status, ST?.state?.voice_engine);
 };
 async function saveSetting(obj, msg) { const r = await api('state', obj); if (r.ok === false) { toast(r.error, true); return null; } toast(msg || 'Saved'); return r; }

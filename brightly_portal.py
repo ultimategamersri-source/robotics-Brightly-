@@ -535,6 +535,7 @@ class Portal:
             'gps': self._gps_summary(),
             'people': self._people_summary(),
             'scan': self._scan_summary(),
+            'help': self.extra['help']() if self.extra.get('help') else None,
         }
 
     @staticmethod
@@ -601,7 +602,10 @@ class Portal:
             self.event(f'instruct ({source}): {text}')
             t0 = time.time()
             try:
-                reply = self.instruct_fn(text)
+                try:
+                    reply = self.instruct_fn(text, source)      # the brain notes who said it
+                except TypeError:
+                    reply = self.instruct_fn(text)              # an older brain
             except Exception as e:
                 return {'ok': False, 'error': f'{type(e).__name__}: {e}'}
             reply = re.sub(r'\[[^\]]*\]', '', str(reply or '')).strip()
@@ -853,6 +857,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                 return self._json({'ok': False, 'error': 'the robot is switched OFF'}, 409)
             p.speak(text)
             p.event(f'say: {text}', 'said')
+            if p.extra.get('note_said'):
+                p.extra['note_said'](text)          # noted in the conversation (the AI sees it too)
             self._json({'ok': True})
         elif path == '/api/look':
             self._json(p.look())
@@ -994,6 +1000,25 @@ def _api_memory(p, q):
 def _api_session(p, q):
     fn = p.extra.get('session')
     return fn() if fn else {'turns': [], 'note': 'the brain is not running'}
+
+
+def _api_conversations(p, q):
+    import brightly_talks
+    days = brightly_talks.days()
+    day = q.get('day') or (days[0] if days else time.strftime('%Y-%m-%d'))
+    return {'day': day, 'days': days, 'today': time.strftime('%Y-%m-%d'), 'conversations': brightly_talks.load(day)}
+
+
+def _api_help(p, q):
+    fn = p.extra.get('help')
+    return fn() if fn else {'open': False, 'note': 'the brain is not running'}
+
+
+def _api_help_set(p, d):
+    fn = p.extra.get('help_action')
+    if not fn:
+        return {'ok': False, 'error': 'the brain is not running'}
+    return fn(str(d.get('action', '')))
 
 
 def _api_session_set(p, d):
@@ -1304,10 +1329,10 @@ def _api_scan_set(p, d):
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
            'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
            'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
-           'people': _api_people, 'scan': _api_scan}
+           'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help}
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
-            'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set}
+            'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set}
 
 
 # ───────────────────────── entry points ─────────────────────────

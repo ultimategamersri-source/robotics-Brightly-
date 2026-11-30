@@ -22,6 +22,7 @@
     <a href="#home" data-nav="home"><i data-icon="home"></i><span>Dashboard</span></a>
     <a href="#drive" data-nav="drive"><i data-icon="drive"></i><span>Drive</span></a>
     <a href="#map" data-nav="map"><i data-icon="map"></i><span>Map &amp; guide</span></a>
+    <a href="#conversations" data-nav="conversations"><i data-icon="chat"></i><span>Conversations</span><span id="helpbadge" class="badge" hidden>!</span></a>
     <a href="#teach" data-nav="teach"><i data-icon="teach"></i><span>Teach</span></a>
     <a href="#scan" data-nav="scan"><i data-icon="scan"></i><span>Look around</span></a>
     <a href="#health" data-nav="health"><i data-icon="health"></i><span>Health</span></a>
@@ -151,8 +152,9 @@
     </div>
     <div class="col">
       <div class="card">
-        <h2>Move</h2>
-        <p class="explain"><b>Tap</b> an arrow = a small step. <b>Hold</b> = keep moving. Let go = stop.</p>
+        <div class="row wrap"><h2 style="margin:0">Move</h2><span class="spacer"></span>
+          <div class="seg small" id="movemode" role="group" aria-label="How the arrows work"><button data-mm="tap" title="Tap an arrow to go, tap it again (or STOP) to stop">Tap to go</button><button data-mm="hold" title="Keep your finger on the arrow to move">Hold</button></div></div>
+        <p class="explain" id="moveexplain"></p>
         <div class="pad" id="pad">
           <span></span><button data-d="F" aria-label="forward">▲</button><span></span>
           <button data-d="L" aria-label="turn left">◀</button><button class="stop" id="stop">STOP</button><button data-d="R" aria-label="turn right">▶</button>
@@ -162,7 +164,16 @@
         <p id="driveres" class="note center">Ready.</p>
         <p class="hint center">Keyboard: W A S D or arrows · Space = stop</p>
       </div>
-      <button type="button" class="card talkhint" data-openchat><img src="/static/brightly-avatar.webp" alt="" width="40" height="40"><span><b>Talk to Brightly</b><small>Ask, give orders, or make it say exact words: the chat is on the right.</small></span></button>
+      <div class="card sayexact" id="sayexact">
+        <div class="row wrap"><h2 style="margin:0"><i data-icon="speaker"></i> Speak exactly</h2><span class="spacer"></span><span class="hint" style="margin:0">no AI: the robot says your words</span></div>
+        <form class="talkrow" id="sayf">
+          <button type="button" id="saymic" class="mic" title="Tap to talk, tap again to stop"><i data-icon="mic"></i><span>Talk</span></button>
+          <input type="text" id="saytext" maxlength="300" placeholder="Type what Brightly should say…" autocomplete="off" aria-label="Words to say">
+          <button class="primary" aria-label="Speak"><i data-icon="speaker"></i><span>Speak</span></button>
+        </form>
+        <div class="chips" id="saychips"></div>
+        <p id="sayres" class="note"></p>
+      </div>
       <details class="card">
         <summary><b>What the Arduino says</b></summary>
         <ul id="replies" class="replies"><li>…</li></ul>
@@ -382,6 +393,17 @@
   </div>
 </section>
 
+<!-- ═══════════ CONVERSATIONS ═══════════ -->
+<section class="page" data-page="conversations" hidden>
+  <div class="card explainer"><p>Every conversation is noted on the robot: what visitors said (tablet ears or the robot's microphone), what you typed or said in the console, the exact words you made it say, and every answer. <b>Visitor</b> = a person at the robot · <b>Operator</b> = the console. Kept for 90 days in <code>~/brightly_data/conversations</code>.</p></div>
+  <div class="lbar">
+    <select id="cday" aria-label="Day"></select>
+    <input id="csearch" type="search" placeholder="search the conversations" style="flex:1;min-width:160px" aria-label="Search the conversations">
+    <label class="chk"><input type="checkbox" id="chelp"> only "asked for the supervisor"</label>
+  </div>
+  <div id="convlist" class="convlist"></div>
+</section>
+
 <!-- ═══════════ HEALTH ═══════════ -->
 <section class="page" data-page="health" hidden>
   <div class="healthgrid" id="health"></div>
@@ -524,7 +546,7 @@
     <div class="chips" id="trychips"></div>
   </div>
   <form class="talkrow" id="insf">
-    <button type="button" id="mic" class="mic" title="Hold to talk"><i data-icon="mic"></i><span>Hold</span></button>
+    <button type="button" id="mic" class="mic" title="Tap to talk, tap again to stop"><i data-icon="mic"></i><span>Talk</span></button>
     <input type="text" id="ins" maxlength="300" placeholder="Ask Brightly something…" autocomplete="off" aria-label="Message">
     <button class="primary" aria-label="Send"><i data-icon="send"></i></button>
   </form>

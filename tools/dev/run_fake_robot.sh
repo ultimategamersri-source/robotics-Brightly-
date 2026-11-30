@@ -14,7 +14,7 @@ cp "$DEV/bin/piper" "$W/home/piper/piper/piper"
 for v in en_US-ryan-medium en_US-ryan-low; do        # fake voices: >1 MB + a valid .json
   head -c 1500000 /dev/zero > "$W/home/piper/piper/$v.onnx"
   echo '{"audio": {"sample_rate": 22050}}' > "$W/home/piper/piper/$v.onnx.json"; done
-echo "-1 -1 -1" > "$W/dist.txt"; : > "$W/camsrc"; echo "what is your name" > "$W/say.txt"; touch "$W/ggml-fake.bin"
+echo "-1 -1 -1" > "$W/dist.txt"; : > "$W/camsrc"; echo "what is your name" > "$W/say.txt"; head -c 1100000 /dev/zero > "$W/ggml-fake.bin"
 EXTRA=""
 if [ -n "$VENV" ]; then
   SP="$(ls -d "$VENV"/lib/python3*/site-packages)"
@@ -27,7 +27,7 @@ sleep 1.2
 rm -f "$W/fifo"; mkfifo "$W/fifo"; (sleep 86400 > "$W/fifo" 2>/dev/null < /dev/null &)
 (cd "$W" && env REPO="$REPO" W="$W" HOME="$W/home" PATH="$DEV/bin:$PATH" PYTHONPATH="$W/gpz" \
   GPIOZERO_PIN_FACTORY=mock GPIOZERO_MOCK_PIN_CLASS=mockpwmpin $EXTRA BRIGHTLY_MODELS="$MODELS" \
-  WHISPER_BIN="$DEV/bin/whisper-cli" WHISPER_MODEL="$W/ggml-fake.bin" FAKE_SAY_FILE="$W/say.txt" APLAY_LOG="$W/aplay.log" \
+  WHISPER_BIN="$DEV/bin/whisper-cli" WHISPER_MODEL="$W/ggml-fake.bin" FAKE_SAY_FILE="$W/say.txt" APLAY_LOG="$W/aplay.log" FAKE_MODE_FILE="$W/fake_mode" BRIGHTLY_VOICE_RETRY_S="${BRIGHTLY_VOICE_RETRY_S:-120}" \
   BRIGHTLY_DATA="$W/data" BRIGHTLY_LOG_DIR="$W/logs" GPS_PORT=/dev/nonexistent PORTAL_PORT=8830 PORTAL_PASSWORD=pw \
   PORTAL_CAMERA_CMD="python3 $DEV/fake_camera.py $W/camsrc" BRIGHTLY_FRAME="$W/frame.jpg" BRIGHTLY_STATIC="$REPO/brightly_static" \
   NET_CHECK_HOSTS=127.0.0.1:8080 python3 -u "$DEV/harness.py" < "$W/fifo" > "$W/brain.log" 2>&1 &)

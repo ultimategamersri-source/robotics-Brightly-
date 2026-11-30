@@ -2,11 +2,15 @@
 //   cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/scenarios.js . && FACE_JPG=/path/face.jpg node scenarios.js
 // 1 crisis colours (navy + night look)  2 add a person in the browser, "who am I?", forget
 // 3 tablet ears Stop / Start <-> Settings  4 power OFF on the ears page and the chat avatar  5 offline banner
+// 6 supervisor call  7 conversations page + who-said-what in the AI prompt  8 chat mic tap/tap
+// 9 Drive -> Speak exactly  10 touch driving (tap to go / hold)  11 natural voice fails, then comes back
+// 12 moves only when asked (stories don't move it)
+// (start the fake robot with BRIGHTLY_VOICE_RETRY_S=8 so check 11 doesn't wait 2 minutes)
 // Prints one line per check and "FAILED: none" at the end when everything worked. Screenshots: c_*.png
 const { chromium } = require('playwright');
 const { execSync, spawn } = require('child_process');
 const fs = require('fs');
-const U = 'http://localhost:8830/', W = process.env.W || '/tmp/brightly_fake', REPO = process.env.REPO || require('path').resolve(__dirname, '../..');
+const U = 'http://localhost:8830/', W = process.env.W || '/tmp/brightly_fake', REPO = process.env.REPO || [require('path').resolve(__dirname, '../..'), require('os').homedir() + '/robotics-Brightly-', '/home/user/robotics-Brightly-'].find((d) => fs.existsSync(d + '/tools/dev/fake_llama.py'));
 const failed = [];
 const check = (name, ok, info = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ' | ' + info : ''}`); if (!ok) failed.push(name); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,6 +96,105 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   await p.screenshot({ path: 'c_offline.png' });
   spawn('python3', [REPO + '/tools/dev/fake_llama.py'], { detached: true, stdio: 'ignore' }).unref();
   check('online again: banner goes away', await until(async () => !(await p.textContent('#banners')).includes('NO INTERNET'), 20000));
+
+  await e.close();
+  const turns = async () => (await get('session')).turns || [];
+
+  // 6 supervisor call
+  await p.goto(U + '#home'); await p.waitForTimeout(1500);
+  check('supervisor: not called for directions', !/called my supervisor/.test((await post('instruct', { text: "where is the manager's office?", source: 'tablet' })).reply || ''));
+  const sv = await post('instruct', { text: 'I want to see the supervisor please', source: 'tablet' });
+  check('supervisor: robot answers politely', /called my supervisor/.test(sv.reply || ''), sv.reply);
+  check('supervisor: banner on the console', await until(async () => (await p.textContent('#banners')).includes('asks for the supervisor')));
+  check('supervisor: tab title + badge', (await p.title()).includes('asks for you') && await p.isVisible('#helpbadge'), await p.title());
+  await p.screenshot({ path: 'c_supervisor.png' });
+  await p.click('[data-act=helpanswer]');
+  check('supervisor: Answer switches the chat to Say exactly', await until(async () => ((await p.getAttribute('#talkmode [data-tm=say]', 'class')) || '').includes('on')));
+  check('supervisor: robot says the operator is listening', await until(async () => (await turns()).some((t) => /listening now/.test(t.bot))));
+  await p.fill('#ins', 'Hello, I am the supervisor. How can I help?'); await p.press('#ins', 'Enter');
+  check('supervisor: your words are spoken and noted', await until(async () => (await turns()).some((t) => t.kind === 'say' && /I am the supervisor/.test(t.bot))));
+  check('supervisor: chat shows the visitor', (await p.textContent('#bubbles')).includes('Visitor'));
+  await p.click('[data-act=helpdone]');
+  check('supervisor: Done closes it', await until(async () => !(await get('help')).open));
+
+  // 7 conversations + who said what for the AI
+  await post('instruct', { text: 'please greet the visitor', source: 'portal text' });
+  await post('instruct', { text: 'tell me a joke', source: 'tablet' });
+  const prompt = fs.existsSync(W + '/last_prompt.txt') ? fs.readFileSync(W + '/last_prompt.txt', 'utf8') : '';
+  check('AI context: rules about who is talking', prompt.includes('Who is talking'));
+  check('AI context: operator and visitor labelled', prompt.includes('[Operator] please greet the visitor') && prompt.includes('[Visitor] tell me a joke'));
+  await p.goto(U + '#conversations'); await p.waitForTimeout(2500);
+  const ct = await p.textContent('#convlist');
+  check('conversations: visitor, operator and robot lines', ct.includes('Visitor') && ct.includes('Operator') && ct.includes('Brightly') && ct.includes('I want to see the supervisor'));
+  check('conversations: exact words noted', ct.includes('exact words from the operator'));
+  await p.check('#chelp'); await p.waitForTimeout(300);
+  check('conversations: "asked for the supervisor" filter', (await p.locator('#convlist details').count()) >= 1 && (await p.textContent('#convlist')).includes('supervisor'));
+  await p.screenshot({ path: 'c_conversations.png', fullPage: true });
+
+  // 8 chat mic: tap to start, tap again to stop (Chromium's fake mic; the fake whisper "hears" say.txt)
+  fs.writeFileSync(W + '/say.txt', 'what is your name');
+  await p.goto(U + '#home'); await p.waitForTimeout(1500);
+  await p.click('#mic'); await p.waitForTimeout(1800);
+  check('mic: first tap starts listening', ((await p.getAttribute('#mic', 'class')) || '').includes('rec') && (await p.textContent('#insres')).includes('Listening'));
+  await p.click('#mic');
+  check('mic: second tap stops and sends', await until(async () => (await turns()).some((t) => t.source === 'portal voice' && /what is your name/.test(t.user)), 10000), await p.textContent('#insres'));
+
+  // 9 Drive -> Speak exactly
+  await p.goto(U + '#drive'); await p.waitForTimeout(1500);
+  await p.fill('#saytext', 'Excuse me, coming through.'); await p.press('#saytext', 'Enter');
+  check('speak exactly: typed words spoken + noted', await until(async () => (await p.textContent('#sayres')).includes('Speaking') && (await turns()).some((t) => t.kind === 'say' && /coming through/.test(t.bot))));
+  await p.click('#saychips .chip >> nth=0');
+  check('speak exactly: phrase buttons', await until(async () => (await p.textContent('#sayres')).includes('Hello! Welcome.')));
+  await p.click('#saymic'); await p.waitForTimeout(1800); await p.click('#saymic');
+  check('speak exactly: mic tap/tap says it', await until(async () => (await p.textContent('#sayres')).includes('what is your name'), 10000), await p.textContent('#sayres'));
+
+  // 10 touch driving on a phone-sized touch screen
+  const tctx = await b.newContext({ httpCredentials: { username: 'op', password: 'pw' }, viewport: { width: 400, height: 860 }, isMobile: true, hasTouch: true });
+  const tp = await tctx.newPage(); tp.on('pageerror', (x) => errs.push('TOUCH ' + x.message));
+  await tp.goto(U + '#drive'); await tp.waitForTimeout(2500);
+  check('touch: "Tap to go" is the default on touch screens', ((await tp.getAttribute('#movemode [data-mm=tap]', 'class')) || '').includes('on'));
+  let mark = 0;                                   // only what the Arduino got since mark
+  const ard = () => fs.readFileSync(W + '/ard.log', 'utf8').replace(/\0/g, '').slice(mark);
+  const since = () => { mark = fs.readFileSync(W + '/ard.log', 'utf8').replace(/\0/g, '').length; };
+  await tp.locator('#pad [data-d=F]').scrollIntoViewIfNeeded();
+  let bx = await tp.locator('#pad [data-d=F]').boundingBox(); since();
+  await tp.touchscreen.tap(bx.x + bx.width / 2, bx.y + bx.height / 2); await wait(1500);
+  check('touch: tap = keeps going', (await tp.textContent('#driveres')).includes('Moving forward') && / F\n/.test(ard()) && !/ S\n/.test(ard()), ard().replace(/\n/g, ' ').slice(0, 100));
+  await tp.touchscreen.tap(bx.x + bx.width / 2, bx.y + bx.height / 2); await wait(600);
+  check('touch: tap again = stop', (await tp.textContent('#driveres')).includes('Stopped') && / S\n/.test(ard()));
+  await tp.click('#movemode [data-mm=hold]');
+  bx = await tp.locator('#pad [data-d=L]').boundingBox(); since();
+  const cdp = await tctx.newCDPSession(tp), cx = bx.x + bx.width / 2, cy = bx.y + bx.height / 2;
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx, y: cy }] }); await wait(1200);
+  const holding = (await tp.textContent('#driveres')).includes('turning left');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(600);
+  check('touch: hold = moves while held, stops on release', holding && / L\n/.test(ard()) && / S\n/.test(ard()) && (await tp.textContent('#driveres')).includes('Stopped'), ard().replace(/\n/g, ' ').slice(-80));
+  await tp.screenshot({ path: 'c_touch_drive.png' });
+  await tctx.close();
+
+  // 11 natural voice fails, the robot voice stands in, then it comes back by itself
+  fs.writeFileSync(W + '/fake_mode', 'broken');
+  await post('state', { voice_model: 'en_US-ryan-low.onnx' });
+  check('voice: failure shows FAILED + what to do', await until(async () => { const v = (await get('voices')).status || {}; return v.mode === 'robot-fallback' && !!v.hint; }, 20000),
+    JSON.stringify((await get('voices')).status || {}).slice(0, 200));
+  await p.goto(U + '#settings'); await p.waitForTimeout(2500);
+  check('voice: Settings shows the reason', (await p.textContent('#voicestatus')).includes('What to do'));
+  await p.screenshot({ path: 'c_voice_failed.png' });
+  fs.writeFileSync(W + '/fake_mode', 'ok');
+  check('voice: comes back by itself', await until(async () => ['loaded', 'per-reply'].includes(((await get('voices')).status || {}).mode), 40000));
+  await post('state', { voice_model: 'en_US-ryan-medium.onnx' });
+
+  // 12 moves only when asked: stories don't drive the robot, commands do
+  const moves = () => fs.readFileSync(W + '/brain.log', 'utf8').split('\n').filter((l) => /\[motor: \w+ (?!S )|\[nav\] guiding/.test(l)).length;
+  for (const t of ['I went to the library yesterday and spun around', 'I saw a dog turn left at the corner', 'my friend came here yesterday']) {
+    const n = moves(); await post('instruct', { text: t, source: 'tablet' }); await wait(400);
+    check(`only when asked: "${t}" does not move`, moves() === n);
+  }
+  for (const t of ['turn left', 'can you spin?', 'take me to the library']) {
+    const n = moves(); await post('instruct', { text: t, source: 'tablet' }); await wait(400);
+    check(`only when asked: "${t}" moves`, moves() > n);
+  }
+  await post('nav', { action: 'stop' });
 
   check('no script errors', !errs.length, errs.join(' | '));
   console.log('FAILED:', failed.length ? failed.join(', ') : 'none');

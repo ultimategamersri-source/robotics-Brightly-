@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Why is the voice slow / silent? Run on the Pi:   python3 ~/brightly_voice_test.py   (add --play to hear it)
+"""Voice doctor: why does the natural voice fail / sound slow? Run on the Pi (robot may keep running):
 
-Measures, with the voice set in BRIGHTLY_VOICE (or ryan-high):
-  1. the old way: a new Piper per sentence (model load + speech)
-  2. the fast way: Piper kept loaded (load once, then each sentence)
-  3. the instant robot voice (eSpeak), if installed
-and shows whether the Pi is being slowed down by a weak power supply.
+    python3 ~/brightly_voice_test.py --play
+
+Checks, one by one, with the voice the robot uses (Settings -> Voice, else BRIGHTLY_VOICE, else ryan-high):
+  0. the Pi: model, memory, power (a weak charger slows everything)
+  1. the files: piper program (+ can it run), espeak-ng-data, every voice (.onnx + .onnx.json)
+  2. a new Piper for one sentence (how the robot falls back)
+  3. Piper kept loaded (the fast way the robot uses)
+  4. the speaker (aplay) and the robot voice (eSpeak)
+and ends with what to do. Send the whole output to Claude.
 """
-import os, shutil, subprocess, sys, time, wave
+import json, os, platform, re, shutil, subprocess, sys, time, wave
 
-PIPER = os.path.expanduser('~/piper/piper/piper')
-VOICE = os.path.expanduser(os.environ.get('BRIGHTLY_VOICE', '~/piper/piper/en_US-ryan-high.onnx'))
-TMP = '/dev/shm/brightly_voicetest'
+HOME = os.path.expanduser('~')
+PIPER = os.path.join(HOME, 'piper/piper/piper')
+VOICE_DIR = os.path.dirname(PIPER)
+TMP = '/dev/shm/brightly_voicetest' if os.path.isdir('/dev/shm') else '/tmp/brightly_voicetest'
 TEXT = 'Hello there, I am Brightly. How can I help you today?'
 PLAY = '--play' in sys.argv
+problems = []
+no_data = False
 
 
-def sh(cmd):
+def sh(cmd, timeout=10):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip()
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).strip()
     except Exception as e:
         return f'({e})'
 
@@ -28,86 +36,173 @@ def wav_seconds(path):
         return w.getnframes() / w.getframerate()
 
 
-print(f"voice : {VOICE} ({'found' if os.path.isfile(VOICE) else 'MISSING'})")
-print(f"piper : {PIPER} ({'found' if os.path.isfile(PIPER) else 'MISSING'})")
-print(f"power : {sh(['vcgencmd', 'get_throttled'])}   (0x0 = fine; anything else = weak supply, Pi slowed down)")
-print(f"cpu   : {sh(['vcgencmd', 'measure_clock', 'arm'])}   temp {sh(['vcgencmd', 'measure_temp'])}")
-if not (os.path.isfile(PIPER) and os.path.isfile(VOICE)):
-    sys.exit('Piper or the voice file is missing, so there is nothing to test.')
-os.makedirs(TMP, exist_ok=True)
-for f in os.listdir(TMP):
-    os.remove(os.path.join(TMP, f))
+def tail(text, n=6):
+    lines = [l for l in str(text).splitlines() if l.strip()]
+    return '\n      '.join(lines[-n:]) if lines else '(no message)'
 
-print('\n1) old way (new Piper process, loads the model every time)')
-t = time.time()
-out = os.path.join(TMP, 'old.wav')
-r = subprocess.run([PIPER, '--model', VOICE, '--output_file', out], input=TEXT.encode(), capture_output=True, timeout=120)
-if r.returncode or not os.path.isfile(out):
-    print('   FAILED:', r.stderr.decode(errors='replace').strip().splitlines()[-1:])
+
+def voice_ok(path):
+    if not os.path.isfile(path):
+        return 'missing'
+    if os.path.getsize(path) < 1_000_000:
+        return f'too small ({os.path.getsize(path)} bytes): download again'
+    try:
+        with open(path + '.json') as f:
+            int(json.load(f)['audio']['sample_rate'])
+    except Exception:
+        return '.onnx.json missing or broken: download again'
+    return 'ok'
+
+
+# which voice does the robot use?
+voice = None
+try:
+    with open(os.path.join(HOME, 'brightly_data/settings.json')) as f:
+        name = json.load(f).get('voice_model')
+    if name:
+        voice = os.path.join(VOICE_DIR, os.path.basename(name))
+        src = 'Settings -> Voice'
+except Exception:
+    pass
+if not voice:
+    voice = os.path.expanduser(os.environ.get('BRIGHTLY_VOICE', '~/piper/piper/en_US-ryan-high.onnx'))
+    src = 'BRIGHTLY_VOICE' if os.environ.get('BRIGHTLY_VOICE') else 'default'
+
+print('0) the Pi')
+try:
+    model = open('/proc/device-tree/model').read().strip(chr(0))
+except OSError:
+    model = platform.machine()
+print(f"   model : {model}   ({platform.machine()}, python {platform.python_version()})")
+mem = sh(['free', '-m']).splitlines()
+print(f"   memory: {mem[1] if len(mem) > 1 else mem}   (MB: total used free shared cache available)")
+thr = sh(['vcgencmd', 'get_throttled'])
+print(f"   power : {thr}   (0x0 = fine; anything else = the charger is too weak, the Pi slows down)")
+if 'throttled=0x0' not in thr and 'throttled' in thr:
+    problems.append('Weak power supply: the Pi slows down and Piper can time out. Use the official 5.1 V 3 A supply.')
+
+print('\n1) the files')
+if not os.path.isfile(PIPER):
+    print(f'   piper : {PIPER} MISSING')
+    problems.append('The piper program is missing: unpack Piper into ~/piper (so ~/piper/piper/piper exists).')
 else:
-    took = time.time() - t
-    print(f'   {took:.2f} s before any sound for {wav_seconds(out):.1f} s of speech')
-    if PLAY:
-        subprocess.run(['aplay', '-q', out])
-
-print('\n2) fast way (Piper stays loaded, one file per sentence)')
-outdir = os.path.join(TMP, 'dir')
-os.makedirs(outdir, exist_ok=True)
-p = subprocess.Popen([PIPER, '--model', VOICE, '--output_dir', outdir], stdin=subprocess.PIPE,
-                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
-
-
-def wait_file(before, limit):
-    end = time.time() + limit
-    while time.time() < end:
-        if p.poll() is not None:
-            return None
-        new = [f for f in os.listdir(outdir) if f.endswith('.wav') and f not in before]
-        if new:
-            path = os.path.join(outdir, sorted(new)[0])
-            try:
-                with open(path, 'rb') as fh:
-                    h = fh.read(44)
-                if len(h) == 44 and os.path.getsize(path) >= 44 + int.from_bytes(h[40:44], 'little'):
-                    return path
-            except OSError:
-                pass
-        time.sleep(0.01)
-    return None
-
-
-t = time.time()
-before = set(os.listdir(outdir))
-p.stdin.write('Ready.\n'); p.stdin.flush()
-f1 = wait_file(before, 60)
-if not f1:
-    err = p.stderr.read() if p.poll() is not None else '(still running, no file after 60 s)'
-    print('   FAILED: this Piper does not work this way:', str(err).strip()[-300:])
-    print('   -> the robot falls back to the old way automatically.')
+    runs = os.access(PIPER, os.X_OK)
+    print(f"   piper : {PIPER} ({'can run' if runs else 'NOT allowed to run'})   {sh(['file', '-b', PIPER])[:90]}")
+    if not runs:
+        problems.append('Piper is not allowed to run:  chmod +x ~/piper/piper/piper')
+    data = os.path.isdir(os.path.join(VOICE_DIR, 'espeak-ng-data'))
+    print(f"   espeak-ng-data next to piper: {'yes' if data else 'MISSING'}")
+    no_data = not data
+    ldd = sh(['ldd', PIPER])
+    if 'not found' in ldd:
+        print('   MISSING LIBRARIES:\n      ' + tail('\n'.join(l for l in ldd.splitlines() if 'not found' in l)))
+        problems.append("Piper's .so library files are missing: unpack the whole Piper folder again.")
+voices = sorted(f for f in os.listdir(VOICE_DIR) if f.endswith('.onnx')) if os.path.isdir(VOICE_DIR) else []
+for v in voices:
+    print(f"   voice : {v:32} {voice_ok(os.path.join(VOICE_DIR, v))}")
+print(f'   the robot uses: {os.path.basename(voice)} (from {src}) -> {voice_ok(voice)}')
+if voice_ok(voice) != 'ok':
+    alt = next((os.path.join(VOICE_DIR, v) for pref in ('medium', 'high', 'low') for v in voices
+                if pref in v and voice_ok(os.path.join(VOICE_DIR, v)) == 'ok'), None)
+    problems.append(f'The chosen voice {os.path.basename(voice)} is {voice_ok(voice)}. '
+                    + (f'The robot uses {os.path.basename(alt)} instead; pick it in Settings -> Voice.' if alt
+                       else 'Download a voice (see the commands in Settings -> Voice).'))
+    if alt:
+        voice = alt
+        print(f'   testing with {os.path.basename(alt)} instead (what the robot falls back to)')
+if not os.path.isfile(PIPER) or voice_ok(voice) != 'ok':
+    print('\nCannot test speaking without the program and a good voice.')
 else:
-    print(f'   model load + first word: {time.time() - t:.2f} s (happens once, in the background, at start)')
-    first = TEXT.split(', ')[0] + ','
-    rest = TEXT[len(first):].strip()
+    os.makedirs(TMP, exist_ok=True)
+    for f in os.listdir(TMP):
+        try:
+            os.remove(os.path.join(TMP, f))
+        except OSError:
+            pass
+    print('\n2) a new Piper for one sentence (loads the model every time)')
+    out = os.path.join(TMP, 'one.wav')
     t = time.time()
-    before = set(os.listdir(outdir))
-    p.stdin.write(first + '\n' + rest + '\n'); p.stdin.flush()
-    f2 = wait_file(before, 30)
-    if f2:
-        print(f'   first sound of a NEW reply after: {time.time() - t:.2f} s   <- this is the delay you hear')
-        if PLAY:
-            subprocess.run(['aplay', '-q', f2])
-    else:
-        print('   FAILED: no audio for the reply')
-p.kill()
+    try:
+        r = subprocess.run([PIPER, '--model', voice, '--output_file', out], input=TEXT.encode(), capture_output=True, timeout=120)
+        ok = r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 44
+        if ok:
+            print(f'   OK: {time.time() - t:.1f} s to make {wav_seconds(out):.1f} s of speech')
+        else:
+            print(f'   FAILED (exit {r.returncode}):\n      {tail(r.stderr.decode(errors="replace"))}')
+            if r.returncode == -9:
+                problems.append('Piper was killed: the Pi ran out of memory. Use a smaller voice (medium / low).')
+            elif r.returncode in (-4, 126) or 'format error' in r.stderr.decode(errors='replace').lower():
+                problems.append('This Piper is built for another computer: download the Linux aarch64 (arm64) Piper.')
+            elif no_data or 'phontab' in r.stderr.decode(errors='replace'):
+                problems.append("Piper's espeak-ng-data folder is missing: unpack the whole Piper download again.")
+            else:
+                problems.append('Piper could not speak: send this output to Claude.')
+    except subprocess.TimeoutExpired:
+        ok = False
+        print('   FAILED: no audio after 120 s')
+        problems.append('Piper is far too slow: weak power supply or a too big voice. Try the medium or low voice.')
+    if ok and PLAY:
+        print('   playing it now…')
+        pr = subprocess.run(['aplay', '-q', out], capture_output=True, text=True)
+        print('   played' if pr.returncode == 0 else f'   aplay FAILED: {tail(pr.stderr)}')
+        if pr.returncode:
+            problems.append('aplay could not play: check the speaker (aplay -l) and the default sound card.')
 
-print('\n3) instant robot voice (eSpeak)')
+    print('\n3) Piper kept loaded (the fast way)')
+    outdir = os.path.join(TMP, 'dir')
+    os.makedirs(outdir, exist_ok=True)
+    p = subprocess.Popen([PIPER, '--model', voice, '--output_dir', outdir], stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1)
+
+    def wait_file(before, limit):
+        end = time.time() + limit
+        while time.time() < end:
+            if p.poll() is not None:
+                return None
+            new = [f for f in os.listdir(outdir) if f.endswith('.wav') and f not in before]
+            if new:
+                path = os.path.join(outdir, sorted(new)[0])
+                try:
+                    with open(path, 'rb') as fh:
+                        h = fh.read(44)
+                    if len(h) == 44 and os.path.getsize(path) >= 44 + int.from_bytes(h[40:44], 'little'):
+                        return path
+                except OSError:
+                    pass
+            time.sleep(0.01)
+        return None
+
+    t = time.time()
+    p.stdin.write('Ready.\n'); p.stdin.flush()
+    f1 = wait_file(set(), 60)
+    if not f1:
+        err = p.stderr.read() if p.poll() is not None else '(still running, no file after 60 s)'
+        print(f'   not possible with this Piper: {tail(err, 3)}\n   (fine: the robot then uses step 2 for every reply)')
+    else:
+        print(f'   model load + first word: {time.time() - t:.1f} s (once, at start-up)')
+        t = time.time()
+        before = set(os.listdir(outdir))
+        p.stdin.write(TEXT + '\n'); p.stdin.flush()
+        f2 = wait_file(before, 30)
+        print(f'   a new reply starts after: {time.time() - t:.2f} s   <- the delay you hear' if f2 else '   FAILED: no audio for the reply')
+    p.kill()
+
+print('\n4) the robot voice (eSpeak)')
 es = shutil.which('espeak-ng') or shutil.which('espeak')
 if not es:
-    print('   not installed: sudo apt install -y espeak-ng')
+    print('   not installed:  sudo apt install -y espeak-ng')
 else:
     t = time.time()
     r = subprocess.run([es, '-v', 'en-us+m3', '--stdout', TEXT], capture_output=True, timeout=30)
-    print(f'   {time.time() - t:.2f} s for the whole sentence')
+    print(f'   OK: {time.time() - t:.2f} s')
     if PLAY:
         subprocess.run(['aplay', '-q'], input=r.stdout)
-print('\nSend these numbers to Claude if the voice still feels slow.')
+
+print('\nRESULT')
+if problems:
+    for i, pr in enumerate(dict.fromkeys(problems), 1):
+        print(f'  {i}. {pr}')
+else:
+    print('  The natural voice works here. If the robot still says FAILED: restart it (~/start_rover.sh),')
+    print('  then Settings -> Voice -> Test the voice.')
+print('Send this whole output to Claude if it still does not work.')
