@@ -31,8 +31,10 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** develop and push only on branch `claude/practical-wozniak-pm2xy4`. No pull request
-  unless KK asks. Commit messages end with:
+* **Git:** develop and push only on branch `claude/practical-wozniak-pm2xy4`. Its pull request is
+  [ultimategamersri-source/robotics-Brightly-#3](https://github.com/ultimategamersri-source/robotics-Brightly-/pull/3)
+  (opened from the Claude Code UI); every push to the branch updates it. Don't open another PR.
+  KK's install block downloads the branch itself, so a push reaches the robot on the next install. Commit messages end with:
   ```
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
   Claude-Session: https://claude.ai/code/session_013Hw1MCusXmsk6pgVgFZsDq
