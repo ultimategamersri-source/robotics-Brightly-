@@ -761,6 +761,7 @@ class PortalHandler(BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         if path in ('/', '/index.html'):
             self._static('index.html')
+
         elif path == '/ears':
             self._static('ears.html')
         elif path.startswith('/static/'):
@@ -807,7 +808,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                         'ears': self.portal.tablet_state if ears_age < 5 else None,
                         'power': st.power if st else True, 'mode': st.mode if st else 'standby',
                         'listen': st.s.get('tablet_listen', True) if st else True,
-                        'answer_all': st.s.get('tablet_answer_all', True) if st else True})
+                        'answer_all': st.s.get('tablet_answer_all', True) if st else True,
+                        'help': (self.portal.extra['help']() or {}).get('state') if self.portal.extra.get('help') else None})
         elif path == '/api/status':
             self._json(self.portal.status())
         else:
@@ -886,7 +888,8 @@ class PortalHandler(BaseHTTPRequestHandler):
             body = f.read()
         self.send_response(200)
         self.send_header('Content-Type', CONTENT_TYPES.get(os.path.splitext(full)[1], 'application/octet-stream'))
-        self.send_header('Cache-Control', 'max-age=86400' if '/vendor/' in full else 'no-cache')
+        # page files are never kept by the browser (a tablet kept showing an old console after updates)
+        self.send_header('Cache-Control', 'max-age=86400' if '/vendor/' in full else 'no-store, max-age=0')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)

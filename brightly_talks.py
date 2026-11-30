@@ -48,10 +48,16 @@ _HELP_NEEDS = re.compile(r"supervisor|manager|boss|operator|controller|in charge
                          r"(?:talk|speak)\s+(?:to|with)\s+(?:a |some)?(?:one|body|person|people)", re.I)
 
 
+_ASSIST = re.compile(r"\b(?:need|want|get|request|call|ask for|looking for|i'd like|i would like)\b[\w\s',]{0,20}?"
+                     r"\b(?:assistance|an assistant|customer (?:service|care|support)|help ?desk|staff help|human help)\b"
+                     r"|^\s*(?:assistance|help me please|i need help|please help me|can someone help me|"
+                     r"can somebody help me|someone help me|i need some help)\s*[.!?]*\s*$", re.I)
+
+
 def wants_supervisor(text):
-    """True when a visitor asks for a supervisor / a real person (not for directions to the office)."""
+    """True when a visitor asks for a supervisor, a real person or assistance (not directions to the office)."""
     t = ' '.join(str(text or '').split())
-    return bool(_HELP_ASK.search(t) and _HELP_NEEDS.search(t))
+    return bool((_HELP_ASK.search(t) and _HELP_NEEDS.search(t)) or _ASSIST.search(t))
 
 
 # ---------- the notes on disk ----------
