@@ -1,6 +1,7 @@
-// Brightly robot console: home (face, profile, live camera) + one page per job. The map lives in map.js.
+// Brightly robot console v5: left page tabs, dashboard (live camera, stats, activity), chat with Brightly on the
+// right, one page per job. The map lives in map.js. Navy look by default, night look as an option.
 import { initMap } from '/static/map.js';
-import { createFace, FACE_WORDS } from '/static/face.js';
+import { FACE_WORDS } from '/static/face.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -44,21 +45,26 @@ const ICONS = {
   send: '<path d="M4 12l16-8-6 16-3-7z"/>',
   speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
   alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
+  moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  spark: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 function paintIcons(root = document) { root.querySelectorAll('i[data-icon]').forEach((el) => { el.outerHTML = el.className ? `<span class="${el.className}">${icon(el.dataset.icon)}</span>` : icon(el.dataset.icon); }); }
 paintIcons();
-$('logoface').innerHTML = `<svg viewBox="0 0 40 34"><rect x="2" y="4" width="36" height="28" rx="10" fill="var(--bg2)" stroke="var(--accent)" stroke-width="2.5"/>
-  <rect x="10" y="12" width="7" height="10" rx="3.5" fill="var(--accent)"><animate attributeName="height" values="10;10;1.5;10;10" keyTimes="0;.9;.94;.98;1" dur="5s" repeatCount="indefinite"/><animate attributeName="y" values="12;12;16.2;12;12" keyTimes="0;.9;.94;.98;1" dur="5s" repeatCount="indefinite"/></rect>
-  <rect x="23" y="12" width="7" height="10" rx="3.5" fill="var(--accent)"><animate attributeName="height" values="10;10;1.5;10;10" keyTimes="0;.9;.94;.98;1" dur="5s" repeatCount="indefinite"/><animate attributeName="y" values="12;12;16.2;12;12" keyTimes="0;.9;.94;.98;1" dur="5s" repeatCount="indefinite"/></rect>
-  <line x1="20" y1="4" x2="20" y2="0.5" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"/></svg>`;
-
 // ═════════ pages ═════════
 const PAGES = {
-  home: ['Brightly', 'robot console'], drive: ['Drive & talk', 'camera · move · tell it what to do'],
+  home: ['Dashboard', 'everything at a glance'], drive: ['Drive', 'camera · move · obstacle sensors'],
   map: ['Map & guide', 'where it is · take people to rooms'], teach: ['Teach', 'what it knows · how it talks · people'],
   scan: ['Look around', 'scan the surroundings with the camera servos'], health: ['Health', 'is everything OK?'],
-  logs: ['Logs', 'everything it heard, said, saw and did'], settings: ['Settings', 'voice, tablet ears, people, servos'],
+  logs: ['Logs', 'everything it heard, said, saw and did'],
+  conversations: ['Conversations', 'every conversation, noted on the robot'], settings: ['Settings', 'voice, tablet ears, people, servos'],
   help: ['Checks & help', 'test list and guides'],
 };
 const ALIASES = { talk: 'drive', personality: 'teach/talks', people: 'teach/people', memory: 'teach', servos: 'settings/servos' };
@@ -75,13 +81,14 @@ function route() {
   $('pagetitle').textContent = PAGES[p][0]; $('pagesub').textContent = PAGES[p][1];
   if (prev === 'map' && p !== 'map' && mapApi) mapApi.hide();
   if (p === 'map') { if (!mapApi) mapApi = initMap({ api, toast, esc, $, dur }); mapApi.show(); }
-  if (p === 'home') { loadProfile(); pollBusy(); }
-  if (p === 'drive') loadSession();
+  if (p === 'home') { loadProfile(); renderActivity(true); }
+  setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
   if (p === 'logs') { unread = 0; badge(); renderLogs(); }
   if (p === 'settings') { loadSettings().then(() => { if (sub) $('set-' + sub)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }
   if (p === 'help') loadChecks();
+  if (p === 'conversations') loadConvs();
   syncCam();
   if (ST) renderStatus(ST);
   if (p !== 'settings' || !sub) window.scrollTo(0, 0);
@@ -131,7 +138,7 @@ let ST = null;
 function applyState(state) {
   if (!state) return;
   document.body.dataset.mode = state.mode;
-  document.querySelector('meta[name=theme-color]').content = state.mode === 'crisis' ? '#100509' : '#060b17';
+  themeColor();
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.mode));
   $('power').classList.toggle('off', !state.power); $('powertext').textContent = state.power ? 'ON' : 'OFF';
   document.querySelectorAll('.prompt').forEach((c) => { const live = c.dataset.mode === state.mode; c.classList.toggle('active', live); c.querySelector('.tag.live').hidden = !live; });
@@ -153,6 +160,11 @@ document.querySelectorAll('#modes button').forEach((b) => (b.onclick = async () 
 let lostAt = null, lostSeq = null, reconnect = null;
 function banners(s) {
   const out = [];
+  const hp = s?.help;
+  if (hp?.open) out.push(hp.state === 'answering'
+    ? `<div class="banner help answering">🙋 You are talking to the visitor through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
+    : `<div class="banner help">🙋 <b>Someone asks for the supervisor:</b> <q>${esc(hp.text)}</q> <small>(${esc(hp.how)}, ${dur(hp.age_s)} ago)</small> <button class="primary" data-act="helpanswer">Answer</button><button data-act="helpdone">Done</button></div>`);
+  helpAlarm(hp);
   if (reconnect) out.push(`<div class="banner info">${esc(reconnect)} <button data-act="showlogs">Show in Logs</button><button data-act="hidere" aria-label="Hide">✕</button></div>`);
   if (!s) out.push('<div class="banner bad">Can\'t reach the robot. Check the Wi-Fi. The robot keeps logging everything meanwhile.</div>');
   else {
@@ -167,7 +179,35 @@ function banners(s) {
   const html = out.join('');
   if ($('banners').dataset.html !== html) { $('banners').innerHTML = html; $('banners').dataset.html = html; }
 }
-$('banners').onclick = (e) => { const a = e.target.dataset?.act; if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; } if (a === 'hidere') { reconnect = null; banners(ST); } };
+$('banners').onclick = async (e) => {
+  const a = e.target.dataset?.act;
+  if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; }
+  if (a === 'hidere') { reconnect = null; banners(ST); }
+  if (a === 'helpanswer') { const r = await api('help', { action: 'answer' }); if (r.ok === false) return toast(r.error, true);
+    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the visitor…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
+  if (a === 'helpmic') { setChat(true); setTalkMode('say'); if (rec || recBusy) micStop(); else micStart('chat'); return; }
+  if (a === 'helpdone') { const r = await api('help', { action: 'done' }); if (r.ok === false) return toast(r.error, true); setTalkMode('ask'); toast('Supervisor call closed'); }
+};
+// a ringing sound + the tab title until someone presses Answer or Done
+let helpRing = 0, helpAudio = null;
+function ring() {
+  try {
+    helpAudio = helpAudio || new (window.AudioContext || window.webkitAudioContext)();
+    const c = helpAudio, t = c.currentTime;
+    for (const [f, d] of [[880, 0], [1175, 0.18], [880, 0.36]]) {
+      const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, t + d); g.gain.exponentialRampToValueAtTime(0.25, t + d + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.16);
+      o.connect(g).connect(c.destination); o.start(t + d); o.stop(t + d + 0.17);
+    }
+  } catch {}
+}
+function helpAlarm(hp) {
+  const calling = !!(hp?.open && hp.state === 'calling');
+  $('helpbadge').hidden = !hp?.open;
+  document.title = calling ? '🙋 Someone asks for you · Brightly' : 'Brightly Console';
+  if (calling && Date.now() - helpRing > 8000) { helpRing = Date.now(); ring(); }
+  if (!calling) helpRing = 0;
+}
 
 // ═════════ status (every second) ═════════
 function pill(el, text, cls) { el.textContent = text; el.className = 'pill ' + (cls || ''); }
@@ -181,7 +221,7 @@ function sonarState(a) {
 async function poll() {
   let s = null;
   try { const r = await fetch('/api/status', { cache: 'no-store' }); if (r.ok) s = await r.json(); } catch {}
-  if (!s) { ST = null; pill($('link'), "can't reach robot", 'bad'); if (lostAt === null) { lostAt = new Date(); lostSeq = L.last; } banners(null); hero(null); setFace(); return; }
+  if (!s) { ST = null; pill($('link'), "can't reach robot", 'bad'); if (lostAt === null) { lostAt = new Date(); lostSeq = L.last; } banners(null); homeStatus(null); setFace(); return; }
   ST = s;
   if (lostAt !== null) { const since = lostAt; lostAt = null; await fetchLogs(); const n = L.all.filter((e) => e.seq > lostSeq).length; L.missedFrom = lostSeq;
     reconnect = `Back online. ${n} thing${n === 1 ? '' : 's'} happened while you were away (since ${since.toLocaleTimeString()}).`; renderLogs(); }
@@ -195,20 +235,53 @@ function renderStatus(s) {
   const so = sonarState(s.arduino); pill($('sonarpill'), so.text, so.cls);
   const t = s.tablet;
   pill($('earspill'), t?.online ? (t.state === 'off' ? 'tablet ears paused' : 'tablet ears on') : 'tablet ears closed', t?.online ? (t.state === 'off' ? 'warn' : 'ok') : '');
-  hero(s);
+  homeStatus(s); vitals(s);
   if (page === 'drive') renderDrive(s);
   if (page === 'health') renderHealth(s);
 }
 
-// ═════════ home: face, profile, camera ═════════
-const face = createFace($('heroface'));
-let BUSY = null, busyTimer = null;
+// ═════════ layout: page tabs (left), chat (right), navy / night look ═════════
+const WIDE = matchMedia('(min-width: 1280px)');
+const chatOpen = () => document.body.classList.contains('chat-open');
+function syncScrim() { $('scrim').hidden = !(document.body.classList.contains('side-open') || (chatOpen() && !WIDE.matches)); }
+function setSide(open) { document.body.classList.toggle('side-open', !!open); $('menubtn').setAttribute('aria-expanded', String(!!open)); syncScrim(); }
+function setChat(open, remember = true) {
+  document.body.classList.toggle('chat-open', !!open);
+  if (remember && WIDE.matches) store.set('brightly.chat', open ? 'open' : 'closed');
+  $('chatbtn').classList.toggle('on', !!open); $('chatbtn').setAttribute('aria-expanded', String(!!open));
+  syncScrim();
+  if (open) { loadSession(); pollBusy(); }
+  requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));       // charts / map follow the new width
+}
+$('chatbtn').onclick = () => setChat(!chatOpen());
+$('chatfab').onclick = () => { setChat(true); $('ins').focus(); };
+$('chatclose').onclick = () => setChat(false);
+$('menubtn').onclick = () => setSide(!document.body.classList.contains('side-open'));
+$('scrim').onclick = () => { setSide(false); if (!WIDE.matches && chatOpen()) setChat(false, false); };
+document.addEventListener('click', (e) => { if (e.target.closest?.('[data-openchat]')) { setChat(true); $('ins').focus(); } });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; setSide(false); if (!WIDE.matches && chatOpen()) setChat(false, false); });
+WIDE.addEventListener('change', () => setChat(WIDE.matches && store.get('brightly.chat', 'open') !== 'closed', false));
+const theme = () => (document.documentElement.dataset.theme === 'night' ? 'night' : 'navy');
+function themeColor() {
+  const crisis = document.body.dataset.mode === 'crisis';
+  document.querySelector('meta[name=theme-color]').content = theme() === 'night' ? (crisis ? '#16070d' : '#0d1124') : (crisis ? '#5b1427' : '#26365f');
+}
+function setTheme(t, save = true) {
+  document.documentElement.dataset.theme = t; if (save) store.set('brightly.theme', t);
+  $('themebtn').innerHTML = t === 'night' ? `${icon('sun')}<span>Navy look</span>` : `${icon('moon')}<span>Night look</span>`;
+  themeColor(); renderActivity(true); drawVitals(); if (ST && page === 'drive') drawRadar(ST.arduino);
+}
+$('themebtn').onclick = () => setTheme(theme() === 'night' ? 'navy' : 'night');
+
+// ═════════ Brightly's state (chat avatar) ═════════
+let BUSY = null, busyTimer = null, busySeq = 0;
 async function pollBusy() {
-  clearTimeout(busyTimer);
-  if (page !== 'home' || document.hidden) return;
-  try { const r = await fetch('/api/busy', { cache: 'no-store' }); BUSY = r.ok ? await r.json() : null; } catch { BUSY = null; }
-  setFace();
-  busyTimer = setTimeout(pollBusy, 450);
+  const my = ++busySeq; clearTimeout(busyTimer);
+  if (document.hidden) return;
+  let b = null; try { const r = await fetch('/api/busy', { cache: 'no-store' }); b = r.ok ? await r.json() : null; } catch {}
+  if (my !== busySeq) return;                                     // a newer poll took over
+  BUSY = b; setFace();
+  busyTimer = setTimeout(pollBusy, chatOpen() || page === 'home' ? 500 : 2500);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pollBusy(); });
 function setFace() {
@@ -220,43 +293,172 @@ function setFace() {
   else if (b.thinking) st = 'thinking';
   else if (b.ears === 'hearing' || b.ears === 'thinking') st = 'hearing';
   else if (b.ears === 'listening') st = 'listening';
-  face.set({ state: st, mode: b?.mode || ST?.state?.mode || 'standby' });
+  for (const id of ['chatavatar', 'chatfab']) $(id).dataset.state = st;
   const el = $('facestate');
-  el.parentElement.className = 'facestate ' + st;
+  el.className = 'facestate ' + st;
   el.textContent = st === 'listening' ? 'Listening through the tablet' : st === 'idle' && b && !b.ears ? 'Ready · tablet ears closed' : FACE_WORDS[st];
 }
+
+// ═════════ dashboard: numbers, status, camera, vitals, activity ═════════
 let PROFILE = null;
 async function loadProfile() {
   const p = await api('profile'); if (p.ok === false) return;
-  PROFILE = p;
-  $('pmodel').textContent = p.model || 'ROVER-1';
-  $('herotitle').textContent = `Hello, I am ${p.name || 'Brightly'}`;
-  $('herotext').textContent = p.about || '';
-  const stat = (v, l) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
-  $('pstats').innerHTML = [stat(p.facts ?? 0, 'facts known'), stat(p.people ?? 0, p.people === 1 ? 'person known' : 'people known'),
-    stat(p.places ?? 0, 'places on map'), stat(p.heard_today ?? 0, 'heard today'), stat(dur(p.uptime_s), 'running')].join('');
+  const first = !PROFILE; PROFILE = p; kpis();
+  if (first) renderChat();                                        // the greeting uses the name
+  homePeople();
+}
+async function homePeople() {
+  const r = await api('people'); if (r.ok === false) return;
+  const seen = new Set(r.in_view || []), list = (r.people || []).slice().sort((a, b) => (seen.has(b.name) - seen.has(a.name)) || (b.last_seen || 0) - (a.last_seen || 0));
+  $('homepeople').innerHTML = list.slice(0, 8).map((p) => `<li class="${seen.has(p.name) ? 'seen' : ''}">${p.thumb ? `<img src="/people/${encodeURIComponent(p.id)}.jpg?v=${p.samples}" alt="">` : `<span class="noimg">${esc(p.name[0] || '?')}</span>`}
+    <span class="grow"><b>${esc(p.name)}</b><small>${seen.has(p.name) ? 'here now' : p.last_seen ? 'seen ' + ago(p.last_seen) : 'not seen yet'}</small></span></li>`).join('')
+    || `<li class="empty">${r.status && !r.status.ready ? 'Face recognition is not ready yet (see Teach → People).' : 'Nobody yet. Introduce yourself and Brightly will greet you by name.'}</li>`;
 }
 setInterval(() => { if (page === 'home' && !document.hidden) loadProfile(); }, 15000);
-function hero(s) {
-  if (!s) { $('herotext').textContent = "Can't reach Brightly. Check that the robot is running and on the same Wi-Fi."; $('herofacts').innerHTML = ''; return; }
+function kpis() {
+  const p = PROFILE; if (!p) return;
+  const inView = (ST?.people?.in_view?.length || 0) + (ST?.people?.unknown_in_view || 0);
+  const said = L.day === L.today ? L.all.filter((e) => e.kind === 'said').length : null;
+  $('k-people').textContent = p.people ?? 0;
+  $('k-people-s').textContent = inView ? `${inView} in front of the camera now` : p.people === 1 ? 'person it knows by face' : 'people it knows by face';
+  $('k-heard').textContent = p.heard_today ?? 0;
+  $('k-heard-s').textContent = said != null ? `heard today · ${said} answer${said === 1 ? '' : 's'}` : 'things heard today';
+  $('k-facts').textContent = p.facts ?? 0;
+  $('k-facts-s').textContent = 'facts it remembers';
+  $('k-places').textContent = p.places ?? 0;
+  $('k-places-s').textContent = 'places it can guide to';
+}
+function homeStatus(s) {
+  if (!s) {
+    $('herofacts').innerHTML = '<li class="bad"><i>✗</i><span>Can\'t reach Brightly. Check that the robot is running and on the same Wi-Fi.</span></li>';
+    $('statuscount').textContent = ''; $('statusbar').innerHTML = ''; $('camfps').textContent = ''; return;
+  }
   const st = s.state || { power: true, mode: 'standby' };
-  if (PROFILE) $('herotext').textContent = !st.power ? 'Switched off: not moving, talking or listening.' : (PROFILE.about || '');
   const a = s.arduino, p = s.pi, v = s.voice;
-  const fact = (ok, t) => `<span class="pill ${ok === true ? 'ok' : ok === false ? 'bad' : 'warn'}">${ok === true ? '✓' : ok === false ? '✗' : '!'} ${esc(t)}</span>`;
   const vOk = !v ? null : v.mode === 'broken' ? false : v.mode === 'robot-fallback' ? null : true;
-  $('herofacts').innerHTML = [
-    fact(st.mode === 'crisis' ? null : true, st.mode === 'crisis' ? 'crisis mode' : 'standby mode'),
-    fact(a.connected && !a.error, a.connected ? (a.error ? 'Arduino problem' : 'Arduino') : 'no Arduino (simulation)'),
-    fact(s.camera.ok || s.camera.idle ? true : null, 'camera'),
-    fact(vOk, !v ? 'voice ?' : v.engine === 'espeak' ? 'robot voice' : v.mode === 'robot-fallback' ? 'natural voice failed: robot voice' : v.mode === 'broken' ? 'no voice' : 'natural voice'),
-    fact(s.net ? s.net.online : null, s.net?.online ? 'internet' : 'no internet'),
-    fact(p.undervoltage_now ? false : p.undervoltage_since_boot ? null : true, p.undervoltage_now ? 'power too low' : p.undervoltage_since_boot ? 'power dipped' : 'power ok'),
-    fact(a.distances ? true : null, a.distances ? 'obstacle sensors' : 'no obstacle sensors'),
-  ].join('');
+  const rows = [
+    [!st.power ? null : st.mode === 'crisis' ? null : true, !st.power ? 'Switched off: not moving, talking or listening' : st.mode === 'crisis' ? 'Crisis mode: rescue operations' : 'Standby mode: helps and guides'],
+    [a.connected && !a.error, a.connected ? (a.error ? 'Arduino problem: ' + a.error : 'Arduino connected') : 'No Arduino (driving is simulated)'],
+    [s.camera.ok || s.camera.idle ? true : null, s.camera.ok ? 'Camera live' : s.camera.idle ? 'Camera resting' : 'Camera starting'],
+    [vOk, !v ? 'Voice unknown' : v.engine === 'espeak' ? 'Robot voice' : v.mode === 'robot-fallback' ? 'Natural voice failed: robot voice used' : v.mode === 'broken' ? 'No voice' : 'Natural voice'],
+    [s.net ? s.net.online : null, s.net?.online ? 'Internet: cloud AI ready' : 'No internet: offline brain'],
+    [p.undervoltage_now ? false : p.undervoltage_since_boot ? null : true, p.undervoltage_now ? 'Pi power too low' : p.undervoltage_since_boot ? 'Pi power dipped (weak charger)' : 'Pi power OK'],
+    [a.distances ? true : null, a.distances ? 'Obstacle sensors working' : 'No obstacle sensors yet'],
+    [s.people ? (s.people.ready ? true : null) : null, s.people?.ready ? 'Face recognition ready' : 'Face recognition not ready'],
+  ];
+  const cls = (ok) => (ok === true ? 'ok' : ok === false ? 'bad' : 'warn');
+  $('herofacts').innerHTML = rows.map(([ok, t]) => `<li class="${cls(ok)}"><i>${ok === true ? '✓' : ok === false ? '✗' : '!'}</i><span>${esc(t)}</span></li>`).join('');
+  const n = { ok: 0, warn: 0, bad: 0 }; rows.forEach(([ok]) => n[cls(ok)]++);
+  $('statuscount').textContent = `${n.ok} OK · ${n.warn} to check · ${n.bad} problem${n.bad === 1 ? '' : 's'}`;
+  $('statusbar').innerHTML = ['ok', 'warn', 'bad'].filter((k) => n[k]).map((k) => `<i class="${k}" style="flex:${n[k]}"></i>`).join('');
+  $('herotext').textContent = PROFILE?.model || '';
+  $('camfps').textContent = s.camera.ok && camOn === 'home' ? `${s.camera.fps} fps` : '';
   const who = s.people?.in_view || [];
   $('camwho').hidden = !(who.length || s.people?.unknown_in_view);
   if (who.length || s.people?.unknown_in_view) $('camwho').textContent = 'Brightly sees: ' + [...who, ...(s.people.unknown_in_view ? [`${s.people.unknown_in_view} new face${s.people.unknown_in_view > 1 ? 's' : ''}`] : [])].join(', ');
+  kpis();
 }
+
+// small line / area chart (SVG): thin lines, light area wash, direct labels, crosshair + tooltip on hover
+function lineChart(box, { xs, series, height = 170, yMin = 0, yMax, yfmt = (v) => v, xfmt = (x) => x, xticks = [], area = true, labels = true }) {
+  const W = Math.max(240, box.clientWidth || 300), H = height, pad = { l: 34, r: labels && series.length > 1 ? 74 : 12, t: 10, b: 22 };
+  const all = series.flatMap((s) => s.values).filter((v) => v != null);
+  let lo = yMin ?? Math.min(...all), hi = yMax ?? Math.max(...all, lo + 1);
+  if (yMin == null) { lo = Math.floor(lo - 1); hi = Math.ceil(hi + 1); }
+  else { const step = hi <= 5 ? 1 : hi <= 10 ? 2 : Math.pow(10, Math.floor(Math.log10(hi))) * (hi / Math.pow(10, Math.floor(Math.log10(hi))) > 5 ? 2 : 1); hi = Math.ceil(hi / step) * step; if ((hi / step) % 2) hi += step; }
+  const x0 = xs[0], x1 = xs[xs.length - 1];
+  const X = (x) => pad.l + (x1 === x0 ? 0.5 : (x - x0) / (x1 - x0)) * (W - pad.l - pad.r);
+  const Y = (v) => pad.t + (hi - v) / (hi - lo || 1) * (H - pad.t - pad.b);
+  const grid = [lo, (lo + hi) / 2, hi].map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" class="gl"/><text x="${pad.l - 6}" y="${Y(v) + 4}" class="ax" text-anchor="end">${esc(yfmt(Math.round(v * 10) / 10))}</text>`).join('');
+  const kept = [];                                          // drop axis labels that would touch each other (keep the last one)
+  for (const x of xticks) { while (kept.length && X(x) - X(kept[kept.length - 1]) < 46) { if (x === xticks[xticks.length - 1]) kept.pop(); else break; } if (!kept.length || X(x) - X(kept[kept.length - 1]) >= 46) kept.push(x); }
+  const xt = kept.map((x, i) => `<text x="${X(x)}" y="${H - 5}" class="ax" text-anchor="${kept.length > 1 && i === kept.length - 1 && X(x) > W - pad.r - 20 ? 'end' : 'middle'}">${esc(xfmt(x))}</text>`).join('');
+  const pts = (s) => s.values.map((v, i) => [X(xs[i]), Y(v ?? lo)]);
+  const line = (p) => p.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
+  const paths = series.map((s) => { const p = pts(s);
+    return `${area ? `<path d="${line(p)}L${p[p.length - 1][0].toFixed(1)},${Y(lo)}L${p[0][0].toFixed(1)},${Y(lo)}Z" fill="${s.color}" fill-opacity=".12" stroke="none"/>` : ''}<path d="${line(p)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`; }).join('');
+  let ends = '';
+  if (labels && series.length > 1) {                     // direct labels at the right end, pushed apart so they never overlap
+    const L2 = series.map((s) => ({ s, y: Y(s.values[s.values.length - 1] ?? lo) })).sort((a, b) => a.y - b.y);
+    for (let i = 1; i < L2.length; i++) if (L2[i].y - L2[i - 1].y < 14) L2[i].y = L2[i - 1].y + 14;
+    const over = L2.length ? L2[L2.length - 1].y - (H - pad.b) : 0; if (over > 0) L2.forEach((l) => (l.y -= over));
+    ends = L2.map(({ s, y }) => `<circle cx="${W - pad.r + 8}" cy="${y}" r="4" fill="${s.color}"/><text x="${W - pad.r + 16}" y="${y + 4}" class="lbl">${esc(s.name)}</text>`).join('');
+  }
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="${esc(series.map((s) => s.name).join(', '))} chart">${grid}${xt}${paths}${ends}<g class="hover" hidden><line class="cross" y1="${pad.t}" y2="${H - pad.b}"/>${series.map((s) => `<circle r="4.5" fill="${s.color}" class="hdot"/>`).join('')}</g><rect class="hit" x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent"/></svg><div class="tip" hidden></div>`;
+  const svg = box.firstElementChild, g = svg.querySelector('.hover'), tip = box.querySelector('.tip');
+  const show = (ev) => {
+    const r = svg.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width;
+    let i = 0, best = Infinity; xs.forEach((x, k) => { const d = Math.abs(X(x) - mx); if (d < best) { best = d; i = k; } });
+    g.hidden = false; const cx = X(xs[i]);
+    g.querySelector('.cross').setAttribute('x1', cx); g.querySelector('.cross').setAttribute('x2', cx);
+    g.querySelectorAll('.hdot').forEach((c, k) => { c.setAttribute('cx', cx); c.setAttribute('cy', Y(series[k].values[i] ?? lo)); });
+    tip.hidden = false;
+    tip.innerHTML = `<b>${esc(xfmt(xs[i], true))}</b>` + series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}<b>${esc(yfmt(s.values[i] ?? 0))}</b></span>`).join('');
+    const left = cx / W * r.width; tip.style.left = Math.min(Math.max(0, left + 12), r.width - tip.offsetWidth) + 'px';
+    if (left + 12 + tip.offsetWidth > r.width) tip.style.left = Math.max(0, left - 12 - tip.offsetWidth) + 'px';
+  };
+  svg.addEventListener('pointermove', show); svg.addEventListener('pointerdown', show);
+  svg.addEventListener('pointerleave', () => { g.hidden = true; tip.hidden = true; });
+}
+const seriesColor = (n, onDark) => getComputedStyle(onDark || document.body).getPropertyValue('--s' + n).trim();
+
+// CPU temperature, kept while the page is open (one value every 5 s, last 15 minutes)
+const VIT = []; let vitT = 0;
+function vitals(s) {
+  const p = s.pi || {}, now = Date.now() / 1000;
+  if (p.cpu_temp_c != null && now - vitT >= 5) { vitT = now; VIT.push([now, p.cpu_temp_c]); if (VIT.length > 180) VIT.shift(); if (page === 'home') drawVitals(); }
+  if (page !== 'home') return;
+  if (VIT.length < 2) drawVitals();
+  $('v-temp').textContent = p.cpu_temp_c != null ? `${p.cpu_temp_c} °C` : '–';
+  $('v-temp').className = 'bignum ' + (p.cpu_temp_c > 75 ? 'bad' : p.cpu_temp_c > 65 ? 'warn' : '');
+  $('v-load').textContent = p.load_1m ?? '–';
+  $('v-ram').textContent = p.mem_used_pct != null ? p.mem_used_pct + '%' : '–';
+  $('v-wifi').textContent = p.wifi ? `${p.wifi.signal_dbm} dBm` : '–';
+  $('v-up').textContent = dur(p.uptime_s);
+}
+function drawVitals() {
+  const box = $('v-chart'); if (page !== 'home') return;
+  if (VIT.length < 2) { const t = ST && ST.pi?.cpu_temp_c == null ? 'No temperature reading on this computer.' : 'Collecting… the line fills in while this page is open.';
+    if (box.textContent !== t) box.innerHTML = `<p class="hint">${t}</p>`; return; }
+  const t1 = VIT[VIT.length - 1][0];
+  lineChart(box, { xs: VIT.map((v) => v[0]), series: [{ name: 'CPU °C', color: seriesColor(1, box), values: VIT.map((v) => v[1]) }], height: 96, yMin: null,
+    yfmt: (v) => `${v}°`, xfmt: (x, full) => (full ? new Date(x * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : t1 - x < 30 ? 'now' : `-${Math.round((t1 - x) / 60)} min`),
+    xticks: [VIT[0][0], t1], labels: false });
+}
+
+// activity today: per hour, from the logs this page already has
+const ACT = [['heard', 'Heard', ['heard']], ['said', 'Said', ['said']], ['did', 'Did & saw', ['did', 'saw']]];
+let actT = 0;
+function renderActivity(force) {
+  if (page !== 'home') return;
+  const now = Date.now(); if (!force && now - actT < 5000) return; actT = now;
+  const box = $('actchart'), card = box.closest('.card');
+  const evs = L.all.filter((e) => ACT.some(([, , k]) => k.includes(e.kind)));
+  const today = L.day === L.today || L.day === null;
+  const hourOf = (t) => new Date(t * 1000).getHours();
+  const endH = today ? new Date().getHours() : 23;
+  const firstH = evs.length ? hourOf(evs[0].t) : endH;
+  const startH = Math.max(0, Math.min(firstH, endH - 7));
+  const xs = []; for (let h = startH; h <= endH; h++) xs.push(h);
+  const series = ACT.map(([id, name, kinds], n) => ({ name, color: seriesColor(n + 1, card), values: xs.map((h) => evs.filter((e) => kinds.includes(e.kind) && hourOf(e.t) === h).length) }));
+  const max = Math.max(1, ...series.flatMap((s) => s.values));
+  const hh = (h) => `${String(h).padStart(2, '0')}:00`;
+  const step = xs.length > 12 ? 4 : xs.length > 6 ? 2 : 1;
+  lineChart(box, { xs, series, height: 190, yMin: 0, yMax: max, xfmt: (h, full) => (full ? `${hh(h)}–${hh((h + 1) % 24)}` : hh(h)), xticks: xs.filter((h, i) => i % step === 0 || i === xs.length - 1) });
+  $('actlegend').innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)} ${s.values.reduce((a, b) => a + b, 0)}</span>`).join('');
+  $('acttable').innerHTML = `<table><tr><th>Hour</th>${series.map((s) => `<th>${esc(s.name)}</th>`).join('')}</tr>${xs.map((h, i) => `<tr><td>${hh(h)}</td>${series.map((s) => `<td>${s.values[i]}</td>`).join('')}</tr>`).join('')}</table>`;
+  card.querySelector('h2').textContent = today ? 'Activity today' : `Activity on ${L.day}`;
+  renderFeed();
+}
+const FEED = { heard: ['ear', 's1', 'heard'], said: ['speaker', 's2', 'said'], did: ['drive', 's3', 'did'], saw: ['eye', 's3', 'saw'], error: ['alert', 'bad', 'problem'], net: ['health', 'warn', 'internet'] };
+function renderFeed() {          // the newest things, in plain words (motor details stay in Logs)
+  const evs = L.all.filter((e) => FEED[e.kind] && !/^\[motor/.test(e.text)).slice(-6).reverse();
+  $('feed').innerHTML = evs.map((e) => { const [ic, c, word] = FEED[e.kind];
+    return `<li><span class="fic ${c}">${icon(ic)}</span><span class="ftext">${esc(e.text.replace(/^ROVER-1:\s*/, ''))}</span><span class="fmeta"><span class="tag">${word}</span><small>${new Date(e.t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></span></li>`; }).join('')
+    || '<li class="empty">Nothing yet today. Say hello in the chat.</li>';
+}
+let rsz = 0;
+window.addEventListener('resize', () => { cancelAnimationFrame(rsz); rsz = requestAnimationFrame(() => { if (page === 'home') { renderActivity(true); drawVitals(); } }); });
 
 // ═════════ drive ═════════
 $('look').onclick = async () => {
@@ -273,38 +475,61 @@ function sendHold() {
   if (!held) return;
   api('drive', { dir: held, speed: speed() }).then((r) => { if (r.ok === false) { $('driveres').textContent = '✗ ' + r.error; toast(r.error, true); stopNow(); } });
 }
+// two ways to drive: "Tap to go" (tap = go, tap again or STOP = stop; default on touch screens) and
+// "Hold" (moves while the finger/mouse is down, a quick tap = a small step)
+const LATCH_MAX_MS = 15000;                // tap-to-go stops by itself after 15 s, to be safe
+let moveMode = store.get('brightly.movemode', matchMedia('(pointer: coarse)').matches ? 'tap' : 'hold'), latchTimer = null;
+function setMoveMode(m) {
+  moveMode = m; store.set('brightly.movemode', m); stopNow();
+  document.querySelectorAll('#movemode button').forEach((b) => b.classList.toggle('on', b.dataset.mm === m));
+  $('moveexplain').innerHTML = m === 'tap' ? '<b>Tap</b> an arrow = go. <b>Tap it again</b> or STOP = stop. (It stops by itself after 15 s.)'
+    : '<b>Hold</b> an arrow = keep moving, let go = stop. A quick tap = a small step.';
+}
+document.querySelectorAll('#movemode button').forEach((b) => (b.onclick = () => setMoveMode(b.dataset.mm)));
 function press(d) {
   clearTimeout(tapTimer); tapping = false;
   if (held === d) return;
+  try { navigator.vibrate?.(15); } catch {}
   held = d; pressT = Date.now(); mark(); sendHold();
   clearInterval(holdTimer); holdTimer = setInterval(sendHold, 200);
-  $('driveres').textContent = `Moving ${DIRS[d]}…`;
+  clearTimeout(latchTimer); if (moveMode === 'tap') latchTimer = setTimeout(stopNow, LATCH_MAX_MS);
+  $('driveres').textContent = `Moving ${DIRS[d]}…` + (moveMode === 'tap' ? ' tap again to stop' : '');
 }
+function arrowDown(d) { if (moveMode === 'tap') { if (held === d) stopNow(); else press(d); } else press(d); }
+function arrowUp() { if (moveMode === 'hold') release(); }
 function release() {                       // a quick tap keeps going a little (a small step)
   if (!held || tapping) return;
   const dt = Date.now() - pressT;
   if (dt < 350) { tapping = true; tapTimer = setTimeout(stopNow, 650 - dt); } else stopNow();
 }
 function stopNow() {
-  clearTimeout(tapTimer); tapping = false; clearInterval(holdTimer); holdTimer = null;
+  clearTimeout(tapTimer); clearTimeout(latchTimer); tapping = false; clearInterval(holdTimer); holdTimer = null;
   if (held) { held = null; mark(); api('drive', { dir: 'S' }); $('driveres').textContent = 'Stopped.'; }
 }
 function mark() { document.querySelectorAll('#pad [data-d]').forEach((b) => b.classList.toggle('held', b.dataset.d === held)); }
-document.querySelectorAll('#pad [data-d]').forEach((b) => {
-  b.addEventListener('pointerdown', (e) => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch {} press(b.dataset.d); });
-  ['pointerup', 'pointercancel'].forEach((ev) => b.addEventListener(ev, release));
-  b.addEventListener('contextmenu', (e) => e.preventDefault());
-});
-$('stop').addEventListener('pointerdown', (e) => { e.preventDefault(); stopNow(); api('drive', { dir: 'S' }); api('nav', { action: 'stop' }); $('driveres').textContent = 'Stopped.'; });
+// touch screens get real touch events (some Android browsers cancel "pointer" presses on buttons);
+// mouse and pen use pointer events. A touch also fires pointer events: those are ignored.
+function bindPress(el, down, up) {
+  let lastTouch = 0;
+  const t = () => Date.now() - lastTouch < 800;
+  el.addEventListener('touchstart', (e) => { e.preventDefault(); lastTouch = Date.now(); down(); }, { passive: false });
+  for (const ev of ['touchend', 'touchcancel']) el.addEventListener(ev, (e) => { e.preventDefault(); lastTouch = Date.now(); up(); }, { passive: false });
+  el.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' || t()) return; e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch {} down(); });
+  for (const ev of ['pointerup', 'pointercancel']) el.addEventListener(ev, (e) => { if (e.pointerType === 'touch' || t()) return; up(); });
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+document.querySelectorAll('#pad [data-d]').forEach((b) => bindPress(b, () => arrowDown(b.dataset.d), arrowUp));
+bindPress($('stop'), () => { stopNow(); api('drive', { dir: 'S' }); api('nav', { action: 'stop' }); $('driveres').textContent = 'Stopped.'; try { navigator.vibrate?.(30); } catch {} }, () => {});
+setMoveMode(moveMode);
 const keys = { w: 'F', arrowup: 'F', s: 'B', arrowdown: 'B', a: 'L', arrowleft: 'L', d: 'R', arrowright: 'R' };
 const typing = (e) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName);
 document.addEventListener('keydown', (e) => {
   if (typing(e) || page !== 'drive' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === ' ') { e.preventDefault(); stopNow(); api('drive', { dir: 'S' }); return; }
-  if (keys[k]) { e.preventDefault(); press(keys[k]); }
+  if (keys[k]) { e.preventDefault(); press(keys[k]); }               // the keyboard always works like "Hold"
 });
-document.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (keys[k] && held === keys[k]) { pressT = 0; release(); } });
+document.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); if (keys[k] && held === keys[k]) stopNow(); });
 window.addEventListener('blur', stopNow);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopNow(); });
 function renderDrive(s) {
@@ -336,7 +561,7 @@ function drawRadar(a) {
 }
 
 // ═════════ talk ═════════
-const TRY = ['take me to the library', 'where is the washroom?', 'what do you see?', 'look around', 'who am I?',
+const TRY = ['what can you do?', 'take me to the library', 'where is the washroom?', 'what do you see?', 'look around', 'who am I?',
   'remember my face, my name is …', 'tell me a fun fact', 'remember that the canteen opens at 1 pm', 'what do you remember?',
   'move forward', 'turn left', 'stop', 'crisis mode', 'standby mode', 'go to sleep', 'wake up'];
 $('trychips').innerHTML = TRY.map((t) => `<button class="chip" type="button">${esc(t)}</button>`).join('');
@@ -349,35 +574,66 @@ $('trychips').onclick = (e) => {
 let talkMode = 'ask';
 function setTalkMode(m) {
   talkMode = m; document.querySelectorAll('#talkmode button').forEach((b) => b.classList.toggle('on', b.dataset.tm === m));
-  $('ins').placeholder = m === 'ask' ? 'Ask or tell it something…' : 'The robot says these exact words…';
+  $('ins').placeholder = m === 'ask' ? 'Ask Brightly something…' : 'The robot says these exact words…';
   $('insres').textContent = m === 'ask' ? "It goes to the robot's brain, as if you said it to the robot." : 'The robot says your words exactly (no AI).';
 }
 document.querySelectorAll('#talkmode button').forEach((b) => (b.onclick = () => setTalkMode(b.dataset.tm)));
 async function instruct(text, source, out = $('insres')) {
-  out.textContent = `You: "${text}"   …thinking`;
+  const inChat = out === $('insres');
+  if (inChat) { PENDING = text; renderChat(); out.textContent = 'Brightly is thinking…'; }
+  else out.textContent = `You: "${text}"   …thinking`;
   const r = await api('instruct', { text, source });
-  out.textContent = r.ok ? `Brightly: ${r.reply || '(done)'}  (${r.took_s}s)` : `Not sent: ${r.error || 'error'}`;
-  loadSession();
+  if (inChat) { PENDING = null; out.textContent = r.ok ? `Answered in ${r.took_s}s · it also says it out loud.` : `Not sent: ${r.error || 'error'}`; }
+  else out.textContent = r.ok ? `Brightly: ${r.reply || '(done)'}  (${r.took_s}s)` : `Not sent: ${r.error || 'error'}`;
+  await loadSession();
 }
-async function sayExact(text) {
-  const r = await api('say', { text }); if (r.ok === false) return toast(r.error, true);
-  $('insres').textContent = `Speaking: "${text}"`;
+async function sayExact(text, out = $('insres')) {
+  const r = await api('say', { text });
+  if (r.ok === false) { out.textContent = '✗ ' + r.error; return toast(r.error, true); }
+  out.textContent = `✓ Speaking: "${text}"`;
+  loadSession();                                  // it is noted in the conversation too
 }
+// Drive -> Speak exactly
+const SAY_PHRASES = ['Hello! Welcome.', 'Please follow me.', 'Excuse me, coming through.', 'Please wait here a moment.',
+  'My supervisor will be with you shortly.', 'Thank you!', 'Goodbye, have a nice day!'];
+$('saychips').innerHTML = SAY_PHRASES.map((t) => `<button class="chip" type="button">${esc(t)}</button>`).join('');
+$('saychips').onclick = (e) => { if (e.target.classList.contains('chip')) sayExact(e.target.textContent, $('sayres')); };
+$('sayf').onsubmit = (e) => { e.preventDefault(); const t = $('saytext').value.trim(); if (!t) return; $('saytext').value = ''; sayExact(t, $('sayres')); };
 $('insf').onsubmit = (e) => { e.preventDefault(); const t = $('ins').value.trim(); if (!t) return; $('ins').value = ''; talkMode === 'say' ? sayExact(t) : instruct(t, 'portal text'); };
 function bubbles(el, sess) {
   const turns = sess?.turns || [];
-  el.innerHTML = turns.map((t) => `<div class="bubble you">${esc(t.user)}</div><div class="bubble bot">${esc(t.bot)}</div>`).join('')
+  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Visitor</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
     || `<p class="empty">${sess?.note ? esc(sess.note) : 'Nothing said yet in this conversation.'}</p>`;
   el.scrollTop = el.scrollHeight;
 }
+// the chat panel: a greeting, this conversation (short-term memory: typed, spoken to the tablet, or said to the robot), "typing…"
+let SESS = null, PENDING = null;
+const SRC = { tablet: 'tablet ears', ears: "robot's microphone", 'portal text': 'console', 'portal voice': 'console mic', 'portal say': 'say exactly', 'portal test': 'test', console: 'Pi keyboard', portal: 'console' };
+const AV = '<img class="mav" src="/static/brightly-avatar.webp" alt="" width="30" height="30">';
+function renderChat() {
+  const el = $('bubbles'), turns = SESS?.turns || [];
+  const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
+  const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
+  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}</div></div>`;
+  let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
+  h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
+    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + bot(esc(t.bot))).join('');
+  if (PENDING) h += you(PENDING) + bot('<span class="typing" aria-label="thinking"><i></i><i></i><i></i></span>');
+  if (!turns.length && SESS?.note) h += `<p class="hint center">${esc(SESS.note)}</p>`;
+  if (el.dataset.html === h) return;
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 60 || !el.dataset.html;
+  el.innerHTML = h; el.dataset.html = h;
+  if (atEnd || PENDING) el.scrollTop = el.scrollHeight;
+}
 async function loadSession() {
   const s = await api('session');
-  bubbles($('bubbles'), s); bubbles($('teachbubbles'), s);
+  SESS = s.ok === false ? null : s; renderChat(); bubbles($('teachbubbles'), s);
   const mins = Math.round((s.timeout_s || 300) / 60);
   $('teachtimeout').textContent = `${mins} minute${mins === 1 ? '' : 's'}`;
-  $('sessinfo').textContent = s.turns?.length ? `Forgotten after ${mins} min of quiet${s.idle_s != null ? ` (quiet for ${dur(s.idle_s)})` : ''}. Long-term facts stay.` : '';
+  $('sessinfo').textContent = s.turns?.length ? `forgotten after ${mins} min of quiet` : '';
+  $('sessinfo').title = s.turns?.length ? `Short-term memory: forgotten after ${mins} min of quiet${s.idle_s != null ? ` (quiet for ${dur(s.idle_s)})` : ''}. Long-term facts stay.` : '';
 }
-setInterval(() => { if (!document.hidden && (page === 'drive' || (page === 'teach' && sub !== 'people' && sub !== 'talks'))) loadSession(); }, 3000);
+setInterval(() => { if (!document.hidden && (chatOpen() || (page === 'teach' && sub !== 'people' && sub !== 'talks'))) loadSession(); }, 3000);
 for (const id of ['sessclear', 'teachclear']) $(id).onclick = async () => { await api('session', { action: 'clear' }); loadSession(); toast('Conversation forgotten (long-term facts are kept)'); };
 
 // microphone (record while held → 16 kHz WAV → the Pi's whisper → instruct)
@@ -407,33 +663,45 @@ function micError(e) {
   if (e.name === 'NotFoundError') return 'No microphone found on this device.';
   return e.message;
 }
-let rec = null, recBusy = false, micUp = false;
-const micBtn = $('mic'), micLabel = micBtn.querySelector('span');
-async function micStart() {
+// microphones: tap once to start, tap again to stop (stops by itself after 20 s).
+// "chat" = the chat panel (Ask or Say exactly), "say" = Drive -> Speak exactly.
+const MIC_MAX_MS = 20000;
+let rec = null, recBusy = false, micUp = false, micOwner = null, micAuto = null;
+const MICS = {
+  chat: { btn: $('mic'), out: () => $('insres'), done: (t) => (talkMode === 'say' ? sayExact(t) : instruct(t, 'portal voice')) },
+  say: { btn: $('saymic'), out: () => $('sayres'), done: (t) => sayExact(t, $('sayres')) },
+};
+function micLook(which, on) { const b = MICS[which].btn; b.classList.toggle('rec', on); b.querySelector('span').textContent = on ? 'Stop' : 'Talk'; b.title = on ? 'Tap to stop and send' : 'Tap to talk, tap again to stop'; }
+async function micStart(which) {
   if (rec || recBusy) return;
-  micUp = false;
-  if (!window.isSecureContext || !navigator.mediaDevices) { $('insres').textContent = 'The microphone needs one Chrome setting first: open "Mic check" on the right.'; $('miccheck').open = true; renderMicSteps(); return; }
-  recBusy = true;
-  try { rec = await openMic(); } catch (e) { $('insres').textContent = micError(e); rec = null; recBusy = false; return; }
+  const out = MICS[which].out();
+  micUp = false; micOwner = which;
+  if (!window.isSecureContext || !navigator.mediaDevices) { out.textContent = 'The microphone needs one Chrome setting first: see Drive → Mic check.'; location.hash = '#drive'; $('miccheck').open = true; renderMicSteps(); return; }
+  recBusy = true; micLook(which, true); out.textContent = 'Opening the microphone…';
+  try { rec = await openMic(); } catch (e) { out.textContent = micError(e); rec = null; recBusy = false; micLook(which, false); return; }
   recBusy = false;
-  if (micUp) { micStop(); return; }                  // let go while the mic was opening
-  micBtn.classList.add('rec'); micLabel.textContent = 'Listening… let go'; $('insres').textContent = 'Listening…';
+  if (micUp) { micStop(); return; }                  // tapped Stop while the mic was opening
+  try { navigator.vibrate?.(15); } catch {}
+  out.textContent = 'Listening… tap Stop when you finish.';
+  clearTimeout(micAuto); micAuto = setTimeout(micStop, MIC_MAX_MS);
 }
 async function micStop() {
-  micUp = true;
-  if (!rec) return; const r = rec; rec = null;
-  micBtn.classList.remove('rec'); micLabel.textContent = 'Hold to talk';
-  const rate = closeMic(r);
-  if (r.len < rate * 0.3) { $('insres').textContent = 'Too short: hold the button while you speak.'; return; }
-  $('insres').textContent = 'Understanding what you said…';
+  micUp = true; clearTimeout(micAuto);
+  if (!rec) return; const r = rec, which = micOwner; rec = null;
+  micLook(which, false);
+  const out = MICS[which].out(), rate = closeMic(r);
+  if (r.len < rate * 0.3) { out.textContent = 'Too short: tap Talk, speak, then tap Stop.'; return; }
+  out.textContent = 'Understanding what you said…';
   let res; try { res = await (await fetch('/api/listen', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Brightly': '1' }, body: encodeWav(r.chunks, r.len, rate) })).json(); }
   catch (e) { res = { ok: false, error: e.message }; }
-  if (!res.ok) { $('insres').textContent = 'Could not understand: ' + res.error; return; }
-  if (!res.text) { $('insres').textContent = 'Heard nothing clear. Try again, a bit louder.'; return; }
-  talkMode === 'say' ? sayExact(res.text) : instruct(res.text, 'portal voice');
+  if (!res.ok) { out.textContent = 'Could not understand: ' + res.error; return; }
+  if (!res.text) { out.textContent = 'Heard nothing clear. Try again, a bit louder.'; return; }
+  MICS[which].done(res.text);
 }
-micBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); try { micBtn.setPointerCapture(e.pointerId); } catch {} micStart(); });
-['pointerup', 'pointercancel'].forEach((ev) => micBtn.addEventListener(ev, micStop));
+for (const [which, m] of Object.entries(MICS)) {
+  m.btn.addEventListener('click', (e) => { e.preventDefault(); if (rec || recBusy) { if (micOwner === which) micStop(); } else micStart(which); });
+  m.btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 
 // mic check: says exactly what is wrong
 async function renderMicSteps() {
@@ -712,7 +980,7 @@ function renderHealth(s) {
 const KINDS = ['heard', 'said', 'saw', 'did', 'llm', 'net', 'error', 'system'];
 const L = { day: null, today: null, last: -1, all: [], filter: 'all', missedFrom: null, loading: false };
 let unread = 0;
-function badge() { for (const id of ['lbadge', 'lbadge2']) { $(id).textContent = unread > 999 ? '999+' : unread; $(id).hidden = !unread; } }
+function badge() { $('lbadge2').textContent = unread > 999 ? '999+' : unread; $('lbadge2').hidden = !unread; }
 function chipBar() {
   const c = { all: L.all.length }; KINDS.forEach((k) => (c[k] = 0)); L.all.forEach((e) => (c[e.kind] = (c[e.kind] || 0) + 1));
   $('chips').innerHTML = ['all', ...KINDS].map((k) => `<button class="chip${L.filter === k ? ' on' : ''}" data-k="${k}">${k === 'all' ? 'All' : k === 'llm' ? 'AI' : k[0].toUpperCase() + k.slice(1)} ${c[k] || 0}</button>`).join('');
@@ -740,6 +1008,7 @@ async function fetchLogs() {
     if (!r.events.length) return;
     const first = L.last < 0;
     L.all.push(...r.events); if (L.all.length > 20000) L.all.splice(0, L.all.length - 20000); L.last = L.all[L.all.length - 1].seq;
+    if (page === 'home') renderActivity(first);
     if (page !== 'logs') { if (!first) { unread += r.events.length; badge(); } return; }
     const box = $('loglist'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     if (L.filter === 'all' && !$('lsearch').value && box.firstElementChild?.classList.contains('ev')) { chipBar(); box.insertAdjacentHTML('beforeend', r.events.filter(visible).map(evHtml).join('')); }
@@ -749,13 +1018,42 @@ async function fetchLogs() {
 }
 setInterval(() => { if (L.day === L.today || L.day === null) fetchLogs(); }, 1500);
 
+// ═════════ conversations (noted on the robot) ═════════
+let CONV = null, convTimer = null;
+async function loadConvs(day) {
+  clearTimeout(convTimer);
+  const r = await api('conversations' + (day ? '?day=' + encodeURIComponent(day) : ''));
+  if (r.ok === false) { $('convlist').innerHTML = `<p class="empty">${esc(r.error)}</p>`; return; }
+  CONV = r;
+  const sel = $('cday'), days = r.days.length ? r.days : [r.day];
+  sel.innerHTML = days.map((d) => `<option${d === r.day ? ' selected' : ''}>${d}${d === r.today ? ' (today)' : ''}</option>`).join('');
+  renderConvs();
+  if (page === 'conversations' && r.day === r.today) convTimer = setTimeout(() => loadConvs(r.day), 5000);
+}
+function renderConvs() {
+  if (!CONV) return;
+  const q = $('csearch').value.trim().toLowerCase(), onlyHelp = $('chelp').checked;
+  const open = new Set([...document.querySelectorAll('#convlist details[open]')].map((d) => d.dataset.id));
+  const first = !$('convlist').dataset.done;
+  const tm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Visitor'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
+  const list = CONV.conversations.filter((c) => (!onlyHelp || c.help) && (!q || c.turns.some((t) => `${t.user} ${t.bot}`.toLowerCase().includes(q))));
+  $('convlist').innerHTML = list.map((c, i) => `<details class="card conv" data-id="${esc(c.id)}"${open.has(c.id) || (first && i === 0) ? ' open' : ''}>
+    <summary><b>${tm(c.start)}${c.end - c.start > 60 ? '–' + tm(c.end) : ''}</b>${c.who.map((w) => `<span class="tag">${w}</span>`).join('')}<span class="muted">${c.turns.length} turn${c.turns.length === 1 ? '' : 's'}</span>${c.help ? '<span class="helptag">supervisor</span>' : ''}</summary>
+    <div class="lines">${c.turns.map((t) => (t.kind === 'say' ? '' : line(t.who || 'visitor', SRC[t.source] || t.source || '', t.user, t.help)) + (t.bot ? line('robot', t.kind === 'say' ? 'exact words from the operator' : tm(t.t), t.bot) : '')).join('')}</div></details>`).join('')
+    || `<p class="empty">${CONV.conversations.length ? 'Nothing matches.' : 'No conversations on this day yet.'}</p>`;
+  $('convlist').dataset.done = '1';
+}
+$('cday').onchange = () => { $('convlist').dataset.done = ''; loadConvs($('cday').value.slice(0, 10)); };
+$('csearch').oninput = renderConvs; $('chelp').onchange = renderConvs;
+
 // ═════════ settings ═════════
 // GPIO number -> header pin (14/15 are the GPS, 2/3 I2C: avoid those)
 const HEADER = { 2: 3, 3: 5, 4: 7, 5: 29, 6: 31, 7: 26, 8: 24, 9: 21, 10: 19, 11: 23, 12: 32, 13: 33, 14: 8, 15: 10, 16: 36, 17: 11, 18: 12, 19: 35, 20: 38, 21: 40, 22: 15, 23: 16, 24: 18, 25: 22, 26: 37, 27: 13 };
 for (const id of ['sv-pan_pin', 'sv-tilt_pin']) $(id).innerHTML = Object.entries(HEADER).map(([g, h]) => `<option value="${g}">GPIO${g} (pin ${h})${{ 12: ' · default pan', 13: ' · default tilt', 14: ' · GPS!', 15: ' · GPS!' }[g] || ''}</option>`).join('');
 const VOICE_WORDS = {
   loaded: ['ok', 'Natural voice ready, kept loaded (fast).'], 'per-reply': ['ok', 'Natural voice works, but starts a new Piper for every reply (a bit slower).'],
-  starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used.'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
+  starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used for now (it tries again every 2 minutes).'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
 };
 async function loadSettings() {
   const [s, v, sc, pe] = await Promise.all([api('state'), api('voices'), api('scan'), api('people')]);
@@ -792,7 +1090,7 @@ function renderVoiceStatus(vs, engine) {
   if (!vs) { $('voicestatus').className = 'statusbox warn'; $('voicestatus').innerHTML = '<b class="warn">The brain is not running</b>, so the voice can\'t be checked.'; return; }
   const [cls, word] = engine === 'espeak' ? ['ok', 'Instant robot voice selected.'] : VOICE_WORDS[vs.mode] || ['warn', vs.mode];
   $('voicestatus').className = 'statusbox ' + cls;
-  $('voicestatus').innerHTML = `<b class="${cls}">${esc(word)}</b>${vs.voice ? ` · ${esc(vs.voice)}` : ''}${vs.first_sound_s != null ? ` · first sound after ${vs.first_sound_s}s` : ''}${vs.error ? `<pre>${esc(vs.error)}</pre>` : ''}${vs.espeak === false ? '<p class="hint">Robot voice (fallback) not installed: <code>sudo apt install -y espeak-ng</code></p>' : ''}`;
+  $('voicestatus').innerHTML = `<b class="${cls}">${esc(word)}</b>${vs.voice ? ` · ${esc(vs.voice)}` : ''}${vs.first_sound_s != null ? ` · first sound after ${vs.first_sound_s}s` : ''}${vs.hint ? `<p class="fixhint"><b>What to do:</b> ${esc(vs.hint)}</p>` : ''}${vs.error ? `<pre>${esc(vs.error)}</pre>` : ''}${vs.espeak === false ? '<p class="hint">Robot voice (fallback) not installed: <code>sudo apt install -y espeak-ng</code></p>' : ''}`;
 }
 function renderServoStatus(sc) {
   const rig = sc.rig || {};
@@ -803,7 +1101,7 @@ $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
   const r = await api('voice_test', {});
   $('voicetest').disabled = false;
-  $('voicetestres').textContent = r.ok ? `✓ Natural voice works (${r.voice}, prepared in ${r.prepare_s}s). Did you hear it?` : `✗ ${r.error || 'failed'}`;
+  $('voicetestres').textContent = r.ok ? `✓ Natural voice works (${r.voice}, prepared in ${r.prepare_s}s). Did you hear it?` : `✗ ${r.error || 'failed'}${r.hint ? ' → ' + r.hint : ''}`;
   const v = await api('voices'); renderVoiceStatus(v.status, ST?.state?.voice_engine);
 };
 async function saveSetting(obj, msg) { const r = await api('state', obj); if (r.ok === false) { toast(r.error, true); return null; } toast(msg || 'Saved'); return r; }
@@ -886,4 +1184,6 @@ async function openDoc(name) { $('docview').innerHTML = '<p class="hint">Loading
 document.addEventListener('click', (e) => { const d = e.target.closest?.('[data-doc]')?.dataset.doc; if (d) { e.preventDefault(); openDoc(d); } });
 
 // ═════════ start ═════════
-poll(); setInterval(poll, 1000); fetchLogs(); route();
+setTheme(theme(), false);
+setChat(WIDE.matches && store.get('brightly.chat', 'open') !== 'closed', false);
+poll(); setInterval(poll, 1000); fetchLogs(); route(); pollBusy();

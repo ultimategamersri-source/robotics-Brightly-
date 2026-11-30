@@ -10,23 +10,60 @@ and crisis (assists people, with a human support portal).
 ## Install or update on the Pi (one block, keeps backups)
 
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/practical-wozniak-pm2xy4 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
 Then start the robot with `~/start_rover.sh` (it runs `rover_brain.py --vision --portal`) and open
 `http://<pi-ip>:8000` on a phone or laptop on the same Wi-Fi. Status and what was tested: [docs/HANDOFF.md](docs/HANDOFF.md).
 
+One-time extras (face recognition, camera servos, instant robot voice):
+
+```bash
+bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
+```
+```bash
+sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
+```
+
+## What's new (session 7)
+
+* **Chat mic: tap to talk, tap again to stop** (no more holding). Same on Drive → Speak exactly.
+* **Driving on touch screens:** "Tap to go" (tap = go, tap again or STOP = stop, auto-stop after 15 s)
+  or "Hold"; real touch events, a little buzz on each press.
+* **Drive → Speak exactly:** type or say words (or tap a phrase) and the robot says them exactly.
+* **Every conversation is noted** (Conversations page, kept 90 days): visitor / operator / Brightly lines.
+  The AI now knows who said what (visitor at the robot or operator at the console) and uses the whole
+  conversation; it **moves only when asked** (stories like "I saw a dog turn left" no longer move it).
+* **"I want to see the supervisor"**: the robot answers politely and the console rings with a banner;
+  press Answer and type: the robot says your words. Done closes it.
+* **Voice:** a failed natural voice now says why and what to do, and comes back by itself (tries
+  every 2 minutes). Voice doctor in PuTTY: `python3 ~/brightly_voice_test.py --play`.
+* Test list rebuilt for a fresh run: 74 checks in 13 groups ([docs/TEST_SHEET.md](docs/TEST_SHEET.md)).
+
+## What's new (console v5, session 6)
+
+* **New look:** page tabs on the left (navy), a **Dashboard** with four number tiles, the **live
+  camera as the big screen**, robot status, CPU temperature, activity-today chart, recent activity and
+  the people it knows. **Night look** button at the bottom of the tabs (remembered per device).
+* **Chat with Brightly** on the right, with the Brightly picture: typed or spoken (hold the mic),
+  Ask / Say exactly, suggestions, and everything said to the tablet shows up live. On phones and
+  small tablets it opens from the round Brightly button (bottom right).
+* Session 5 features (voice test, tablet ears 24 h, face recognition, servo look-around) are in the
+  [handoff](docs/HANDOFF.md) and the [parts guide](docs/PARTS_GUIDE.md) (sections 10 and 10b).
+
 ## The console (portal)
 
-A home screen with big tiles; each opens one simple page:
+Page tabs on the left (☰ on a phone), chat on the right, Power ON/OFF and Standby/Crisis always at the top:
 
-* **Drive:** camera, arrows (tap = small step, hold = keep moving), obstacle sensor view, what the Arduino says.
-* **Talk:** hold-to-talk mic or typing, "Try saying" examples, say exact words, this conversation, 🎤 Mic check.
+* **Dashboard:** numbers (people, talks today, facts, places), the live camera, robot status, CPU temperature,
+  activity today, recent activity, people it knows.
+* **Drive:** camera, arrows (tap = small step, hold = keep moving), obstacle sensor view, what the Arduino says, 🎤 Mic check.
 * **Map & guide:** floor plan (2D/3D, editable), "take someone to…", robot position, calibration, GPS.
-* **Teach:** short-term memory (this conversation) and long-term facts (pin, switch on/off, examples).
-* **Personality:** how it talks in Standby and Crisis, with example personalities.
-* **Health**, **Logs**, **Settings** (voice, robot microphone, crisis options), **Checks & help** (44-step test
-  list saved on the robot, and the guides). Power ON/OFF and Standby/Crisis are always at the top.
+* **Teach:** what it knows (short-term conversation, long-term facts), how it talks (personalities), people (faces).
+* **Look around:** the camera servos scan the room; photos per direction, AI description, history.
+* **Conversations:** every conversation noted on the robot (who said what), search, supervisor calls.
+* **Health**, **Logs**, **Settings** (voice + Test the voice, tablet ears, people, camera servos, robot microphone,
+  crisis options), **Checks & help** (74-step test list saved on the robot, and the guides).
 
 Guides: [docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
 [docs/TEST_SHEET.md](docs/TEST_SHEET.md) (printable test list) · [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md) (voice, microphones).

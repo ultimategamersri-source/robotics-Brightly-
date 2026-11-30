@@ -2,6 +2,14 @@
 # fake Piper. FAKE_MODE: ok | nodir (no --output_dir) | broken (always fails)
 import sys, time, wave, os, array, math
 mode = os.environ.get('FAKE_MODE', 'ok'); a = sys.argv
+mf = os.environ.get('FAKE_MODE_FILE', '')
+if mf and os.path.isfile(mf): mode = open(mf).read().strip() or mode     # tests flip it while running
+if mode == 'codepoint':
+    import json as _j
+    cfg = a[a.index('--config') + 1] if '--config' in a else a[a.index('--model') + 1] + '.json'
+    m = _j.load(open(cfg)).get('phoneme_id_map', {})
+    bad = [k for k in m if len(k) != 1]
+    if bad: sys.stderr.write(f'[piper] [error] "{bad[0]}" is not a single codepoint (ids={m[bad[0]][0]},)\nterminate called after throwing an instance of \'std::runtime_error\'\n  what():  Phonemes must be one codepoint (phoneme id map)\n'); sys.exit(134)
 if mode == 'broken': sys.stderr.write('Load model from ...\nterminate called: Protobuf parsing failed\n'); sys.exit(134)
 out_dir = a[a.index('--output_dir') + 1] if '--output_dir' in a else None
 out_file = a[a.index('--output_file') + 1] if '--output_file' in a else None
