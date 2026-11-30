@@ -106,6 +106,26 @@ class FailoverLLM:
                              time.monotonic() - start, [n for n, _ in errors])
         raise AllProvidersFailed(errors)
 
+    def vision(self, prompt: str, jpegs: list, max_tokens: int = 400) -> LLMResult:
+        """Describe photos (JPEG bytes) with the first provider that can see (Gemini).
+        Same resting/failover rules as chat(); providers without vision are skipped."""
+        errors = []
+        slots = [s for s in self._attempt_order() if getattr(s.provider, "supports_vision", False)]
+        for slot in slots:
+            start = time.monotonic()
+            try:
+                text = slot.provider.see(prompt, jpegs, max_tokens, max(self._timeout, 30.0), self._transport)
+            except P.ProviderError as e:
+                self._record_failure(slot, e)
+                errors.append((slot.provider.name, e))
+                continue
+            self._record_success(slot)
+            return LLMResult(text, slot.provider.name, slot.provider.model,
+                             time.monotonic() - start, [n for n, _ in errors])
+        if not slots:
+            errors.append(("none", P.ProviderError(P.BAD_REQUEST, "no provider that can see photos (needs a Gemini key)")))
+        raise AllProvidersFailed(errors)
+
     def ask(self, prompt: str, system: Optional[str] = None, **kw) -> LLMResult:
         msgs = ([{"role": "system", "content": system}] if system else [])
         msgs.append({"role": "user", "content": prompt})
