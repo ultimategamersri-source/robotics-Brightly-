@@ -13,6 +13,8 @@ and crisis (assists people, with a human support portal).
 cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
+All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
+
 Then start the robot with `~/start_rover.sh` (it runs `rover_brain.py --vision --portal`) and open
 `http://<pi-ip>:8000` on a phone or laptop on the same Wi-Fi. Status and what was tested: [docs/HANDOFF.md](docs/HANDOFF.md).
 
