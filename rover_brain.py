@@ -43,7 +43,7 @@ import difflib
 import glob
 from collections import deque
 
-SERIAL_PORT = '/dev/ttyACM0'
+SERIAL_PORT = os.environ.get('ROVER_SERIAL', '/dev/ttyACM0')   # a Mega clone (CH340 chip) is /dev/ttyUSB0: export ROVER_SERIAL=/dev/ttyUSB0 (fixed, no auto-detect)
 BAUD_RATE   = 9600
 LLM_URL     = 'http://localhost:8080/completion'
 HEALTH_URL  = 'http://localhost:8080/health'

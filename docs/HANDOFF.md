@@ -76,7 +76,10 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
 * **Pi power problem:** KK powers the Pi with a **Samsung Galaxy Tab A9 charger (~5 V 2 A)** →
   under-voltage (`vcgencmd get_throttled` = `0x50000`), USB drop-outs, sudden shutdowns, slower
   Piper. Needs the official 5.1 V 3 A supply. `tools/pi/powerlog.sh` logs it.
-* **Arduino Uno** on USB serial `/dev/ttyACM0` (sometimes ACM1 after a drop) at 9600 baud.
+* **Arduino: moving from the Uno to a Mega 2560** (KK, 2026-12-01: "all in Arduino Mega, no ESP32").
+  Same pin numbers for everything, sketch v3.2 (says `uno` / `mega`). USB serial `/dev/ttyACM0` at 9600
+  baud; a CH340 clone is `/dev/ttyUSB0` → `export ROVER_SERIAL=/dev/ttyUSB0` (explicit setting, still no
+  auto-detect). Mega pin plan for new parts: PARTS_GUIDE "Arduino Mega 2560" table.
   **L298N** motor driver, 4x4 chassis, **12 V Zebronics lead-acid** battery for the motors
   (KK's motors failed when it was down to 9 V; charged to 12.5 V they work).
 * **Motor pins (real wiring, KK confirmed):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10.
@@ -96,7 +99,8 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
 * **Tablet** (Samsung, Chrome) on the robot = the robot's ears (page `/ears`).
 * **Not present yet:** GPS module (planned on UART GPIO14/15), wheel encoders, battery-voltage
   sensor, a microphone on the Pi.
-* **Friend Sriram's parts** (not available now): ESP32-S3, INMP441 mic, MAX98357A amp, DHT22,
+* **No ESP32** (KK's decision, session 9): robot mic = USB mic; sensors go on the Mega.
+* **Friend Sriram's parts** (not available now): ESP32-S3 (not used), INMP441 mic, MAX98357A amp, DHT22,
   MQ-135, MPU6050, HC-SR04. Where each would go: docs/VOICE_INTEGRATION.md and docs/PARTS_GUIDE.md.
 
 ---
@@ -221,7 +225,7 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_scan.py` (new) | servo rig (gpiozero) + look-around scanner + reports | gpiozero mock pins |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
-| `firmware/rover_motor/rover_motor.ino` (v3) | motors + 3 sonars + guard | g++ mock only; v2 on the real robot |
+| `firmware/rover_motor/rover_motor.ino` (v3.2) | motors + 3 sonars + guard; Uno or Mega 2560 (same pins) | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), now `vision()` + `GeminiProvider.see()` (inline_data images) | 16 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
@@ -432,6 +436,11 @@ for that; KK is adding an **OLED face**: emotions that look good.
 * `brightly_oled.py` + hook in `rover_brain` main (after the ears): status = power, mode, talking,
   thinking, online, help, tablet state, alerts (person → love 3.5 s, obstacle → surprised 2.5 s).
   Fake rig: `OLED=file:$W/oled.png`. Installer copies it. 5 new checks (81), PARTS_GUIDE §12.
+* **KK confirmed on the real robot:** sketch v3.1 upload works, the natural voice works (the session-7 fix).
+* KK goes **all Arduino Mega, no ESP32**: sketch v3.2 (board-aware READY/STATUS, same pins), `ROVER_SERIAL`
+  env override in rover_brain (for CH340 clones), Mega upload commands in STARTUP_PROCEDURE §3, Mega pin map
+  in PARTS_GUIDE (A0 battery, A1 MQ-135, D18/D19 encoders, D20/D21 I2C, D22 DHT22, D24/D25 rear sonar,
+  D30/D31 servos later), ESP32 marked "not planned", check "mega" (82 checks).
 * Tests (fakes only): smoke.js `ERRORS: none`; scenarios.js `FAILED: none` (labels updated to Customer);
   OLED follows thinking → talking → idle during a chat; byte packing for SSD1306/SH1106 checked with a fake bus.
 
@@ -476,10 +485,11 @@ for that; KK is adding an **OLED face**: emotions that look good.
    face is the new robot)? Hard refresh the tablet page if the old face shows.
 2. OLED: KK wires it (PARTS_GUIDE §12), runs `i2cdetect -y 1` and `python3 ~/brightly_oled.py demo`;
    fix what looks wrong (SH1106 offset, flipped, too dim). Ask which emotions KK wants changed/added.
-3. Still open from session 8: Arduino sketch v3.1 upload (`READY rover_motor v3.1 range=10cm`)? Natural
-   voice after the session-7 fix? If not: STARTUP_PROCEDURE §3 A3–A5 output / `python3 ~/brightly_voice_test.py --play`.
+3. Mega: KK moves the wires (same numbers), uploads v3.2 (board Mega 2560), check "mega". If the port is
+   `/dev/ttyUSB0`: ROVER_SERIAL. Then ask: which new part first on the Mega (battery A0, rear sonar,
+   MPU6050, DHT22/MQ-135, encoders, servos on D30/D31)? Each needs sketch + brain + portal code.
 4. KK tests the customer answers + supervisor handover from the tablet (checks "customer", "supervisor",
-   "supervisor-handover", "supervisor-answer") and the rest of the 81-check list; fix what fails.
+   "supervisor-handover", "supervisor-answer") and the rest of the 82-check list; fix what fails.
 5. Servos: KK wires them (PARTS_GUIDE §10: 360 pin 32, 180 pin 33, GND pin 34, own 5 V), calibrates, Look around.
 6. When KK is done troubleshooting: `RANGE_CM` back to 400 (sketch), then the on-floor guard tests.
 7. Older list: Coral + crisis scan re-test; battery voltage divider → A0 → portal; map calibration on

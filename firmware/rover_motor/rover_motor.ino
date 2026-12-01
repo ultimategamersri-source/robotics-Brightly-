@@ -1,5 +1,6 @@
 /*
- * BRIGHTLY / ROVER-1 motor controller  v3.1  (Arduino Uno + L298N + 3x HC-SR04)
+ * BRIGHTLY / ROVER-1 motor controller  v3.2  (Arduino Mega 2560 or Uno + L298N + 3x HC-SR04)
+ * v3.2: runs on the Mega 2560 (KK's new board) and the Uno with the SAME pin numbers; says which board.
  *
  * Commands from the Pi (USB serial, 9600 baud, one character each):
  *   F forward  B backward  L pivot left  R pivot right  S stop  1-9 speed  K keep-alive
@@ -22,8 +23,16 @@
  *           FRONT (middle, facing forward):            TRIG -> D2   ECHO -> D3
  *           LEFT  (front-left corner, ~30 deg outward): TRIG -> D4   ECHO -> D11
  *           RIGHT (front-right corner, ~30 deg outward):TRIG -> D12  ECHO -> D13
- *   Free for later: A0 (battery voltage divider), A1-A3, A4/A5 (I2C: MPU6050 / PCA9685 servo board).
+ *   Free for later (Uno): A0 (battery voltage divider), A1-A3, A4/A5 (I2C).
+ *   Mega: same pins as above; I2C is on D20 (SDA) / D21 (SCL), not A4/A5. Planned pins for new parts
+ *   are in docs/PARTS_GUIDE.md (Mega pin map).
  */
+
+#if defined(__AVR_ATmega2560__)
+#define BOARD "mega"
+#else
+#define BOARD "uno"
+#endif
 
 // ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
@@ -176,7 +185,7 @@ void printPins() {
 }
 
 void printStatus() {
-  Serial.print(F("STATUS v3.1 range=")); Serial.print(RANGE_CM); Serial.print(F("cm dir=")); Serial.print(currentDir);
+  Serial.print(F("STATUS v3.2 " BOARD " range=")); Serial.print(RANGE_CM); Serial.print(F("cm dir=")); Serial.print(currentDir);
   Serial.print(F(" speed=")); Serial.print(speedLevel);
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
   Serial.print(F(" guard=")); Serial.print(guardOn ? F("on") : F("off"));
@@ -239,7 +248,7 @@ void setup() {
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
-  Serial.print(F("READY rover_motor v3.1 range=")); Serial.print(RANGE_CM); Serial.println(F("cm (F B L R S 1-9 K ? T + -)"));
+  Serial.print(F("READY rover_motor v3.2 " BOARD " range=")); Serial.print(RANGE_CM); Serial.println(F("cm (F B L R S 1-9 K ? T + -)"));
   printPins();
 }
 

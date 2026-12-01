@@ -9,7 +9,7 @@ lim = [25, 15, 15]
 def out(t): os.write(m, (t + '\r\n').encode())
 def near():
     return [f"{n} {v}cm" for n, v, l in zip(('front', 'left', 'right'), d, lim) if 0 < v < l]
-time.sleep(0.5); out('READY rover_motor v3 (F B L R S 1-9 K ? T + -)')
+time.sleep(0.5); out('READY rover_motor v3.2 mega range=400cm (F B L R S 1-9 K ? T + -)')
 while True:
     r, _, _ = select.select([m], [], [], 0.05)
     if r:
