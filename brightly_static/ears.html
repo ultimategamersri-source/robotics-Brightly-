@@ -55,7 +55,7 @@ button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 </div>
 <button id="callbtn" class="call">🙋 Call a person</button>
 <p id="callstate" class="cap"></p>
-<form id="typef" class="typerow"><input id="typetext" maxlength="300" placeholder="Type as a visitor (if you can't speak)…" autocomplete="off"><button>Send</button></form>
+<form id="typef" class="typerow"><input id="typetext" maxlength="300" placeholder="Type as a customer (if you can't speak)…" autocomplete="off"><button>Send</button></form>
 <button id="toggle">Start listening</button>
 <div class="meter"><div id="lvl"></div><div id="thr"></div></div>
 <div class="opts">
@@ -66,7 +66,7 @@ button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 Keep this page open; the screen stays on. <a href="/">Operator console</a></p>
 </main>
 <script type="module">
-import { createFace } from '/static/face.js';
+import { createFace } from '/static/face.js?v=9';
 const $ = (id) => document.getElementById(id);
 const face = createFace($('face'));
 const PRE_S = 0.3, END_S = 0.8, MAX_S = 12, MIN_LOUD_S = 0.25, START_S = 0.1, ECHO_S = 0.8;

@@ -1,6 +1,6 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
+Updated 2026-12-01: OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
 **This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
@@ -44,6 +44,10 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 | Header pin 32 (GPIO12) | 360° pan servo signal (camera servos) |
 | Header pin 33 (GPIO13) | 180° tilt servo signal (camera servos) |
 | Header pin 34 (GND) | servo supply minus (common ground) |
+| Header pin 3 (GPIO2 SDA) | OLED face SDA (I2C) |
+| Header pin 5 (GPIO3 SCL) | OLED face SCL (I2C) |
+| Header pin 17 (3.3 V) | OLED face VCC |
+| Header pin 9 (GND) | OLED face GND |
 | USB-C power | **official 5.1 V 3 A supply** (the tablet charger is too weak) |
 
 Never connect a 5 V signal (like an ultrasonic ECHO) to a Pi header pin: Pi pins are 3.3 V only.
@@ -138,6 +142,10 @@ finds things and people in them, and the vision AI describes the place out loud.
 360°: 1.5 ms = stop). Micro servos are light: keep the camera + mount small, about 20–30 g at most.
 Each pulls up to ~0.7 A when it starts or is blocked, so 4×AA (or a 5 V 2 A buck) is enough for both.
 
+**How they sit:** the **360° servo is at the bottom** (fixed to the robot, turns everything above it round);
+the **180° servo is on top of it** and the **camera is on the 180° servo** (it tips the camera up/down:
+straight ahead or the floor).
+
 **Connect** (Tower Pro wires: **brown** = minus, **red** = +5 V, **orange** = signal):
 * 360° servo signal → Pi **header pin 32 (GPIO12)**
 * 180° servo signal → Pi **header pin 33 (GPIO13)**
@@ -183,6 +191,27 @@ remember my face, my name is Raj". More photos (different light) = better recogn
 **Test:** "Rover, who am I?" → their name. "Who do you know?" → the list. "Forget my face" → deleted.
 Settings → People: greet people it knows (once per 10 min each), say hello to new faces (standby
 only). Greeting uses the camera every 4 s: switch it off if the Pi is too busy.
+
+## 12. OLED face: eyes with emotions (Have, software ready)
+**What it does:** a small 128×64 OLED shows Brightly's eyes, following the robot: happy (looks around,
+blinks, now and then a ^^ smile), talking (^^ eyes + moving mouth), listening, hearing (sound bars),
+thinking (eyes up + dots), sleeping (OFF, "z Z"), sad (no internet), alert (crisis), love (heart eyes
+when it recognises someone), surprised (obstacle stop), waiting (calling a person).
+
+**Which OLED:** 0.96" **SSD1306** (most common) or 1.3" **SH1106**, I2C, 4 pins (GND VCC SCL SDA).
+
+**Connect to the Pi** (not the Arduino: its memory is too small and the brain is on the Pi):
+* VCC → **pin 17** (3.3 V)   * GND → **pin 9**   * SDA → **pin 3** (GPIO2)   * SCL → **pin 5** (GPIO3)
+* Check the order printed on your OLED: some boards start with VCC, some with GND.
+
+**Switch on (once, on the Pi):** `sudo raspi-config nonint do_i2c 0`, then
+`sudo apt install -y python3-smbus i2c-tools python3-pil`, reboot. The robot finds the OLED by itself
+(address 0x3C or 0x3D) and prints `OLED face: on (ssd1306 at 0x3c)` at the start.
+* 1.3" SH1106 (picture shifted / a noisy stripe): add `export OLED=sh1106` to `~/.bashrc`.
+* Mounted upside down: `export OLED_FLIP=1`. Switch it off: `export OLED=off`.
+
+**Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
+shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.

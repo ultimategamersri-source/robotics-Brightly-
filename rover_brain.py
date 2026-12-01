@@ -182,12 +182,21 @@ COMMON_LLM_REPLIES = [
 PERSONA_DEFAULT = "You are ROVER-1, a friendly wheeled robot."
 
 # The command rules: always added after the (editable) personality, never edited in the portal.
-CONTEXT_RULES = """Who is talking: each message starts with [Visitor] (a person in front of you, heard through your
+CONTEXT_RULES = """Who is talking: each message starts with [Customer] (a person in front of you, heard through your
 microphone or the tablet) or [Operator] (your supervisor at the control console). Use the whole
 conversation, from both of them, to understand what is meant ("take her there", "do that again").
 Only move, guide, look or change the volume when the LATEST message clearly asks you to; otherwise
-use [CMD:NORMAL:S:0]. The operator's instructions come before a visitor's. Never write the labels
-[Visitor] or [Operator] in your answer."""
+use [CMD:NORMAL:S:0]. The operator's instructions come before a customer's. Never write the labels
+[Customer] or [Operator] in your answer."""
+
+# How to treat the people at the robot (standby mode): they are customers.
+CUSTOMER_RULES = """Customers: everyone heard through your microphone or the tablet is a customer. Treat them the
+way a good front desk does: welcome them, listen to what they actually need, and answer that in one or
+two short spoken sentences (no lists, no long explanations). If the question is unclear, ask ONE short
+question back. Offer the next useful step (guide them to the place, or call a person). Use their name
+if you know it. Never invent facts, prices, times or promises: if you don't know, say so and offer to
+call a person. If they are upset, apologise once, stay calm and offer to call a person. Thank them
+when they say goodbye."""
 
 TAG_RULES = """End every reply with EXACTLY ONE tag:
   [CMD:SPEED:DIR:SECS]  for movement
@@ -1493,6 +1502,9 @@ def build_system_prompt(user_message='', local=False, mode=None):
                      f"guide them to one of them, answer briefly and use the tag [GO:place name] "
                      f"instead of a CMD tag.")
     parts.append(CONTEXT_RULES)
+    if (mode or (_STATE.mode if _STATE is not None else 'standby')) != 'crisis':
+        parts.append("Treat [Customer] people kindly: short helpful answers, offer to call a person if unsure."
+                     if local else CUSTOMER_RULES)
     parts.append(TAG_RULES)
     return '\n\n'.join(parts)
 
@@ -1546,7 +1558,7 @@ def _net_changed(online):
 
 def _label(turn_or_who):
     w = turn_or_who.get('who', 'visitor') if isinstance(turn_or_who, dict) else turn_or_who
-    return '[Operator]' if w == 'operator' else '[Visitor]'
+    return '[Operator]' if w == 'operator' else '[Customer]'
 
 
 def _history_msgs(history, n):
@@ -1554,14 +1566,14 @@ def _history_msgs(history, n):
     msgs = []
     for turn in history[-n:]:
         if turn.get('kind') == 'say':          # the operator made the robot say these exact words
-            msgs.append({"role": "user", "content": "[Operator] (made you say this to the visitor)"})
+            msgs.append({"role": "user", "content": "[Operator] (made you say this to the customer)"})
         else:
             msgs.append({"role": "user", "content": f"{_label(turn)} {turn['user']}"})
         msgs.append({"role": "assistant", "content": turn['bot']})
     return msgs
 
 
-_LABEL_IN_REPLY = re.compile(r'^\s*(?:\[(?:visitor|operator)[^\]]*\]|ROVER-1:)\s*', re.I)
+_LABEL_IN_REPLY = re.compile(r'^\s*(?:\[(?:visitor|customer|operator)[^\]]*\]|ROVER-1:)\s*', re.I)
 
 
 def _ask_cloud(user_message, history, who='visitor'):
@@ -2472,6 +2484,22 @@ def main():
             print(f"  Ears failed to start: {e}")
     if _STATE is not None and '--ears' not in sys.argv:
         apply_robot_mic()
+    try:                                 # the small OLED face (only when one is wired)
+        import brightly_oled
+
+        def _oled_status():
+            ears = None
+            if _portal is not None and time.time() - getattr(_portal, 'tablet_seen', 0) < 5:
+                ears = getattr(_portal, 'tablet_state', None)
+            return {'power': _STATE.power if _STATE is not None else True,
+                    'mode': _STATE.mode if _STATE is not None else 'standby',
+                    'talking': _robot_is_talking(), 'thinking': _brain_lock.locked(),
+                    'online': _net.online if _net is not None else True,
+                    'help': _HELP.get('state'), 'ears': ears,
+                    'alerts': list(_STATE.alerts) if _STATE is not None else []}
+        brightly_oled.start(_oled_status)
+    except Exception as e:
+        print(f"  OLED face: off ({e})")
     if _portal is not None:
         cam = _portal.camera
         _frame_provider = lambda: cam.save_frame() if cam.wait_fresh_frame() is not None else None
