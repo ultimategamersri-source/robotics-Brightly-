@@ -56,7 +56,8 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
-The board is an **Arduino Uno**. The sketch is `firmware/rover_motor/rover_motor.ino` (v3.1).
+The board is now an **Arduino Mega 2560** (was an Uno; the same sketch works on both). The sketch is
+`firmware/rover_motor/rover_motor.ino` (v3.2).
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -85,20 +86,25 @@ sudo fuser -v /dev/ttyACM0
 ```bash
 ls /dev/ttyACM* /dev/ttyUSB* 2>/dev/null
 ```
-Usually `/dev/ttyACM0` (sometimes `/dev/ttyACM1` after a USB drop, `/dev/ttyUSB0` for some clones).
-Use that name in A5.
-
-**A5. Compile and upload (Uno):**
+Usually `/dev/ttyACM0` (sometimes `/dev/ttyACM1` after a USB drop). A **Mega clone with a CH340 chip**
+shows as `/dev/ttyUSB0`: use that name in A3 and A5, and tell the robot program once:
 ```bash
-~/bin/arduino-cli compile --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor && ~/bin/arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor
+echo 'export ROVER_SERIAL=/dev/ttyUSB0' >> ~/.bashrc && source ~/.bashrc
 ```
+(Only if it really is `/dev/ttyUSB0`. Genuine Megas are `/dev/ttyACM0`, then do nothing.)
+
+**A5. Compile and upload (Mega 2560):**
+```bash
+~/bin/arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 ~/robotics-Brightly-/firmware/rover_motor && ~/bin/arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:mega:cpu=atmega2560 ~/robotics-Brightly-/firmware/rover_motor
+```
+(Still on the Uno: use `arduino:avr:uno` in both places.)
 Good: `Sketch uses … bytes` and then no `Error` lines.
 
 **A6. Start the robot again:**
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.1 range=…cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.2 mega range=…cm`.
 
 ### Way B: from the PC (Arduino IDE)
 
@@ -106,9 +112,9 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
-4. Tools → Board → **Arduino Uno**. Tools → Port → the Arduino's COM port.
+4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.1 …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.2 mega …`;
    type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
@@ -143,7 +149,7 @@ nano ~/robotics-Brightly-/firmware/rover_motor/rover_motor.ino
 | L298N motors | ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10 (ENA/ENB jumpers off) |
 | HC-SR04 front / left / right | TRIG D2 / ECHO D3, TRIG D4 / ECHO D11, TRIG D12 / ECHO D13 (VCC 5 V, GND) |
 
-The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Uno.
+The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Mega or the Uno.
 
 ---
 

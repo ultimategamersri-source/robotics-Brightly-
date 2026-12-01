@@ -1,13 +1,32 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-12-01: OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
+Updated 2026-12-01: **moving to an Arduino Mega 2560** (same pin numbers, Mega pin map below), no ESP32; OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
 **This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Uno (sketch `firmware/rover_motor` v3)
+### Arduino Mega 2560 (KK's new board, sketch `firmware/rover_motor` v3.2)
+
+**Moving from the Uno:** move every wire to the **same pin number** on the Mega (D2 → D2, D5 → D5, …,
+5V → 5V, GND → GND), upload sketch v3.2 (STARTUP_PROCEDURE §3, board **Mega 2560**). Nothing else
+changes. The extra pins are for new parts:
+
+| Pin | Used for |
+|---|---|
+| D0, D1 | USB serial to the Pi (never use) |
+| D2–D13 | **exactly as on the Uno** (motors + 3 ultrasonic sensors, table below) |
+| A0 | planned: battery voltage divider (§6) |
+| A1 | planned: MQ-135 smoke/gas analog out (§8) |
+| D18, D19 | planned: left / right wheel encoders (interrupt pins, §9) |
+| D20 (SDA), D21 (SCL) | planned: MPU6050 tilt / crash sensor (§7). **Not A4/A5 on the Mega.** |
+| D22 | planned: DHT22 temperature / humidity data (§8) |
+| D24 (TRIG), D25 (ECHO) | planned: rear ultrasonic (protects reversing) |
+| D30, D31 | possible later: the camera servos on the Mega instead of the Pi (no jitter); now they stay on the Pi (§10) |
+| 5V, GND | the ultrasonic sensors (and the 5 V sensors above) |
+
+### Arduino Uno (old board, sketch `firmware/rover_motor` v3; pins also used on the Mega)
 
 | Pin | Used for |
 |---|---|
@@ -108,8 +127,8 @@ serial: **No** → serial port hardware: **Yes** → reboot.
 **Test:** `python3 ~/brightly_gps.py` (outside, wait a few minutes for satellites), then Portal →
 Map → GPS. Unplugged = "not connected", the map keeps working, no warnings.
 
-## 5. ESP32-S3 + INMP441 microphone (Sriram's, software ready)
-The robot's ears over Wi-Fi instead of USB. Wiring and steps: `docs/VOICE_INTEGRATION.md`
+## 5. ESP32-S3 + INMP441 microphone (not planned: KK decided no ESP32, 2026-12-01)
+Use a USB microphone (§3) for the robot's own ears. Kept only for reference: the robot's ears over Wi-Fi instead of USB. Wiring and steps: `docs/VOICE_INTEGRATION.md`
 part 2 (sketch `firmware/esp32_ears`). Switch on: Settings → Robot's own microphone → ESP32.
 
 ## 6. Battery voltage sensor (not yet bought, software not yet)
@@ -120,17 +139,16 @@ Arduino GND joined). 13 V on the battery gives about 3.2 V on A0 (safe).
 
 ## 7. MPU6050 tilt / crash sensor (Sriram's, software not yet)
 **What it does:** "I have tipped over / been hit" alerts in crisis mode.
-**Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND, SDA → A4, SCL → A5.
+**Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND. **Mega: SDA → D20, SCL → D21** (Uno: A4 / A5).
 
 ## 8. DHT22 temperature/humidity, MQ-135 smoke/gas (Sriram's, software not yet)
-Telemetry for crisis mode (a hot room, smoke). DHT22 data → A1 (10 kΩ pull-up to 5V if it's a bare
-sensor). MQ-135 analog out → A2, VCC 5V (it needs 1-2 days of first power-on to settle and gives
-only relative values, not real ppm). Better on the ESP32 later if the Uno runs out of pins.
+Telemetry for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D22** (10 kΩ pull-up to 5V if
+it's a bare sensor), MQ-135 analog out → **A1**, VCC 5V (it needs 1-2 days of first power-on to settle and
+gives only relative values, not real ppm).
 
 ## 9. Wheel encoders (future)
-They need the Uno's interrupt pins D2/D3, which the front ultrasonic uses now. When encoders come:
-move the front sensor to A1 (TRIG) / A2 (ECHO), put the encoders on D2/D3, and update the sketch.
-Or move everything to the Mega (more pins and interrupts).
+**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins; the front sensor stays on D2/D3).
+Needs a sketch update when they arrive.
 
 ## 10. Camera servos: look around (Have: Tower Pro SG90 + Tower Pro 360°, software ready, not wired yet)
 **What it does:** a **360° continuous** servo turns the camera round (pan), a **180°** servo tilts
@@ -153,7 +171,8 @@ straight ahead or the floor).
   from the 12 V battery. **Never** from the Pi's 5 V pins (a servo pulls up to 1 A when it starts:
   the Pi would reset).
 * Join the supply's **minus** to a Pi GND, **header pin 34** (common ground, or the signal doesn't work).
-* Not on the Arduino: its Servo library breaks PWM on pin 10, which is ENB (right wheels).
+* Not on the Uno: its Servo library breaks PWM on pin 10, which is ENB (right wheels). The **Mega** doesn't
+  have that problem (pins D30/D31 are kept free for it), but the software drives them from the Pi for now.
 
 **Switch on (once, on the Pi):** `sudo apt install -y python3-gpiozero python3-lgpio`, restart the
 robot. Settings → Camera servos: types 360° / 180°, pins GPIO12 / GPIO13 (the defaults), Save.
