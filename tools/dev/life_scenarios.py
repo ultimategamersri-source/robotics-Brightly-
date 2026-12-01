@@ -92,6 +92,8 @@ def main():
 
 
 def run():
+    api('life', {'action': 'forget_recent'})                 # other tests may have shown this face already
+    api('life', {'action': 'set_station'})                   # its spot = where the fake world starts
     api('state', {'power': True, 'mode': 'standby', 'greet_people': True, 'greet_strangers': True,
                   'life': {'enabled': True, 'auto_move': False, 'interest_s': 5, 'lively': False, 'look_behind': False}})
     # ---------- 1. servos stay off until set up; the set-up wizard ----------

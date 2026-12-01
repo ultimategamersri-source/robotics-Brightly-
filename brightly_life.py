@@ -222,18 +222,26 @@ class Life:
             return None
         tr = p.get(self.target)
         if tr is not None and time.time() - tr.last < 0.8:
-            self.target_last = {'angle': tr.angle, 'dist': tr.dist, 't': tr.last, 'name': tr.name}
+            self.target_last = {'angle': tr.angle, 'dist': tr.dist, 't': tr.last, 'name': tr.name, 'speed': tr.speed}
             return tr
         return None
 
+    def _where_now(self):
+        """Lost them: where they probably are now (room direction), from where and how fast they were going."""
+        last = self.target_last
+        dt = min(3.0, time.time() - last['t'])
+        return _norm(last['angle'] + _clamp(last.get('speed', 0.0) * dt, -120, 120))
+
     def _reacquire(self, max_age=0.8):
-        """The target was lost: adopt a confirmed person near where it was last seen."""
+        """The target was lost: adopt a confirmed person near where it probably is now."""
         if not self.target_last or self.perception is None:
             return None
+        guess = self._where_now()
+        window = 30 + min(30, 10 * (time.time() - self.target_last['t']))
         best = None
         for tr in self.perception.people(max_age=max_age):
-            d = abs(_norm(tr.angle - self.target_last['angle']))
-            if d < 30 and (best is None or d < best[0]):
+            d = min(abs(_norm(tr.angle - guess)), abs(_norm(tr.angle - self.target_last['angle'])))
+            if d < window and (best is None or d < best[0]):
                 best = (d, tr)
         if best:
             self.target = best[1].id
@@ -252,6 +260,15 @@ class Life:
         if not p or not self.station:
             return 0.0
         return math.hypot(p['x'] - self.station['x'], p['y'] - self.station['y'])
+
+    def forget_recent(self):
+        """Forget who it greeted lately (they may be greeted again at once). For tests and the console."""
+        self.recent.clear()
+        self.greeted_names.clear()
+        self.cooldown_until = 0.0
+        if self.perception is not None:
+            for tr in self.perception.people(max_age=5, confirmed=False):
+                tr.greeted = False
 
     def set_station(self):
         p = self._pose()
@@ -867,11 +884,11 @@ class Life:
         if not last or rig is None or not getattr(rig, 'tracking_ok', False):
             return
         pl = rig.limits()[0] if hasattr(rig, 'limits') else 90
-        b = _norm(last['angle'] - self._heading())
+        b = _norm(self._where_now() - self._heading())          # where they probably went, seen from here
         self._look(_clamp(b, -pl, pl), None, 150)
         ok, _ = self.can_move()
-        if ok and abs(b) > pl - 20 and time.time() - last['t'] < 3:
-            self._pivot(1 if b > 0 else -1, c)
+        if ok and (abs(b) > pl - 20 or (getattr(self, '_pivoting', False) and abs(b) > 10)) and time.time() - last['t'] < 5:
+            self._pivot(1 if b > 0 else -1, c)                    # beyond the head's reach: turn the body
         else:
             self.stop_moving()
 

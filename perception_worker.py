@@ -203,7 +203,12 @@ def main():
         try:
             coral = Coral()
         except Exception as e:
-            errors.append(f'Coral: {type(e).__name__}: {e}'[:200])
+            msg = f'{type(e).__name__}: {e}'
+            if 'pycoral' in msg:
+                msg = 'pycoral is missing in this Python (use ~/Coral/bin/python3): only faces, no whole people'
+            elif 'delegate' in msg.lower() or 'edgetpu' in msg.lower() or 'No such device' in msg:
+                msg = 'the Coral USB stick is not found (plug it into a blue USB 3 port): only faces, no whole people'
+            errors.append(f'Coral: {msg}'[:200])
         try:
             faces = Faces()
         except Exception as e:

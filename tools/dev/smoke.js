@@ -24,7 +24,7 @@ const { chromium } = require('playwright');
   await p.goto(U + '#settings'); await p.waitForTimeout(2000);
   console.log('voice status:', (await p.textContent('#voicestatus')).slice(0, 120));
   console.log('servo status:', await p.textContent('#servostatus'));
-  await p.fill('#sv-turn_s', '0.5'); await p.click('#svsave'); await p.waitForTimeout(800);
+  await p.click('[data-sv=setup_middle]'); await p.waitForTimeout(1500); await p.click('[data-sv=setup_done]'); await p.waitForTimeout(1500);   // servo set-up wizard (fake Mega)
   await p.click('[data-sv=wiggle]'); await p.waitForTimeout(2500); console.log('wiggle:', await p.textContent('#svres'));
   await p.screenshot({ path: 's_settings.png', fullPage: true });
   await p.goto(U + '#scan'); await p.waitForTimeout(1200); await p.click('#scanrun'); await p.waitForTimeout(3000);
