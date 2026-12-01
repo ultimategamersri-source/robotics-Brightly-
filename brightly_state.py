@@ -58,6 +58,10 @@ DEFAULT_SETTINGS = {
     'tablet_answer_all': True,        # True = answer everything it hears; False = only "Rover, ..."
     'greet_people': True,             # recognise known faces and greet them by name (needs the face models)
     'greet_strangers': True,          # say hello to someone new (standby mode, at most every 3 minutes)
+    'collision': {                    # obstacle sensors (sketch v3.3+): stop driving forward when closer than
+        'front': 25, 'side': 15,          # front / corner sensors, cm (1-400)
+        'range': 400,                     # anything farther than this counts as clear, cm (1-400)
+    },
     'scan': {                         # look-around with camera servos (brightly_scan.py)
         'pan': '360', 'pan_pin': 12,      # pan servo: '360' (continuous), '180' (angle) or 'none'
         'tilt': '180', 'tilt_pin': 13,    # tilt servo: '180' or 'none'
@@ -82,6 +86,19 @@ EXAMPLE_MEMORY = [
     ('info', 'crisis', False, "EXAMPLE: The nearest hospital is City Hospital, 2 km away. Emergency number: 112."),
     ('info', 'both', False, "EXAMPLE: The school phone number is 080-0000-0000."),
 ]
+
+
+def _clean_collision(v, old):
+    """Collision distances in whole cm, each 1-400 (what the HC-SR04 + sketch can use)."""
+    out = dict(old or DEFAULT_SETTINGS['collision'])
+    for k in ('front', 'side', 'range'):
+        if isinstance(v, dict) and v.get(k) not in (None, ''):
+            try:
+                n = int(round(float(v[k])))
+            except (TypeError, ValueError):
+                raise ValueError(f'collision {k} must be a number of cm')
+            out[k] = max(1, min(400, n))
+    return out
 
 
 def _clean_scan(v, old):
@@ -140,8 +157,12 @@ class State:
         self.memory_path = os.path.join(DATA_DIR, 'memory.json')
         s = _load(self.settings_path, {})
         self.s = json.loads(json.dumps(DEFAULT_SETTINGS))
-        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan')})
+        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan', 'collision')})
         self.s['scan'] = _clean_scan(s.get('scan'), DEFAULT_SETTINGS['scan']) if isinstance(s.get('scan'), dict) else dict(DEFAULT_SETTINGS['scan'])
+        try:
+            self.s['collision'] = _clean_collision(s.get('collision'), DEFAULT_SETTINGS['collision'])
+        except ValueError:
+            self.s['collision'] = dict(DEFAULT_SETTINGS['collision'])
         self.s['personas'].update({m: t for m, t in (s.get('personas') or {}).items()
                                    if m in MODES and isinstance(t, str) and t.strip()})
         if self.s['mode'] not in MODES:
@@ -196,6 +217,8 @@ class State:
                     v = bool(v)
                 elif k == 'scan':
                     v = _clean_scan(v, self.s.get('scan'))
+                elif k == 'collision':
+                    v = _clean_collision(v, self.s.get('collision'))
                 elif k == 'voice_model':
                     v = os.path.basename(str(v or '').strip())
                     if v and not v.endswith('.onnx'):

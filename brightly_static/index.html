@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.4">
+<link rel="stylesheet" href="/static/app.css?v=5.5">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -32,7 +32,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.4 · session 9</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.5 · session 9</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -149,6 +149,25 @@
         <h2>Obstacle sensors</h2>
         <canvas id="radar" width="320" height="170"></canvas>
         <p id="sonartext" class="hint">Waiting for the sensors…</p>
+      </div>
+      <div class="card" id="collcard">
+        <h2>Collision distance</h2>
+        <p class="explain">It won't drive forward when something is closer than this. Type any distance from 1 cm to 400 cm (4 m), or tap a quick choice. Changes the Arduino at once (sketch v3.3), no upload.</p>
+        <form id="collf">
+          <div class="row wrap">
+            <label class="field">Front <input type="number" id="collfront" min="1" max="400" step="1" required> cm</label>
+            <label class="field">Corners <input type="number" id="collside" min="1" max="400" step="1" required> cm</label>
+            <label class="field">Sensor range <input type="number" id="collrange" min="1" max="400" step="1" required> cm</label>
+          </div>
+          <div class="chips" id="collchips" aria-label="Quick choices">
+            <button type="button" class="chip" data-c="5,5,400">5 cm</button><button type="button" class="chip" data-c="10,10,400">10 cm</button>
+            <button type="button" class="chip" data-c="25,15,400">25 cm (normal)</button><button type="button" class="chip" data-c="50,30,400">50 cm</button>
+            <button type="button" class="chip" data-c="100,60,400">1 m</button><button type="button" class="chip" data-c="200,120,400">2 m</button>
+            <button type="button" class="chip" data-c="400,400,400">4 m</button>
+          </div>
+          <div class="row wrap" style="margin-top:12px"><button class="primary">Save</button><span id="collres" class="muted"></span></div>
+        </form>
+        <p class="hint">"Sensor range": anything farther counts as clear (normal 400). The sensors can't measure under about 2 cm, so 1–2 cm means "only when touching". Reversing has no sensor.</p>
       </div>
     </div>
     <div class="col">
@@ -556,6 +575,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.4"></script>
+<script type="module" src="/static/app.js?v=5.5"></script>
 </body>
 </html>

@@ -1,11 +1,15 @@
 /*
- * BRIGHTLY / ROVER-1 motor controller  v3.2  (Arduino Mega 2560 or Uno + L298N + 3x HC-SR04)
+ * BRIGHTLY / ROVER-1 motor controller  v3.3  (Arduino Mega 2560 or Uno + L298N + 3x HC-SR04)
+ * v3.3: collision distances changeable from the console without uploading: Z<front>,<side>,<range>;
  * v3.2: runs on the Mega 2560 (KK's new board) and the Uno with the SAME pin numbers; says which board.
  *
  * Commands from the Pi (USB serial, 9600 baud, one character each):
  *   F forward  B backward  L pivot left  R pivot right  S stop  1-9 speed  K keep-alive
  *   ? status (version, pins, distances)   T wheel test (one side at a time)
  *   + obstacle guard ON (default)          - obstacle guard OFF (until + or a reset)
+ *   Z25,15,400;  collision distances in cm: stop when the front sees closer than 25, the corners 15;
+ *                ignore anything farther than 400 (range). Each 1-400. The Pi sends it after every
+ *                start (the settings live on the Pi); after a reset the defaults below are used.
  * Sent to the Pi:
  *   D <front> <left> <right>   distances in cm every 0.25 s (-1 = nothing in range / no sensor)
  *   OBSTACLE ...               it was driving forward and stopped because something is close
@@ -53,12 +57,11 @@ const unsigned long REVERSE_PAUSE_MS = 60;
 // ---------------- ultrasonic sensors ----------------
 const uint8_t US_TRIG[3] = {2, 4, 12};      // front, left, right
 const uint8_t US_ECHO[3] = {3, 11, 13};
-const int STOP_CM_FRONT = 25;               // stop / refuse forward if the front sees closer than this
-const int STOP_CM_SIDE  = 15;               // same for the corner sensors
-// SENSOR RANGE: anything farther than RANGE_CM counts as "clear" (-1).
-// TROUBLESHOOTING (KK, 2026-11-30): 10 cm, so only something really close counts and stops it.
-// Normal: 400 (about 4 m). With 10 cm the robot stops/refuses forward only within 10 cm.
-const int RANGE_CM = 10;
+int STOP_CM_FRONT = 25;                     // stop / refuse forward if the front sees closer than this
+int STOP_CM_SIDE  = 15;                     // same for the corner sensors (Z command changes both)
+// SENSOR RANGE: anything farther than RANGE_CM counts as "clear" (-1). Normal 400 (about 4 m).
+// Changed from the console (Drive -> Collision distance) with the Z command; this is only the start value.
+int RANGE_CM = 400;
 const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m: how long to wait for an echo
 const unsigned long US_GAP_MS = 40;         // one sensor at a time, so they don't hear each other
 const unsigned long REPORT_MS = 250;
@@ -71,6 +74,8 @@ int distCm[3] = {-1, -1, -1};
 uint8_t nearCount[3] = {0, 0, 0};           // readings in a row under the limit (2 needed: ignores one-off echoes)
 uint8_t usNext = 0;
 unsigned long lastUsMs = 0, lastReportMs = 0;
+char zBuf[20];                              // collects a Z...; command
+int8_t zLen = -1;                           // -1 = not inside a Z command, -2 = skipping a too-long one
 
 uint8_t levelToPwm(uint8_t level) {
   if (level < 1) level = 1;
@@ -185,7 +190,7 @@ void printPins() {
 }
 
 void printStatus() {
-  Serial.print(F("STATUS v3.2 " BOARD " range=")); Serial.print(RANGE_CM); Serial.print(F("cm dir=")); Serial.print(currentDir);
+  Serial.print(F("STATUS v3.3 " BOARD " range=")); Serial.print(RANGE_CM); Serial.print(F("cm front=")); Serial.print(STOP_CM_FRONT); Serial.print(F("cm side=")); Serial.print(STOP_CM_SIDE); Serial.print(F("cm dir=")); Serial.print(currentDir);
   Serial.print(F(" speed=")); Serial.print(speedLevel);
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
   Serial.print(F(" guard=")); Serial.print(guardOn ? F("on") : F("off"));
@@ -213,7 +218,38 @@ void wheelTest() {
   lastRxMs = millis();
 }
 
+void printLimits() {
+  Serial.print(F("front=")); Serial.print(STOP_CM_FRONT);
+  Serial.print(F(" side=")); Serial.print(STOP_CM_SIDE);
+  Serial.print(F(" range=")); Serial.println(RANGE_CM);
+}
+
+void applyZ() {                             // "25,15,400" -> the three numbers
+  int v[3] = {-1, -1, -1};
+  uint8_t n = 0;
+  long cur = -1;
+  for (int8_t i = 0; i <= zLen && n < 3; i++) {
+    char c = i < zLen ? zBuf[i] : ',';
+    if (c >= '0' && c <= '9') { cur = (cur < 0 ? 0 : cur) * 10 + (c - '0'); if (cur > 9999) cur = 9999; }
+    else if (c == ',') { v[n++] = (int)cur; cur = -1; }
+  }
+  for (uint8_t i = 0; i < 3; i++) {
+    if (v[i] < 1 || v[i] > 400) { Serial.print(F("ERR Z needs 3 numbers 1-400, e.g. Z25,15,400; got ")); zBuf[zLen] = 0; Serial.println(zBuf); return; }
+  }
+  STOP_CM_FRONT = v[0]; STOP_CM_SIDE = v[1]; RANGE_CM = v[2];
+  for (uint8_t i = 0; i < 3; i++) nearCount[i] = 0;
+  Serial.print(F("OK limits ")); printLimits();
+}
+
 void handleChar(char c) {
+  if (zLen != -1) {                         // inside Z...;  (-2 = too long: skip to the ';')
+    if (c == ';' || c == '\n' || c == '\r') { if (zLen >= 0) applyZ(); zLen = -1; }
+    else if (zLen == -2) {}
+    else if (zLen < (int8_t)sizeof(zBuf) - 1) zBuf[zLen++] = c;
+    else { Serial.println(F("ERR Z too long")); zLen = -2; }
+    lastRxMs = millis();
+    return;
+  }
   if (c >= 'a' && c <= 'z') c = c - 'a' + 'A';
   if (c == '\r' || c == '\n' || c == ' ') return;
   lastRxMs = millis();
@@ -237,6 +273,7 @@ void handleChar(char c) {
     case 'T': wheelTest(); break;
     case '+': guardOn = true;  Serial.println(F("OK guard on")); break;
     case '-': guardOn = false; Serial.println(F("OK guard off")); break;
+    case 'Z': zLen = 0; break;
     default:  Serial.print(F("ERR unknown ")); Serial.println(c);
   }
 }
@@ -248,7 +285,7 @@ void setup() {
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
-  Serial.print(F("READY rover_motor v3.2 " BOARD " range=")); Serial.print(RANGE_CM); Serial.println(F("cm (F B L R S 1-9 K ? T + -)"));
+  Serial.print(F("READY rover_motor v3.3 " BOARD " range=")); Serial.print(RANGE_CM); Serial.println(F("cm (F B L R S 1-9 K ? T + - Z)"));
   printPins();
 }
 

@@ -507,7 +507,9 @@ class Portal:
         if link is not None and hasattr(link, 'status'):
             ls = link.status()
             ard.update({'link_ok': ls['connected'], 'firmware': ls['firmware'], 'distances': ls['distances'],
-                        'limits': ls['limits'], 'last_stop': ls['last_stop'], 'replies': ls['replies']})
+                        'limits': ls['limits'], 'last_stop': ls['last_stop'], 'replies': ls['replies'],
+                        'collision': ls.get('collision'), 'limits_on_arduino': ls.get('limits_on_arduino'),
+                        'sets_limits': ls.get('sets_limits', False)})
             if not ls['connected']:
                 ard['error'] = ard['error'] or 'USB link lost: waiting for the Arduino to come back'
         return {
