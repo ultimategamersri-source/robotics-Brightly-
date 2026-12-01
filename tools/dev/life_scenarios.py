@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Whole-story tests for the camera head + life engine on the fake robot, in a closed loop:
+fake_world.py draws a person (a face photo) into the camera picture from where the head and body point,
+the real face detector finds them, the real life engine moves the head / wheels, the fake Arduino
+(sketch v4) moves the servos within their limits, and fake_world.py moves the robot.
+
+    cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py FACE.jpg
+Needs the fake robot started with VENV (OpenCV + face models): see tools/dev/README.md.
+Prints "FAILED: none" when every check passed.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+import base64
+
+W = os.environ.get('W', '/tmp/brightly_fake')
+URL = 'http://localhost:8830'
+AUTH = 'Basic ' + base64.b64encode(b'a:pw').decode()
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+fails = []
+
+
+def api(path, body=None):
+    req = urllib.request.Request(URL + '/api/' + path, data=None if body is None else json.dumps(body).encode(),
+                                 headers={'Authorization': AUTH, 'X-Brightly': '1', 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())
+
+
+def jread(name, default=None):
+    try:
+        with open(os.path.join(W, name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def person(angle, dist, visible=True):
+    with open(os.path.join(W, 'person.json.tmp'), 'w') as f:
+        json.dump({'angle': angle, 'dist': dist, 'visible': visible}, f)
+    os.replace(os.path.join(W, 'person.json.tmp'), os.path.join(W, 'person.json'))
+
+
+def check(name, ok, extra=''):
+    print(('ok   ' if ok else 'FAIL ') + name + (f' | {extra}' if extra else ''), flush=True)
+    if not ok:
+        fails.append(name)
+
+
+def wait_for(fn, timeout, step=0.2):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            v = fn()
+            if v:
+                return v
+        except Exception:
+            pass
+        time.sleep(step)
+    return None
+
+
+def life():
+    return api('life')
+
+
+def said_since(t0, text):
+    try:
+        day = time.strftime('%Y-%m-%d')
+        with open(os.path.join(W, 'logs', f'{day}.jsonl')) as f:
+            return any(text.lower() in json.loads(l).get('text', '').lower() and json.loads(l).get('t', 0) >= t0
+                       for l in f if l.strip())
+    except OSError:
+        return False
+
+
+def main():
+    face = sys.argv[1]
+    person(0, 6.0, visible=False)
+    world = subprocess.Popen([sys.executable, os.path.join(REPO, 'tools/dev/fake_world.py'), W, face],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        run()
+    finally:
+        world.terminate()
+        api('state', {'mode': 'standby', 'power': True, 'life': {'auto_move': False}})
+    print('FAILED: ' + (', '.join(fails) if fails else 'none'))
+    return 1 if fails else 0
+
+
+def run():
+    api('state', {'power': True, 'mode': 'standby', 'greet_people': True, 'greet_strangers': True,
+                  'life': {'enabled': True, 'auto_move': False, 'interest_s': 5, 'lively': False, 'look_behind': False}})
+    # ---------- 1. servos stay off until set up; the set-up wizard ----------
+    api('state', {'scan': {'calibrated': False, 'pan_dir': 1, 'tilt_dir': 1, 'look_level': 0}})
+    time.sleep(1.0)
+    st = api('scan')
+    check('servos: not set up -> console says so', 'not set up' in (st['rig'].get('error') or ''), st['rig'].get('error'))
+    r = api('scan', {'action': 'test', 'test': 'setup_middle'})
+    sv = wait_for(lambda: (jread('servos.json') or {}).get('cfg'), 3)
+    check('wizard: centre both -> Y with centre 90 / mark 90', r.get('ok') and sv and sv[0] == 90 and sv[3] == 90, str(sv))
+    r = api('scan', {'action': 'test', 'test': 'setup_show_right'})
+    log = (jread('servos.json') or {}).get('log', [])
+    check('wizard: show right = P30 then back to P0', r.get('ok') and any(l[1] == 'P' and l[2] == 30 for l in log)
+          and abs((jread('servos.json') or {}).get('pan', 9)) < 1, str(log[-3:]))
+    r = api('scan', {'action': 'test', 'test': 'setup_flip_tilt'})
+    check('wizard: other way flips tilt_dir', api('state')['scan']['tilt_dir'] == -1)
+    api('scan', {'action': 'test', 'test': 'setup_flip_tilt'})
+    r = api('scan', {'action': 'test', 'test': 'setup_done'})
+    s = api('state')['scan']
+    check('wizard: done -> calibrated, centre/mark 90', r.get('ok') and s['calibrated'] and s['pan_center'] == 90
+          and s['tilt_mark'] == 90, r.get('message') or r.get('error'))
+    for t, want in (('look_left', -90), ('look_right', 90), ('front', 0)):
+        api('scan', {'action': 'test', 'test': t})
+        got = wait_for(lambda: abs((jread('servos.json') or {}).get('pan', 999) - want) < 1.5 and jread('servos.json'), 4)
+        check(f'test button {t} -> pan {want}', bool(got), str((jread('servos.json') or {}).get('pan')))
+    api('scan', {'action': 'test', 'test': 'level_up'})
+    api('scan', {'action': 'test', 'test': 'level_down'})
+    check('level up/down keeps 0..range', 0 <= api('state')['scan']['look_level'] <= 90)
+    # ---------- 2. someone appears: turns to them, says hello, offers help ----------
+    t0 = time.time()
+    person(20, 2.0)
+    g = wait_for(lambda: life()['state'] in ('greet', 'offer') and life(), 15)
+    check('person at +20°: greet', bool(g), (g or life())['state'])
+    ok = wait_for(lambda: said_since(t0, 'hello there'), 8)
+    check('said "hello there ... help?"', bool(ok))
+    aim = wait_for(lambda: abs((jread('world_state.json') or {}).get('off', 99)) < 8 and jread('world_state.json'), 8)
+    ws = jread('world_state.json') or {}
+    check('head turned to the person (face near the middle of the picture)', bool(aim),
+          f"pan {ws.get('pan')} bearing {ws.get('bearing')} off {ws.get('off')}")
+    check('tilt went up to the face (never below the mark)', (ws.get('tilt') or 0) > 5, str(ws.get('tilt')))
+    lf = wait_for(lambda: life()['state'] == 'idle' and life(), 16)
+    check('no interest for 5 s -> back to watching', bool(lf), (lf or life())['msg'])
+    check('not moving by itself (auto_move off)', (jread('servos.json') or {}).get('dir') == 'S')
+    # ---------- 3. the head keeps looking at people it already greeted ----------
+    person(-40, 2.0)
+    ok = wait_for(lambda: abs((jread('world_state.json') or {}).get('off', 99)) < 10
+                  and (jread('world_state.json') or {}).get('pan', 0) < -20, 12)
+    ws = jread('world_state.json') or {}
+    check('person walks to -40°: head follows', bool(ok), f"pan {ws.get('pan')} off {ws.get('off')}")
+    # ---------- 4. talking to it = interest ----------
+    api('instruct', {'text': 'hello robot, can you help me', 'source': 'tablet'})
+    lf = wait_for(lambda: life()['state'] == 'engaged' and life(), 5)
+    check('a customer talks -> engaged', bool(lf), life()['state'])
+    # ---------- 5. follow me (moving by itself switched on) ----------
+    r = api('instruct', {'text': 'follow me', 'source': 'tablet'})
+    check('follow me with moving OFF -> polite refusal', 'not allowed to drive' in (r.get('reply') or ''), r.get('reply'))
+    api('state', {'life': {'auto_move': True, 'max_speed': 5, 'follow_cm': 100}})
+    r = api('instruct', {'text': 'follow me', 'source': 'tablet'})
+    check('follow me -> "I shall follow you"', 'follow you' in (r.get('reply') or ''), r.get('reply'))
+    check('state follow', life()['state'] == 'follow', life()['state'])
+    person(-40, 3.0)
+    moved = wait_for(lambda: (jread('servos.json') or {}).get('dir') == 'M', 6)
+    check('person walks away -> wheels drive (M command)', bool(moved), str((jread('servos.json') or {}).get('wheels')))
+    close = wait_for(lambda: 0.7 < (jread('world_state.json') or {}).get('dist', 9) < 1.5, 20)
+    ws = jread('world_state.json') or {}
+    check('caught up to ~1 m behind the person', bool(close), f"dist {ws.get('dist')} robot {ws.get('robot')}")
+    stopped = wait_for(lambda: (jread('servos.json') or {}).get('dir') == 'S', 6)
+    check('stops at the follow distance', bool(stopped), str((jread('servos.json') or {}).get('dir')))
+    # ---------- 6. beyond the head's reach: the body turns ----------
+    rob0 = (jread('world_state.json') or {}).get('robot', [0, 0, 0])[2]
+    person(150, 1.5)
+    turned = wait_for(lambda: abs(((jread('world_state.json') or {}).get('robot', [0, 0, 0])[2] - rob0)) > 60, 15)
+    ws = jread('world_state.json') or {}
+    check('person goes behind -> the body turns toward them', bool(turned), f"robot {ws.get('robot')} bearing {ws.get('bearing')}")
+    # ---------- 7. stop following ----------
+    r = api('instruct', {'text': 'stop following me', 'source': 'tablet'})
+    check('stop following -> reply + engaged', 'stop following' in (r.get('reply') or '') and life()['state'] == 'engaged',
+          f"{r.get('reply')} / {life()['state']}")
+    person(150, 3.0)
+    time.sleep(2.5)
+    check('after stop following it does not drive after them', (jread('servos.json') or {}).get('dir') in ('S', 'L', 'R')
+          and (jread('world_state.json') or {}).get('dist', 0) > 2.0, str(jread('world_state.json')))
+    # ---------- 8. go back to its spot ----------
+    r = api('instruct', {'text': 'go back to your spot', 'source': 'tablet'})
+    check('go back to your spot -> going', 'go back' in (r.get('reply') or ''), r.get('reply'))
+    back = wait_for(lambda: life()['state'] == 'idle' and life(), 40)
+    ws = jread('world_state.json') or {}
+    rx, ry, rh = ws.get('robot', [9, 9, 0])
+    check('back at its spot (within 0.5 m of the start)', bool(back) and (rx * rx + ry * ry) ** 0.5 < 0.5,
+          f"robot {ws.get('robot')} life {(back or life())['msg']}")
+    # ---------- 9. crisis: turn to them, calm them down, tell the operator ----------
+    api('state', {'life': {'auto_move': False}})
+    person(20, 2.0)
+    t0 = time.time()
+    api('state', {'mode': 'crisis'})
+    ok = wait_for(lambda: said_since(t0, 'rescue robot') or said_since(t0, 'everything is going to be all right'), 15)
+    check('crisis: person seen -> calming words', bool(ok))
+    al = api('state').get('alerts') or []
+    check('crisis: the operator gets an alert with the direction',
+          any('Person seen' in a.get('text', '') for a in al), str([a.get('text') for a in al[-3:]]))
+    api('state', {'mode': 'standby'})
+    # ---------- 10. switched off: head down + relaxed, no watching ----------
+    api('state', {'power': False})
+    off = wait_for(lambda: life()['state'] == 'off' and not (jread('servos.json') or {}).get('on'), 8)
+    check('power off -> life off, servos relaxed', bool(off), f"{life()['state']} {jread('servos.json')}")
+    check('power off -> perception stopped', not life()['perception']['running'])
+    api('state', {'power': True})
+    on = wait_for(lambda: life()['state'] == 'idle' and life()['perception']['running'] and life(), 12)
+    check('power on -> watching again', bool(on), life()['state'])
+    # ---------- limits were never broken ----------
+    sv = jread('servos.json') or {}
+    check('servo log: pan never beyond ±90, tilt never below the mark',
+          all(-90 <= l[2] <= 90 for l in sv.get('log', []) if l[1] == 'P')
+          and all(l[2] >= 0 for l in sv.get('log', []) if l[1] == 'U'), str(sv.get('log', [])[-6:]))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

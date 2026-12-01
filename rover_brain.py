@@ -276,7 +276,11 @@ _GPS = None            # brightly_gps
 _SER = None
 _frame_provider = None # portal camera -> fresh JPEG path for the Coral worker
 _PEOPLE = None         # brightly_people: face recognition
-_SCAN = None           # brightly_scan: servo look-around
+_SCAN = None           # brightly_scan: servo look-around + the camera head (servos)
+_PERCEPTION = None     # brightly_perception: people around the robot, many times a second
+_LIFE = None           # brightly_life: what it does by itself (looks at people, greets, follows)
+_PORTAL = None         # brightly_portal.Portal (camera, console)
+_manual_t = 0.0        # when a person last drove it (console arrows, voice 'turn left')
 
 
 # ─────────────────────────────────────────────
@@ -337,6 +341,10 @@ def _still_photo():
 
 def _detect_files(paths):
     """Coral objects in several photos with one model load: [[(label, score)], ...] (same order)."""
+    if _PERCEPTION is not None and paths:
+        got = _PERCEPTION.detect_files(paths)      # the perception worker holds the Coral: ask it
+        if got is not None:
+            return got
     if not VISION_ENABLED or not paths:
         return [[] for _ in paths]
     try:
@@ -373,6 +381,14 @@ def capture_and_detect():
     Call vision_worker.py in Coral env, parse JSON results.
     Returns list of (label, score) tuples, or [].
     """
+    if _PERCEPTION is not None and _PERCEPTION.running and _frame_provider is not None:
+        try:
+            frame = _frame_provider()
+            got = _PERCEPTION.detect_files([frame]) if frame else None
+            if got is not None:
+                return got[0]
+        except Exception:
+            pass
     if not VISION_ENABLED:
         return []
     try:
@@ -1229,6 +1245,10 @@ class SerialLink:
         self.dist_t = 0.0
         self.last_stop = None
         self.on_stop = None             # fn(line) when the Arduino stopped by itself
+        self.on_ready = None            # fn() when the Arduino (re)started: its servos are off again (sketch v4)
+        self.on_servo = None            # fn(pan, tilt, on) when the camera servos finished a move ("SV ...")
+        self.servo_reply = None         # last "OK servos ..." / "ERR Y/P/U ..." line
+        self.wheels_lr = (0, 0)         # last M command (for the map's dead reckoning)
 
     def open(self):
         try:
@@ -1302,6 +1322,14 @@ class SerialLink:
     def _handle(self, line):
         if not line:
             return
+        if line.startswith('SV '):
+            m = re.search(r'pan=(-?\d+) tilt=(-?\d+) on=(\d)', line)
+            if m and self.on_servo:
+                try:
+                    self.on_servo(int(m[1]), int(m[2]), m[3] == '1')
+                except Exception:
+                    pass
+            return
         if line.startswith('D '):
             parts = line.split()
             if len(parts) == 4:
@@ -1316,8 +1344,14 @@ class SerialLink:
         if line.startswith('READY'):
             self.firmware = line.replace('READY ', '')
             self._limits_sent = False   # the Arduino restarted: it has its default distances again
+            if self.on_ready and self.is_v4():
+                threading.Thread(target=self._after_ready, daemon=True).start()
         elif line.startswith('STATUS') and not self.firmware:
             self.firmware = 'rover_motor ' + (line.split()[1] if len(line.split()) > 1 and line.split()[1].startswith('v') else 'v2 or older')
+        elif line.startswith(('OK servos', 'ERR Y', 'ERR P', 'ERR U')):
+            self.servo_reply = {'t': time.time(), 'text': line}
+            if line.startswith('ERR'):
+                print(f"\n  [arduino] {line}")
         elif line.startswith('OK limits'):
             m = re.search(r'front=(\d+) side=(\d+) range=(\d+)', line)
             if m:
@@ -1336,6 +1370,47 @@ class SerialLink:
                     pass
         elif line.startswith('WATCHDOG'):
             _nav_note('S', 6)
+
+    def _after_ready(self):
+        time.sleep(0.4)                 # the collision distances first
+        try:
+            self.on_ready()
+        except Exception as e:
+            print(f"  [arduino] servo set-up after a restart failed: {e}")
+
+    def version(self):
+        m = re.search(r'v(\d+)\.?(\d*)', self.firmware or '')
+        return (int(m[1]), int(m[2] or 0)) if m else (0, 0)
+
+    def is_v4(self):
+        """Sketch v4 (Mega): camera servos (Y P U X) and wheel speeds (M)."""
+        return self.version() >= (4, 0)
+
+    def send_cmd(self, text):
+        """Send one command with numbers, e.g. 'P-30' -> 'P-30;'. True if it went out."""
+        if not self.connected:
+            return False
+        try:
+            with _ser_lock:
+                self.write((text + ';').encode())
+            return True
+        except Exception as e:
+            print(f"  [arduino] {text} not sent: {e}")
+            return False
+
+    def wheels(self, left, right):
+        """Wheel speeds in % (-100..100): smooth curves (sketch v4). The map's dead reckoning follows."""
+        l, r = max(-100, min(100, int(left))), max(-100, min(100, int(right)))
+        if not self.is_v4():
+            return False
+        ok = self.send_cmd(f"M{l},{r}")
+        if ok:
+            self.wheels_lr = (l, r)
+            if _NAV is not None and hasattr(_NAV, 'note_wheels'):
+                _NAV.note_wheels(l, r)
+            if l or r:
+                _moving.clear()         # M is refreshed by its sender (no K needed)
+        return ok
 
     def can_set_limits(self):
         """Sketch v3.3 or newer understands the Z command (older ones would read the digits as speeds)."""
@@ -1449,7 +1524,22 @@ def send_to_arduino(ser, speed_char, direction):
         time.sleep(0.1)
 
 
-def execute_movement(ser, speed, direction, secs):
+def _manual_drive(why='operator'):
+    """A person drove the robot (console arrows, voice 'turn left', 'stop'): the life engine pauses."""
+    global _manual_t
+    _manual_t = time.time()
+    if _LIFE is not None:
+        _LIFE.operator_took_over(why)
+
+
+def execute_movement(ser, speed, direction, secs, by_person=True):
+    """by_person=False: the AI's default "don't move" tag ([CMD:NORMAL:S:0] after every answer): that
+    must not count as someone driving (it would pause the life engine after every answer)."""
+    if not by_person and direction == 'S':
+        if (_NAV is not None and _NAV.active) or (_LIFE is not None and _LIFE.moving):
+            return                      # "no movement" after an answer: don't interrupt guiding / following
+    if by_person:
+        _manual_drive('voice movement' if direction != 'S' else 'stop')
     if _NAV is not None and _NAV.active:
         _NAV.cancel('manual movement', quiet=True)   # a direct command overrides guiding
     sc = SPEED_MAP.get(speed, '6')
@@ -1910,7 +2000,8 @@ def dispatch(ser, user_input, reply, action_source_pairs):
             if not spoke:
                 speak(display); spoke = True
             _, speed, direction, secs = action
-            execute_movement(ser, speed, direction, secs)
+            execute_movement(ser, speed, direction, secs,
+                             by_person=(direction != 'S' or source == 'quick command'))
             dur = f"{secs}s" if secs > 0 else "continuous"
             print(f"  [motor: {speed} {direction} {dur}  via: {source}]")
 
@@ -2087,6 +2178,11 @@ def handle_instruction(ser, user_input, source='console'):
         if session_info()['expired']:
             clear_session('quiet for a while: new conversation')
         relayed = False
+        if _LIFE is not None:
+            try:
+                _LIFE.on_speech(user_input, _who(source))
+            except Exception as e:
+                print(f"  [life] {e}")
         try:
             if _HELP['open'] and _who(source) == 'visitor' and not _is_emergency(user_input):
                 reply, relayed = _relay_to_operator(user_input, source), True
@@ -2172,6 +2268,16 @@ def _run_instruction(ser, user_input, source):
         ok, msg = _SCAN.start(source=source)
         print(f"  [scan] {msg}")
         return _say(ser, user_input, msg)
+
+    # the life engine: "follow me", "stop following", "go back to your spot", "this is your spot", "stay here"...
+    if _LIFE is not None and not sounds_like_story(text):
+        import brightly_life
+        lc = brightly_life.parse_command(text)
+        if lc:
+            reply = _LIFE.command(lc, _who(source))
+            if reply:
+                print(f"  [life] {lc}: {_LIFE.state}")
+                return _say(ser, user_input, reply)
 
     # memory: "remember that ...", "forget ...", "what do you remember"
     if _STATE is not None:
@@ -2283,6 +2389,8 @@ def _people_loop():
         st, svc = _STATE, _PEOPLE
         if not (st and svc and st.power and st.s.get('greet_people', True)):
             continue
+        if _LIFE is not None and _LIFE.greets():
+            continue                    # the life engine greets (and sees people all the time)
         if (_robot_is_talking() or _brain_lock.locked() or (_NAV is not None and _NAV.active)
                 or (_SCAN is not None and _SCAN.busy)):
             continue
@@ -2395,6 +2503,8 @@ def _crisis_scan_loop():
         time.sleep(max(5, int(st.s.get('crisis_scan_s', 15))) if st else 15)
         if not (st and st.power and st.mode == 'crisis' and st.s.get('crisis_scan', True) and VISION_ENABLED):
             continue
+        if _LIFE is not None and _LIFE.greets():
+            continue                    # the life engine looks for people in crisis mode
         if _robot_is_talking() or _brain_lock.locked():
             continue
         people = [score for label, score in capture_and_detect() if label == 'person']
@@ -2411,6 +2521,110 @@ def _crisis_scan_loop():
         if time.time() - last_spoken > 45:
             last_spoken = time.time()
             speak("I can see you. Stay calm, help is on the way. Are you hurt?")
+
+
+# ---- the life engine: people around the robot, looking at them, greeting, following ----
+def _can_turn_body():
+    """May it turn on the spot now (look around, look behind)?"""
+    if not isinstance(_SER, SerialLink) or not _SER.connected or _NAV is None:
+        return False
+    if _STATE is not None and not _STATE.power:
+        return False
+    if time.time() - _manual_t < 5 or _NAV.active:
+        return False
+    drive = getattr(_PORTAL, 'drive', None)
+    return drive is None or drive.dir == 'S'
+
+
+def _turn_body(degrees):
+    if not _can_turn_body():
+        return False
+    lvl = max(2, min(6, int((_STATE.s.get('life') or {}).get('max_speed', 4)) if _STATE is not None else 4))
+    return _NAV.turn_by(degrees, level=lvl)
+
+
+def _life_motion_ok():
+    """(ok, why): may the life engine drive the wheels now?"""
+    if not isinstance(_SER, SerialLink) or not _SER.connected:
+        return False, 'the Arduino is not connected'
+    if not _SER.is_v4():
+        return False, 'the Arduino needs sketch v4 (STARTUP_PROCEDURE §3)'
+    if _STATE is not None and not _STATE.power:
+        return False, 'switched off'
+    if time.time() - _manual_t < 20:
+        return False, 'the operator drove a moment ago'
+    if _SCAN is not None and _SCAN.busy:
+        return False, 'looking around'
+    if _NAV is not None and _NAV.active and not (_LIFE is not None and _LIFE.nav_mine):
+        return False, 'guiding on the map'
+    drive = getattr(_PORTAL, 'drive', None)
+    if drive is not None and drive.dir != 'S':
+        return False, 'the operator is driving'
+    return True, ''
+
+
+def _camera_want(seconds, fast):
+    cam = getattr(_PORTAL, 'camera', None)
+    if cam is None:
+        return
+    if seconds > 0:
+        cam.want(seconds)
+    cam.file_interval = 0.1 if fast else 0.5
+
+
+def _life_action(action, data=None):
+    """Console buttons (Behaviour card): set_station, go_back, stop."""
+    if _LIFE is None:
+        return False, 'the life engine is not running'
+    if action == 'set_station':
+        return (True, 'This is its spot now.') if _LIFE.set_station() else (False, 'no position on the map')
+    if action == 'go_back':
+        return True, _LIFE.command('go_back', 'operator') or 'ok'
+    if action == 'stop':
+        _LIFE.stop_moving()
+        _LIFE.operator_took_over('console stop')
+        return True, 'Stopped moving by itself for 20 s.'
+    return False, f'unknown action {action}'
+
+
+def _start_life(ser):
+    global _LIFE, _PERCEPTION
+    if _PORTAL is None:
+        print("  Life: off (needs the console's camera: start with --portal)")
+        return
+    try:
+        import brightly_perception
+        import brightly_life
+        _PERCEPTION = brightly_perception.get()
+        rig = lambda: _SCAN.rig if _SCAN is not None else None
+
+        def head_at(t):
+            r = rig()
+            if r is not None and hasattr(r, 'angle'):
+                return {'pan': r.angle('pan', t), 'tilt': r.angle('tilt', t)}
+            return {'pan': 0.0, 'tilt': 0.0}
+        _PERCEPTION.head_at = head_at
+        _PERCEPTION.level = lambda: rig().level() if rig() is not None and hasattr(rig(), 'level') else 0.0
+        if _PEOPLE is not None:
+            _PERCEPTION.identify_fn = lambda path: _PEOPLE.identify(path) if _PEOPLE.ready() else []
+        life = brightly_life.get()
+        life.speak, life.is_talking, life.is_thinking = speak, _robot_is_talking, _brain_lock.locked
+        life.rig, life.perception, life.nav, life.state_obj = rig, _PERCEPTION, _NAV, _STATE
+        life.wheels = lambda l, r: ser.wheels(l, r) if isinstance(ser, SerialLink) else False
+        life.motion_ok = _life_motion_ok
+        life.front_cm = lambda: (_SER.dist.get('front') if isinstance(_SER, SerialLink) and _SER.has_distances() else None)
+        life.last_stop_t = lambda: ((_SER.last_stop or {}).get('t', 0.0) if isinstance(_SER, SerialLink) else 0.0)
+        life.camera_want = _camera_want
+        life.alert = lambda text, kind='info': _STATE.alert(text, kind) if _STATE is not None else None
+        life.scan_busy = lambda: _SCAN is not None and _SCAN.busy
+        _PERCEPTION.heading_at = life.heading_at            # people are tracked in room directions
+        _LIFE = life
+        life.start()
+        c = brightly_life.settings()
+        print(f"  Life: on (looks at people, greets{', moves by itself' if c.get('auto_move') else ''}); "
+              f"seeing people with perception_worker.py")
+    except Exception as e:
+        print(f"  Life: off ({type(e).__name__}: {e})")
 
 
 def main():
@@ -2513,7 +2727,12 @@ def main():
                                                     espeak=bool(_espeak_bin())),
                        'voice_test': voice_selftest, 'voice_check': _check_voice_file,
                        'thinking': _brain_lock.locked, 'link': ser,
-                       'note_said': note_said, 'help': help_status, 'help_action': help_action})
+                       'note_said': note_said, 'help': help_status, 'help_action': help_action,
+                       'life': lambda: _LIFE.status() if _LIFE is not None else None,
+                       'life_action': _life_action})
+            global _PORTAL
+            _PORTAL = _portal
+            brightly_portal.ON_MANUAL = _manual_drive        # console arrows pause the life engine
         except Exception as e:
             print(f"  Portal failed to start: {e}")
     if '--ears' in sys.argv:
@@ -2541,7 +2760,9 @@ def main():
                     'talking': _robot_is_talking(), 'thinking': _brain_lock.locked(),
                     'online': _net.online if _net is not None else True,
                     'help': _HELP.get('state'), 'ears': ears,
-                    'alerts': list(_STATE.alerts) if _STATE is not None else []}
+                    'alerts': list(_STATE.alerts) if _STATE is not None else [],
+                    'mood': _LIFE.current_mood() if _LIFE is not None else None,
+                    'gaze': _LIFE.gaze if _LIFE is not None else None}
         brightly_oled.start(_oled_status)
     except Exception as e:
         print(f"  OLED face: off ({e})")
@@ -2555,10 +2776,18 @@ def main():
         _SCAN = brightly_scan.get_scanner()
         _SCAN.configure(capture=_frame_provider or _still_photo, detect=_detect_files,
                         identify=(_PEOPLE.identify if _PEOPLE is not None else None),
-                        speak=speak, vision_ai=_vision_ai, distances=_front_distance)
-        print(f"  Look-around scan: {_SCAN.rig.describe()}")
+                        speak=speak, vision_ai=_vision_ai, distances=_front_distance,
+                        link=ser if isinstance(ser, SerialLink) else None,
+                        turn_body=_turn_body, can_turn_body=_can_turn_body)
+        if isinstance(ser, SerialLink):
+            ser.on_ready = lambda: _SCAN.rig.resync() if _SCAN.rig.kind == 'mega' else None
+            ser.on_servo = lambda p, t, o: _SCAN.rig.on_report(p, t, o) if _SCAN.rig.kind == 'mega' else None
+            if ser.is_v4() and _SCAN.rig.kind == 'mega':
+                _SCAN.rig.resync()                 # the Arduino started before this was set up
+        print(f"  Camera head + look-around: {_SCAN.rig.describe()}")
     except Exception as e:
         print(f"  Look-around scan: off ({e})")
+    _start_life(ser)
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")

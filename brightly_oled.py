@@ -26,7 +26,7 @@ import time
 
 W, H = 128, 64
 EMOTIONS = ('happy', 'talking', 'listening', 'hearing', 'thinking', 'sleeping', 'sad', 'alert',
-            'love', 'surprised', 'waiting')
+            'love', 'surprised', 'waiting', 'curious', 'sleepy', 'focused', 'caring')
 
 try:
     from PIL import Image, ImageDraw
@@ -46,6 +46,7 @@ class Face:
         self.blink_t = -1
         self.smile_until = 0
         self.next_smile = time.time() + 6
+        self.gaze = None                 # (x, y) -1..1: where the person is (the life engine), eyes look there
 
     def _blink(self, now):
         """Eye openness 0..1."""
@@ -61,7 +62,9 @@ class Face:
         return 1.0
 
     def _move(self, now, wander=True, tx=0.0, ty=0.0):
-        if wander:
+        if wander and self.gaze:
+            self.target = [float(self.gaze[0]), -float(self.gaze[1]) * 0.6]
+        elif wander:
             if now > self.next_look:
                 self.target = [random.uniform(-1, 1), random.uniform(-0.6, 0.6)]
                 if random.random() < 0.35:
@@ -181,6 +184,35 @@ class Face:
             d.ellipse((cx - 5, 20, cx + 5, 30), fill=0)
         d.ellipse((58, 46, 70, 60), outline=1, width=3)
 
+    def _curious(self, d, now):
+        """One eye bigger, looking at what caught its attention."""
+        self._move(now, True)
+        o = self._blink(now)
+        lx, ly = int(self.look[0] * 10), int(self.look[1] * 7)
+        self._eye(d, 40 + lx, 30 + ly, 26, 26, o)
+        self._eye(d, 88 + lx, 27 + ly, 32, 38, o)
+        d.ellipse((60, 50, 68, 58), outline=1, width=2)
+
+    def _sleepy(self, d, now):
+        """Heavy eyelids, slow blinks."""
+        lx, ly = self._eyes(d, now, w=30, h=30, dy=4, wander=False, tx=0, ty=0.3, blink=False)
+        k = 0.55 + 0.25 * abs(math.sin(now * 0.8))      # the lids sink and lift
+        d.rectangle((0, 0, W, int(13 + 30 * k) + ly), fill=0)
+        d.rectangle((50, 52, 78, 54), fill=1)
+
+    def _focused(self, d, now):
+        """Narrow eyes and straight brows, looking at the person it follows."""
+        lx, ly = self._eyes(d, now, w=30, h=16, dy=4, wander=True)
+        for cx in (40, 88):
+            d.rectangle((cx - 15 + lx, 14 + ly, cx + 15 + lx, 16 + ly), fill=1)
+
+    def _caring(self, d, now):
+        """Soft, kind eyes and a small smile (crisis: talking to someone who needs help)."""
+        self._eyes(d, now, w=28, h=30, dy=2, wander=True)
+        for cx, s in ((40, 1), (88, -1)):                # lids a little lower at the outside
+            d.polygon([(cx - 20, 0), (cx + 20, 0), (cx + 20, 16 - 4 * s), (cx - 20, 16 + 4 * s)], fill=0)
+        d.arc((52, 46, 76, 58), 20, 160, fill=1, width=2)
+
     def _waiting(self, d, now):
         tx = math.sin(now * 1.4)                         # looks left and right for a person
         self._eyes(d, now, w=26, h=30, wander=False, tx=tx, ty=0)
@@ -294,7 +326,7 @@ class OledFace:
         self.face = Face()
         self.emotion = 'happy'
         self.event = None             # (emotion, until): short reactions (love, surprised)
-        self._seen_alerts = 0
+        self._alert_t = time.time()   # alerts newer than this are new (the list keeps only the last 20)
         self._started = time.time()
         self.running = True
         self.errors = 0
@@ -305,13 +337,14 @@ class OledFace:
 
     def pick(self, st):
         now = time.time()
-        for a in (st.get('alerts') or [])[self._seen_alerts:]:     # new alerts -> short reactions
-            if a.get('t', 0) >= self._started:
+        for a in (st.get('alerts') or []):                     # new alerts -> short reactions
+            if a.get('t', 0) > self._alert_t:
+                self._alert_t = a['t']
                 if a.get('kind') == 'person':
                     self.react('love', 3.5)
                 elif a.get('kind') == 'obstacle':
                     self.react('surprised', 2.5)
-        self._seen_alerts = len(st.get('alerts') or [])
+        self.face.gaze = st.get('gaze')
         if st.get('power') is False:
             return 'sleeping'
         if self.event and now < self.event[1]:
@@ -326,6 +359,8 @@ class OledFace:
             return 'waiting'
         if st.get('online') is False:
             return 'sad'
+        if st.get('mood') in EMOTIONS:                         # the life engine: curious, focused, caring...
+            return st['mood']
         if st.get('mode') == 'crisis':
             return 'alert'
         if st.get('ears') == 'listening':
