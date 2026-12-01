@@ -229,6 +229,11 @@ when it recognises someone), surprised (obstacle stop), waiting (calling a perso
 **Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
 shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
 **Not working?** `python3 ~/brightly_oled.py doctor` checks every step and shows two test pictures.
+**"[oled] the screen stopped answering ([Errno 5] / [Errno 121])"** = the Pi lost the OLED for a moment (it
+comes back by itself). In this order: only ONE Brightly running (two programs drawing at once corrupt each
+other); the 4 jumper wires firm and short, not running along the motor / servo wires; power the OLED from
+**pin 1 or 17 (3.3 V)**, or from **pin 2 / 4 (5 V)** if the board has a regulator (most 4-pin boards do: a small
+3-leg chip marked 662K); slower I2C: add `dtparam=i2c_arm_baudrate=50000` to `/boot/firmware/config.txt`, reboot.
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.

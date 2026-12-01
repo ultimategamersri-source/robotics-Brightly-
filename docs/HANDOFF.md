@@ -527,6 +527,10 @@ Coral normally plugged in.
   `python3 ~/brightly_oled.py doctor` (Pillow, smbus, I2C on, permission, bus scan, then 6 s test pictures as
   SSD1306 and SH1106). Waiting for KK's doctor output + the start line `OLED face: …`. Before that: not tried on a real screen. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
   about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
+* **OLED dropouts (KK: "[oled] the screen stopped answering ([Errno 5]/[Errno 121])" many times):** I2C contact lost
+  and back (loose wire / power dip / two brains drawing at once). brightly_oled now sends only changed rows
+  (unchanged frame = 0 bytes, was 1 KB), re-initialises the screen after a dropout, waits 1-10 s while it is
+  gone, prints at most once a minute with a count. Real cause on the robot not confirmed yet.
 * **Two copies running (KK's log, end of session 9):** "Address already in use" (port 8000), "failed to acquire
   camera", Arduino "multiple access on port" (link drops every few s), "vision worker timed out" (Coral held) =
   an old brain was still running. rover_brain now takes a lock (`~/.brightly/brain.lock`, `_only_one_copy()`)

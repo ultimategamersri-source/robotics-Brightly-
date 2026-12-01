@@ -234,7 +234,14 @@ class I2CScreen:
         if kind == 'sh1106':
             init = [0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0xAD, 0x8B, 0xA1, 0xC8, 0xDA, 0x12,
                     0x81, 0xCF, 0xD9, 0x1F, 0xDB, 0x40, 0x32, 0xA4, 0xA6, 0xAF]
+        self._init = init
+        self._last = [None] * 8          # what each of the 8 rows ("pages") shows now: send only changes
         self._cmd(init)
+
+    def reinit(self):
+        """After a dropout (loose wire, power dip) the screen may have reset: set it up again, redraw all."""
+        self._last = [None] * 8
+        self._cmd(self._init)
 
     def _cmd(self, cmds):
         for c in cmds:
@@ -258,13 +265,16 @@ class I2CScreen:
                             if v & (0x80 >> k):
                                 row[xb * 8 + k] |= 1 << bit
             pages.append(row)
-        if self.kind == 'sh1106':     # page mode, 132 columns with the picture at column 2
-            for p, row in enumerate(pages):
+        # only the rows that changed (the eyes move, the rest stays): far less traffic on the I2C wires
+        for p, row in enumerate(pages):
+            if self._last[p] == row:
+                continue
+            if self.kind == 'sh1106':     # page mode, 132 columns with the picture at column 2
                 self._cmd([0xB0 + p, 0x02, 0x10])
-                self._data(row)
-        else:
-            self._cmd([0x21, 0, W - 1, 0x22, 0, 7])
-            self._data(b''.join(pages))
+            else:
+                self._cmd([0x21, 0, W - 1, 0x22, p, p])
+            self._data(row)
+            self._last[p] = bytes(row)
 
     def off(self):
         try:
@@ -330,6 +340,8 @@ class OledFace:
         self._started = time.time()
         self.running = True
         self.errors = 0
+        self.dropouts = self.recovered = 0
+        self._said_t = 0.0
 
     def react(self, emotion, seconds=3.0):
         """Show an emotion for a few seconds (e.g. react('love') when it recognises someone)."""
@@ -378,13 +390,20 @@ class OledFace:
             self.emotion = self.pick(st)
             try:
                 img = self.face.draw(self.emotion, t0)
+                if self.errors and hasattr(self.screen, 'reinit'):
+                    self.screen.reinit()             # it was gone: set it up again before drawing
                 self.screen.show(img.rotate(180) if flip else img)
+                if self.errors:
+                    self.recovered += 1
                 self.errors = 0
-            except Exception as e:       # loose wire / screen reset: keep trying, say it once
+            except Exception as e:       # loose wire / power dip: keep trying, but don't flood the screen
                 self.errors += 1
-                if self.errors == 1:
-                    print(f"  [oled] the screen stopped answering ({e}); retrying")
-                time.sleep(1)
+                self.dropouts += 1
+                if time.time() - self._said_t > 60:
+                    self._said_t = time.time()
+                    print(f"  [oled] the screen stopped answering ({e}); {self.dropouts} dropout(s) so far. "
+                          f"Check its 4 wires (firm, short, away from the motors) and that only ONE Brightly runs.")
+                time.sleep(min(10, self.errors))     # wait longer while it stays gone
             time.sleep(max(0.0, 1 / self.fps - (time.time() - t0)))
 
     def stop(self):
