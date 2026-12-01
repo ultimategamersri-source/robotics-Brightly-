@@ -321,7 +321,7 @@ def find_screen(setting=None):
 class OledFace:
     """Picks the emotion from the robot's state ~10 times a second and draws it."""
 
-    def __init__(self, screen, status=None, fps=10):
+    def __init__(self, screen, status=None, fps=6):
         self.screen, self.status, self.fps = screen, status or (lambda: {}), fps
         self.face = Face()
         self.emotion = 'happy'

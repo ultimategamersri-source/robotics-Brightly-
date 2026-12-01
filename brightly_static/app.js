@@ -1132,6 +1132,7 @@ function renderLifeStatus(lf) {
     ` · ${(per.people || []).filter((p) => p.confirmed).length} people in view` +
     (lf.auto_move ? (lf.can_move ? ' · may move by itself' : ` · moving paused: ${esc(lf.why_not || '')}`) : ' · does not move by itself') +
     (lf.station ? ` · its spot ${lf.from_station_m < 0.4 ? '(here)' : `${lf.from_station_m} m away`}` : '') +
+    (lf.temp_c != null ? ` · Pi ${lf.temp_c} °C${lf.heat === 'hot' ? ' <b class="bad">TOO HOT: resting</b>' : lf.heat === 'warm' ? ' <b class="warn">warm: watching less</b>' : ''}` : '') +
     (per.error && per.running ? `<p class="hint">${esc(per.error)}</p>` : '') + (lf.error ? `<p class="problem">⚠ ${esc(lf.error)}</p>` : '');
 }
 function renderVoiceStatus(vs, engine) {

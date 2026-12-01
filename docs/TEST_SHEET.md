@@ -177,5 +177,6 @@ Testing everything from fresh: go through the groups in order (1 → 13). In the
 | 91 | **Its spot** | Settings → Behaviour → This is its spot. Drive it 1-2 m away, then say "go back to your spot" | It turns, drives back near the spot (within ~30 cm: dead reckoning drifts) and faces the way it faced. | ☐ yes ☐ no | |
 | 92 | **Crisis: calms people** | Press Crisis. Stand in front of it | It turns to you, says "I can see you. I am Brightly, a rescue robot. Please stay calm…", the console gets "Person seen … about … m", and every ~20 s a new safety line. It does not drive to you by itself. | ☐ yes ☐ no | |
 | 93 | **Switched off = head down and still** | Press the ON button (OFF), then ON again | OFF: the head goes to the front and down to the mark, then relaxes; no watching. ON: it looks up, a small stretch, watching again. | ☐ yes ☐ no | |
+| 94 | **The Pi stays cool while watching** | Behaviour "Alive" on, nobody around, 10 minutes. PuTTY: vcgencmd measure_temp ; vcgencmd get_throttled | Under 70 °C (Settings → Behaviour shows "Pi … °C"); throttled=0x0. Over 78 °C Brightly stops watching by itself ("too hot") and says so in the console: fit a heatsink + fan. | ☐ yes ☐ no | |
 
-93 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.
+94 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.

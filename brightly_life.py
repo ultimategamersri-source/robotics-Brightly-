@@ -32,6 +32,7 @@ speed and max distance from its spot are limited; any driving by the operator (a
 left", "stop") pauses it for 20 s; it never reverses by itself (no rear sensor).
 """
 import math
+import os
 import random
 import re
 import threading
@@ -449,14 +450,36 @@ class Life:
             p.hfov, p.vfov = float(c['hfov']), float(c['vfov'])
             if not p.wanted:
                 p.start()
+        heat = self._heat_check()
+        if heat == 'hot':                          # too hot: stop watching until it cooled down
+            if p is not None and p.wanted:
+                p.stop()
+            self.camera_want(0, False)
+            self.stop_moving()
+            self.msg = f'too hot ({self.temp_c} °C): resting the camera and the head to cool down'
+            return
+        if self.msg.startswith('too hot'):
+            self.msg = 'cooled down: watching again'
+        if p is not None and not p.wanted:
+            p.start()
         self.camera_want(4, True)
         people = p.people() if p is not None else []
         if people:
             self.last_person_t = now
         crisis = st is not None and st.mode == 'crisis'
         if p is not None:
-            busy = self.state in ('greet', 'offer', 'engaged', 'follow') or bool(people)
-            p.set_rate(8 if busy else (6 if crisis else 4))
+            busy = self.state in ('greet', 'offer', 'engaged') or bool(people)
+            # pictures per second: the Coral does its work on its own chip (cheap), the face search runs on
+            # the Pi's processor (heavy, and only when the Coral saw someone): more pictures with a Coral.
+            coral = bool((p.hello or {}).get('coral'))
+            # Following / talking last minutes: more pictures then. Watching lasts all day: few pictures.
+            if self.state == 'follow':
+                rate = 8
+            elif busy:
+                rate = 6
+            else:
+                rate = 4 if crisis else (3 if coral else 2)
+            p.set_rate(rate if heat == 'ok' else max(1, rate // 2))
 
         # things that take over the robot
         if self.state == 'return':
@@ -808,6 +831,33 @@ class Life:
             rig.look(tilt=t + 4, speed=60)
             threading.Timer(0.35, lambda: rig.look(tilt=t, speed=60)).start()
 
+    def _heat_check(self):
+        """The Pi's temperature, every 5 s: 'ok' < 70 °C, 'warm' 70-78 (half the pictures, fewer head moves),
+        'hot' >= 78 (stop watching) until it is back under 70 (so it doesn't flip on and off)."""
+        now = time.time()
+        if now - getattr(self, '_heat_t', 0) >= 5:
+            self._heat_t = now
+            try:
+                with open(os.environ.get('BRIGHTLY_TEMP_FILE', '/sys/class/thermal/thermal_zone0/temp')) as f:
+                    self.temp_c = round(int(f.read().strip()) / 1000, 1)
+            except (OSError, ValueError):
+                self.temp_c = None
+            t, old = self.temp_c, getattr(self, 'heat', 'ok')
+            if t is None:
+                new = 'ok'
+            elif t >= 78 or (old == 'hot' and t >= 70):
+                new = 'hot'
+            elif t >= 70 or (old == 'warm' and t >= 66):
+                new = 'warm'
+            else:
+                new = 'ok'
+            if new != old:
+                print(f"\n  [life] Pi temperature {t} °C: {new}" + (' (stopped watching to cool down)' if new == 'hot' else ''))
+                if new == 'hot':
+                    self.alert(f'The Pi is too hot ({t} °C): Brightly stopped watching to cool down. Fit a heatsink + fan.', 'heat')
+            self.heat = new
+        return getattr(self, 'heat', 'ok')
+
     def _happy_wiggle(self):
         rig = self.rig()
         if not self.cfg().get('lively') or rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None:
@@ -866,6 +916,9 @@ class Life:
             idle['next'] = now + 2.5
             return
         if now < idle['next']:
+            return
+        if getattr(self, 'heat', 'ok') != 'ok':           # warm: fewer head moves
+            idle['next'] = now + 8
             return
         if c.get('lively') and random.random() < 0.25:
             pan = _clamp(rig.angle('pan') + random.choice([-1, 1]) * random.uniform(15, 30), -pl, pl)
@@ -993,6 +1046,7 @@ class Life:
                 'from_station_m': round(self._from_station(), 2), 'moving': self.moving,
                 'can_move': ok, 'why_not': None if ok else why, 'mood': self.current_mood(), 'gaze': self.gaze,
                 'enabled': bool(c.get('enabled')), 'auto_move': bool(c.get('auto_move')),
+                'temp_c': getattr(self, 'temp_c', None), 'heat': getattr(self, 'heat', 'ok'),
                 'paused_s': max(0, round(self.paused_until - time.time())), 'error': self.error,
                 'log': list(self.log)[-12:],
                 'perception': self.perception.status() if self.perception is not None else None}

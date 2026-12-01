@@ -61,7 +61,7 @@ MAX_AUDIO_BYTES = 2_000_000      # about 60 s of 16 kHz mono
 # whisper sometimes "hears" these in plain noise; never answer them on their own
 PHANTOM_PHRASES = {'', 'you', 'thank you', 'thanks', 'thank you very much', 'thanks for watching', 'bye', 'okay',
                    'the end', 'subtitles by the amaraorg community', 'music', 'applause', 'so'}
-CAM_W, CAM_H, CAM_FPS = 640, 480, 15
+CAM_W, CAM_H, CAM_FPS = 640, 480, int(os.environ.get('PORTAL_CAMERA_FPS', '10'))   # 10: less CPU / heat
 CAM_QUALITY = int(os.environ.get('PORTAL_JPEG_QUALITY', '70'))
 FRAME_FILE = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
 SERIAL_PORT = os.environ.get('PORTAL_SERIAL', '/dev/ttyACM0')
