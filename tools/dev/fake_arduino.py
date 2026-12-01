@@ -23,7 +23,7 @@ while True:
                 dir_ = 'F' if not near() else 'S'; globals()['dir'] = dir_
             elif c in 'BLR': globals()['dir'] = c; out('OK ' + c)
             elif c == 'S': globals()['dir'] = 'S'; out('OK S')
-            elif c == '?': out('STATUS v3 dir=' + globals().get('dir', 'S') + ' speed=' + str(speed) + ' guard=on dist=' + ' '.join(map(str, d)))
+            elif c == '?': out('STATUS v3.2 mega range=400cm dir=' + globals().get('dir', 'S') + ' speed=' + str(speed) + ' guard=on dist=' + ' '.join(map(str, d)))
     try: d = [int(x) for x in open(distf).read().split()]
     except Exception: pass
     if globals().get('dir', 'S') == 'F' and near(): globals()['dir'] = 'S'; out('OBSTACLE stopped: ' + ' '.join(near()))
