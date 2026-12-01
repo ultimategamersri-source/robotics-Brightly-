@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-01, end of session 8. This file is the single source of truth for continuing the
+Updated 2026-12-01, end of session 9. This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -9,7 +9,7 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `claude/gallant-knuth-l20x3a`). First read `docs/HANDOFF.md` completely, then
+> branch `claude/friendly-ride-uxm4pa`). First read `docs/HANDOFF.md` completely, then
 > `docs/PARTS_GUIDE.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Also read `docs/STARTUP_PROCEDURE.md` (the commands
 > I use). Then do the "Next session: to-do list" in section 9 of HANDOFF.md, in order. Keep messages
@@ -31,10 +31,10 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** sessions 6–8 worked on `claude/gallant-knuth-l20x3a` (sessions 4–5: `claude/practical-wozniak-pm2xy4`).
+* **Git:** session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
   PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
   handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
-  `claude/gallant-knuth-l20x3a`, whichever is newer; develop on the branch your session is given.
+  `claude/friendly-ride-uxm4pa`, whichever is newer; develop on the branch your session is given.
   When a PR is merged, merge `main` into the branch (no rebase) and open a new PR for newer work.
   The install block (§4) uses the branch name: change it in §4, README and STARTUP_PROCEDURE if the
   branch changes. Develop on
@@ -89,6 +89,10 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   their **own 5–6 V supply** (4xAA or a 5 V buck converter off the 12 V battery), supply minus
   joined to a Pi GND (pin 34). **Never** from the Pi's 5 V pin. Driven by gpiozero software PWM
   from the Pi (not the Uno: the Servo library would break PWM on pin 10 = ENB).
+  **Order (KK asked):** the 360° servo is at the bottom, the 180° servo sits on top of it, the camera is on
+  the 180° servo.
+* **OLED face (KK is adding one, session 9):** 128×64 I2C SSD1306 (or SH1106) on the Pi: VCC pin 17
+  (3.3 V), GND pin 9, SDA pin 3 (GPIO2), SCL pin 5 (GPIO3). Needs I2C on + `python3-smbus i2c-tools python3-pil`.
 * **Tablet** (Samsung, Chrome) on the robot = the robot's ears (page `/ears`).
 * **Not present yet:** GPS module (planned on UART GPIO14/15), wheel encoders, battery-voltage
   sensor, a microphone on the Pi.
@@ -124,7 +128,7 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
 * **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
   ```
-  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
   ```
   Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
 
@@ -199,8 +203,9 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `rover_brain.py` (v7.3) | the brain (see §5) | v6 parts on the real robot; v7.x with fakes |
 | `brightly_portal.py` | web server, camera (rpicam-vid only while watched, settles 25 frames), drive dead-man, APIs | fakes + Playwright |
 | `brightly_static/index.html, app.js, app.css` | **console v5** (session 6): left page tabs, Dashboard, chat panel on the right, navy / night looks | Playwright with fakes: desktop 1366/1440, tablet 1024, phone 375 |
-| `brightly_static/brightly-avatar.webp`, `brightly-icon.png` (new) | KK's Brightly logo (round crop): chat picture, page tabs, favicon | – |
-| `brightly_static/face.js` | animated SVG face (`createFace`) now only on the tablet ears page; `FACE_WORDS` is also used by the chat state line | browser |
+| `brightly_static/brightly-avatar.webp`, `brightly-icon.png` | KK's Brightly logo (round crop): chat picture, page tabs, favicon; **session 9: KK's new logo** (white robot with headset, blue/yellow rings) | – |
+| `brightly_static/face.js` | animated SVG face (`createFace`), **session 9: redrawn as KK's new logo robot** (headset, visor, ^^ eyes, orbit ring, sparkles); only on the tablet ears page; `FACE_WORDS` is also used by the chat state line | Playwright screenshots |
+| `brightly_oled.py` (session 9) | OLED face: 11 emotions, SSD1306/SH1106 driver on smbus (no other libraries), picks the emotion from the brain's state + alerts; `demo`, `show <emotion>`, `sheet out.png`; env `OLED`, `OLED_ADDR`, `OLED_BUS`, `OLED_FLIP` | fakes: picture file + fake smbus byte check; **no real OLED yet** |
 | `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
 | `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
 | `brightly_static/checks.json` | 74 test checks in 13 groups (Checks & help page) | – |
@@ -412,6 +417,24 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 * Servos: KK's are **Tower Pro SG90 (180° tilt) + Tower Pro 360° micro (pan)**: 180° pulses 0.5–2.4 ms.
 * Tests: scenarios.js **66/66** (fakes), 76 checks in the test list.
 
+## 7e. What session 9 built (2026-12-01)
+
+KK's requests: servo pins and which servo is on top; new logo as the chatbot picture + the tablet
+face animated from it; what the robot's listener (tablet / robot mic) hears = **customers**, tune the AI
+for that; KK is adding an **OLED face**: emotions that look good.
+* New logo: `brightly-avatar.webp` (256 px round) + `brightly-icon.png` (64 px) from KK's picture.
+* `face.js` redrawn as that robot (same `createFace` API, same states). Console v5.4 · session 9 label,
+  `app.js?v=5.4`, `face.js?v=9` on the ears page (cache).
+* Customers: `CONTEXT_RULES` label [Customer] (was [Visitor]); `CUSTOMER_RULES` (front-desk rules) added
+  in standby (short line for the local model); crisis unchanged. Internally `who` stays `'visitor'`
+  (old conversation files keep working); UI words say "Customer". `'robot mic'` source added to
+  `brightly_talks.SOURCE_WORDS`.
+* `brightly_oled.py` + hook in `rover_brain` main (after the ears): status = power, mode, talking,
+  thinking, online, help, tablet state, alerts (person → love 3.5 s, obstacle → surprised 2.5 s).
+  Fake rig: `OLED=file:$W/oled.png`. Installer copies it. 5 new checks (81), PARTS_GUIDE §12.
+* Tests (fakes only): smoke.js `ERRORS: none`; scenarios.js `FAILED: none` (labels updated to Customer);
+  OLED follows thinking → talking → idle during a chat; byte packing for SSD1306/SH1106 checked with a fake bus.
+
 ---
 
 ## 8. Known problems / honest limits
@@ -438,6 +461,8 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 * `vision_worker.py --images` batch mode not tested with a real Coral.
 * Map position is dead reckoning: drifts; calibrate and drag to correct. Guiding not tried on
   the real floor. GPS module not bought; GPS needs open sky.
+* OLED: not tried on a real screen yet. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
+  about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
 * Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
 * Console v5: the chat panel polls `/api/busy` every 0.5 s while it is open (2.5 s when closed and not
   on the Dashboard). The CPU temperature line only covers the time the Dashboard is open. On old
@@ -447,15 +472,17 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 
 ## 9. Next session: to-do list (in this order)
 
-1. Ask KK: did the Arduino upload of sketch v3.1 work (Drive → "What the Arduino says" shows
-   `READY rover_motor v3.1 range=10cm`)? If not: their output of STARTUP_PROCEDURE §3 A3–A5.
-2. Ask KK: does the natural voice work after the session-7 update (cleaned voice config)?
-   If not: `python3 ~/brightly_voice_test.py --play` output.
-3. KK tests the supervisor handover from the tablet (checks "supervisor", "supervisor-handover",
-   "supervisor-answer") and the rest of the 76-check list; fix what fails.
-4. When KK is done troubleshooting: `RANGE_CM` back to 400 (sketch), then the on-floor guard tests.
-5. Wire + calibrate the Tower Pro servos (PARTS_GUIDE §10), Look around.
-6. Older list: Coral + crisis scan re-test; battery voltage divider → A0 → portal; map calibration on
+1. Ask KK: did the update work (console bottom-left shows "console v5.4 · session 9"; new logo; tablet
+   face is the new robot)? Hard refresh the tablet page if the old face shows.
+2. OLED: KK wires it (PARTS_GUIDE §12), runs `i2cdetect -y 1` and `python3 ~/brightly_oled.py demo`;
+   fix what looks wrong (SH1106 offset, flipped, too dim). Ask which emotions KK wants changed/added.
+3. Still open from session 8: Arduino sketch v3.1 upload (`READY rover_motor v3.1 range=10cm`)? Natural
+   voice after the session-7 fix? If not: STARTUP_PROCEDURE §3 A3–A5 output / `python3 ~/brightly_voice_test.py --play`.
+4. KK tests the customer answers + supervisor handover from the tablet (checks "customer", "supervisor",
+   "supervisor-handover", "supervisor-answer") and the rest of the 81-check list; fix what fails.
+5. Servos: KK wires them (PARTS_GUIDE §10: 360 pin 32, 180 pin 33, GND pin 34, own 5 V), calibrates, Look around.
+6. When KK is done troubleshooting: `RANGE_CM` back to 400 (sketch), then the on-floor guard tests.
+7. Older list: Coral + crisis scan re-test; battery voltage divider → A0 → portal; map calibration on
    the real floor; GPS module; USB mic; institutional chat API; supervisor call to a phone (push);
    handover rule for crisis (§1).
 
@@ -475,5 +502,7 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
   Brightly logo on the right, navy / night looks), servo + face docs, 59 checks, camera-start fixes.
 * Session 8: sensors working, sketch v3.1 (10 cm range), docs index + startup procedure, supervisor
   handover (AI quiet during a call), "Type as a visitor".
+* Session 9: new logo + animated logo face on the tablet, customers ([Customer] + front-desk rules),
+  OLED face (brightly_oled.py, 11 emotions), servo order explained, 81 checks.
 * Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
   conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).

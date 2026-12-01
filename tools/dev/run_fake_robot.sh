@@ -31,7 +31,7 @@ rm -f "$W/fifo"; mkfifo "$W/fifo"; (sleep 86400 > "$W/fifo" 2>/dev/null < /dev/n
   WHISPER_BIN="$DEV/bin/whisper-cli" WHISPER_MODEL="$W/ggml-fake.bin" FAKE_SAY_FILE="$W/say.txt" APLAY_LOG="$W/aplay.log" FAKE_MODE_FILE="$W/fake_mode" BRIGHTLY_VOICE_RETRY_S="${BRIGHTLY_VOICE_RETRY_S:-120}" \
   BRIGHTLY_DATA="$W/data" BRIGHTLY_LOG_DIR="$W/logs" GPS_PORT=/dev/nonexistent PORTAL_PORT=8830 PORTAL_PASSWORD=pw \
   PORTAL_CAMERA_CMD="python3 $DEV/fake_camera.py $W/camsrc" BRIGHTLY_FRAME="$W/frame.jpg" BRIGHTLY_STATIC="$REPO/brightly_static" \
-  NET_CHECK_HOSTS=127.0.0.1:8080 python3 -u "$DEV/harness.py" < "$W/fifo" > "$W/brain.log" 2>&1 &)
+  OLED="file:$W/oled.png" NET_CHECK_HOSTS=127.0.0.1:8080 python3 -u "$DEV/harness.py" < "$W/fifo" > "$W/brain.log" 2>&1 &)
 sleep 8; head -30 "$W/brain.log"
 echo; echo "Portal: http://localhost:8830 (any user, password pw).  Obstacles: echo '18 80 -1' > $W/dist.txt"
 echo "Camera shows a photo: echo /path/face.jpg > $W/camsrc   Tablet 'hears': echo 'hello' > $W/say.txt"

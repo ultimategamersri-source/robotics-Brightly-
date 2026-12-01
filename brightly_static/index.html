@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.3">
+<link rel="stylesheet" href="/static/app.css?v=5.4">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -32,7 +32,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.3 · session 7</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.4 · session 9</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -269,7 +269,7 @@
   <div class="sub" data-sub="knows">
     <div class="card explainer">
       <div class="two">
-        <div><b>Short-term (this conversation)</b><p>The last few things said. Cleared by itself after <span id="teachtimeout">5 minutes</span> of quiet (a new visitor), or when the mode changes.</p></div>
+        <div><b>Short-term (this conversation)</b><p>The last few things said. Cleared by itself after <span id="teachtimeout">5 minutes</span> of quiet (a new customer), or when the mode changes.</p></div>
         <div><b>Long-term (facts below)</b><p>Kept forever on the robot. <b>Pinned</b> facts are always used. The others are used when the question is about them, so the AI isn't flooded.</p></div>
       </div>
     </div>
@@ -332,7 +332,7 @@
     </div>
     <div class="card">
       <h2>Try it</h2>
-      <form class="row" id="testf"><input type="text" id="testin" placeholder="Ask as a visitor would… e.g. who is the principal?" autocomplete="off" aria-label="Test question"><button class="primary">Ask</button></form>
+      <form class="row" id="testf"><input type="text" id="testin" placeholder="Ask as a customer would… e.g. who is the principal?" autocomplete="off" aria-label="Test question"><button class="primary">Ask</button></form>
       <p id="testout" class="note">It answers out loud too.</p>
     </div>
     <details class="card">
@@ -396,7 +396,7 @@
 
 <!-- ═══════════ CONVERSATIONS ═══════════ -->
 <section class="page" data-page="conversations" hidden>
-  <div class="card explainer"><p>Every conversation is noted on the robot: what visitors said (tablet ears or the robot's microphone), what you typed or said in the console, the exact words you made it say, and every answer. <b>Visitor</b> = a person at the robot · <b>Operator</b> = the console. Kept for 90 days in <code>~/brightly_data/conversations</code>.</p></div>
+  <div class="card explainer"><p>Every conversation is noted on the robot: what customers said (tablet ears or the robot's microphone), what you typed or said in the console, the exact words you made it say, and every answer. <b>Customer</b> = a person at the robot · <b>Operator</b> = the console. Kept for 90 days in <code>~/brightly_data/conversations</code>.</p></div>
   <div class="lbar">
     <select id="cday" aria-label="Day"></select>
     <input id="csearch" type="search" placeholder="search the conversations" style="flex:1;min-width:160px" aria-label="Search the conversations">
@@ -496,7 +496,7 @@
     <div class="card" id="set-memory">
       <h2><i data-icon="logs"></i> Conversation memory</h2>
       <label class="field">New conversation after <input type="number" id="sesstimeout" min="1" max="60" aria-label="minutes"> minutes of quiet <button id="sesssave">Save</button></label>
-      <p class="hint">After this, short-term memory is cleared (a new visitor). Long-term facts stay.</p>
+      <p class="hint">After this, short-term memory is cleared (a new customer). Long-term facts stay.</p>
     </div>
   </div>
 </section>
@@ -556,6 +556,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.3"></script>
+<script type="module" src="/static/app.js?v=5.4"></script>
 </body>
 </html>

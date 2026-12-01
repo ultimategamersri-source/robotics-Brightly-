@@ -162,7 +162,7 @@ function banners(s) {
   const out = [];
   const hp = s?.help;
   if (hp?.open) out.push(hp.state === 'answering'
-    ? `<div class="banner help answering">🙋 You are talking to the visitor through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
+    ? `<div class="banner help answering">🙋 You are talking to the customer through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
     : `<div class="banner help">🙋 <b>Someone asks for the supervisor:</b> <q>${esc(hp.text)}</q> <small>(${esc(hp.how)}, ${dur(hp.age_s)} ago)</small> <button class="primary" data-act="helpanswer">Answer</button><button data-act="helpdone">Done</button></div>`);
   helpAlarm(hp);
   if (reconnect) out.push(`<div class="banner info">${esc(reconnect)} <button data-act="showlogs">Show in Logs</button><button data-act="hidere" aria-label="Hide">✕</button></div>`);
@@ -184,7 +184,7 @@ $('banners').onclick = async (e) => {
   if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; }
   if (a === 'hidere') { reconnect = null; banners(ST); }
   if (a === 'helpanswer') { const r = await api('help', { action: 'answer' }); if (r.ok === false) return toast(r.error, true);
-    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the visitor…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
+    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the customer…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
   if (a === 'helpmic') { setChat(true); setTalkMode('say'); if (rec || recBusy) micStop(); else micStart('chat'); return; }
   if (a === 'helpdone') { const r = await api('help', { action: 'done' }); if (r.ok === false) return toast(r.error, true); setTalkMode('ask'); toast('Supervisor call closed'); }
 };
@@ -602,7 +602,7 @@ $('sayf').onsubmit = (e) => { e.preventDefault(); const t = $('saytext').value.t
 $('insf').onsubmit = (e) => { e.preventDefault(); const t = $('ins').value.trim(); if (!t) return; $('ins').value = ''; talkMode === 'say' ? sayExact(t) : instruct(t, 'portal text'); };
 function bubbles(el, sess) {
   const turns = sess?.turns || [];
-  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Visitor</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
+  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Customer</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
     || `<p class="empty">${sess?.note ? esc(sess.note) : 'Nothing said yet in this conversation.'}</p>`;
   el.scrollTop = el.scrollHeight;
 }
@@ -614,7 +614,7 @@ function renderChat() {
   const el = $('bubbles'), turns = SESS?.turns || [];
   const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
-  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
+  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Customer · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
   let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
   h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
     : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot)) : '')).join('');
@@ -1036,7 +1036,7 @@ function renderConvs() {
   const open = new Set([...document.querySelectorAll('#convlist details[open]')].map((d) => d.dataset.id));
   const first = !$('convlist').dataset.done;
   const tm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Visitor'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
+  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Customer'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
   const list = CONV.conversations.filter((c) => (!onlyHelp || c.help) && (!q || c.turns.some((t) => `${t.user} ${t.bot}`.toLowerCase().includes(q))));
   $('convlist').innerHTML = list.map((c, i) => `<details class="card conv" data-id="${esc(c.id)}"${open.has(c.id) || (first && i === 0) ? ' open' : ''}>
     <summary><b>${tm(c.start)}${c.end - c.start > 60 ? '–' + tm(c.end) : ''}</b>${c.who.map((w) => `<span class="tag">${w}</span>`).join('')}<span class="muted">${c.turns.length} turn${c.turns.length === 1 ? '' : 's'}</span>${c.help ? '<span class="helptag">supervisor</span>' : ''}</summary>

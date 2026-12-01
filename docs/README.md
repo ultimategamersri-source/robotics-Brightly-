@@ -22,4 +22,5 @@
 * **Uno, motors (L298N):** ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10
 * **Uno, obstacle sensors (HC-SR04, 5 V):** front TRIG D2 / ECHO D3, left D4 / D11, right D12 / D13
 * **Pi, camera servos (Tower Pro, own 5–6 V supply):** 360° pan signal GPIO12 (pin 32), SG90 180° tilt GPIO13 (pin 33), supply minus to pin 34
+* **Pi, OLED face (I2C):** VCC pin 17 (3.3 V), GND pin 9, SDA pin 3 (GPIO2), SCL pin 5 (GPIO3)
 * **Pi, GPS (later):** pins 1, 6, 8, 10
