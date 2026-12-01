@@ -15,6 +15,7 @@ Try it without the robot program running (it would hold the screen):
   python3 brightly_oled.py demo            every emotion for 3 s on the OLED
   python3 brightly_oled.py show love       one emotion
   python3 brightly_oled.py sheet out.png   all emotions in one picture (no OLED needed)
+  python3 brightly_oled.py doctor          step-by-step check with test pictures (when it doesn't work)
 """
 import math
 import os
@@ -396,10 +397,98 @@ def _sheet(path):
     print('saved', path)
 
 
+def doctor():
+    """Step-by-step check: prints OK / PROBLEM for each step and what to do. Shows test pictures."""
+    import glob
+    import subprocess
+    ok = lambda t: print(f"  OK       {t}")
+    bad = lambda t, fix: print(f"  PROBLEM  {t}\n           -> {fix}")
+    print("OLED doctor\n")
+    if Image is None:
+        return bad("Pillow (python3-pil) is missing", "sudo apt install -y python3-pil")
+    import PIL
+    ok(f"Pillow {PIL.__version__}")
+    if not hasattr(ImageDraw.ImageDraw, 'rounded_rectangle'):
+        return bad("Pillow is too old (needs 8.2+)", "sudo apt install -y --only-upgrade python3-pil")
+    try:
+        try:
+            from smbus2 import SMBus
+            ok("smbus2 found")
+        except ImportError:
+            from smbus import SMBus
+            ok("smbus found (python3-smbus)")
+    except ImportError:
+        return bad("python3-smbus is missing", "sudo apt install -y python3-smbus i2c-tools")
+    bus = int(os.environ.get('OLED_BUS', '1'))
+    if not os.path.exists(f'/dev/i2c-{bus}'):
+        return bad(f"I2C is off (no /dev/i2c-{bus}; found: {glob.glob('/dev/i2c-*') or 'none'})",
+                   "sudo raspi-config nonint do_i2c 0   then   sudo reboot")
+    ok(f"I2C is on (/dev/i2c-{bus})")
+    if not os.access(f'/dev/i2c-{bus}', os.R_OK | os.W_OK):
+        return bad(f"no permission for /dev/i2c-{bus}", "sudo usermod -aG i2c $USER   then log out and in (or reboot)")
+    try:
+        running = subprocess.run(['pgrep', '-f', 'rover_brain.py'], capture_output=True, text=True).stdout.split()
+    except Exception:
+        running = []
+    if running:
+        print("  NOTE     the robot program is running and also draws on the OLED; stop it for a clean test:"
+              "\n           pkill -f rover_brain.py")
+    found = []
+    try:
+        b = SMBus(bus)
+        for a in range(0x03, 0x78):
+            try:
+                b.read_byte(a)
+                found.append(a)
+            except OSError:
+                pass
+    except Exception as e:
+        return bad(f"could not open the I2C bus: {e}", "reboot; check that I2C is on")
+    print(f"  ...      devices on I2C bus {bus}: {', '.join(hex(a) for a in found) or 'NONE'}")
+    oled = [a for a in found if a in (0x3C, 0x3D)]
+    if not oled:
+        return bad("no OLED answers at 0x3C / 0x3D",
+                   "check the 4 wires: OLED VCC -> pin 17 (3.3 V), GND -> pin 9, SDA -> pin 3, SCL -> pin 5. "
+                   "Read the labels on YOUR board (some are GND VCC SCL SDA, some VCC GND SCL SDA). "
+                   "SDA and SCL swapped is the most common mistake. A board with 6-7 pins (D0 D1 RES DC CS) "
+                   "is an SPI OLED: tell Claude.")
+    addr = oled[0]
+    ok(f"an OLED answers at {hex(addr)}")
+    print("\n  Now watch the OLED: two tests, 6 seconds each (a frame + the chip name + a face).")
+    for kind in ('ssd1306', 'sh1106'):
+        try:
+            scr = I2CScreen(kind, addr, bus)
+            img = Image.new('1', (W, H), 0)
+            d = ImageDraw.Draw(img)
+            d.rectangle((0, 0, W - 1, H - 1), outline=1)
+            d.text((6, 4), f"TEST {kind.upper()}", fill=1)
+            d.text((6, 16), f"address {hex(addr)}", fill=1)
+            for cx in (44, 84):
+                d.rounded_rectangle((cx - 9, 34, cx + 9, 56), radius=6, fill=1)
+            print(f"  ...      showing test {kind.upper()} …")
+            end = time.time() + 6
+            while time.time() < end:
+                scr.show(img)
+                time.sleep(0.5)
+            scr.off()
+        except Exception as e:
+            bad(f"test {kind} failed: {e}", "a loose wire or a weak supply; check the wires")
+    print("""
+  RESULT: tell Claude which test looked right:
+    TEST SSD1306 sharp with a full frame  -> nothing to set (the robot uses ssd1306)
+    only TEST SH1106 looked right          -> echo 'export OLED=sh1106' >> ~/.bashrc && source ~/.bashrc
+    upside down                            -> echo 'export OLED_FLIP=1' >> ~/.bashrc && source ~/.bashrc
+    half the screen / stretched            -> it is a 128x32 OLED: tell Claude
+    nothing at all in both tests           -> wires / power (VCC 3.3 V pin 17, GND pin 9); tell Claude""")
+
+
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'demo'
     if cmd == 'sheet':
         _sheet(sys.argv[2] if len(sys.argv) > 2 else 'oled_faces.png')
+        sys.exit(0)
+    if cmd == 'doctor':
+        doctor()
         sys.exit(0)
     scr, why = find_screen()
     if scr is None:
