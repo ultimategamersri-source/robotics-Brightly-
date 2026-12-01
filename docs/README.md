@@ -2,6 +2,7 @@
 
 | File | What it is | Up to date? |
 |---|---|---|
+| [STARTUP_PROCEDURE.md](STARTUP_PROCEDURE.md) | **Every command**: start/stop, update, upload the Arduino code, checks, troubleshooting | yes |
 | [HANDOFF.md](HANDOFF.md) | **The project status**: what works, what was tested where, known problems, next steps, every program file | yes, updated every session |
 | [PARTS_GUIDE.md](PARTS_GUIDE.md) | **Wiring**: every pin on the Arduino and the Pi, how to connect and test each part | yes: if another file shows different pins, this one is right |
 | [TEST_SHEET.md](TEST_SHEET.md) | printable test list (same as the console's Checks & help), made from `brightly_static/checks.json` | yes (generated) |

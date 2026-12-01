@@ -30,6 +30,9 @@ button.off{background:#1b2a48;color:var(--text)}
 .help.on{display:block}.help ol{padding-left:20px;margin:8px 0}.help code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all;font-size:14px}
 #tap{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:9;font-size:24px;font-weight:700;padding:30px;text-align:center}
 #tap.on{display:flex}
+.typerow{display:flex;gap:8px;width:min(560px,92vw);margin:6px auto 10px}
+.typerow input{flex:1;font:inherit;font-size:17px;padding:12px;border-radius:12px;border:1px solid #2a3b5f;background:#0b1426;color:inherit}
+.typerow button{padding:12px 18px;font-size:16px}
 button.call{background:#f47230;color:#fff;font-size:22px;padding:18px 34px;margin-bottom:6px}
 button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 @keyframes callpulse{to{background:#c2410c}}
@@ -52,6 +55,7 @@ button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 </div>
 <button id="callbtn" class="call">🙋 Call a person</button>
 <p id="callstate" class="cap"></p>
+<form id="typef" class="typerow"><input id="typetext" maxlength="300" placeholder="Type as a visitor (if you can't speak)…" autocomplete="off"><button>Send</button></form>
 <button id="toggle">Start listening</button>
 <div class="meter"><div id="lvl"></div><div id="thr"></div></div>
 <div class="opts">
@@ -185,6 +189,14 @@ function watchdog() {                    // mic lost (another app, a call, the t
   if (!running()) openMic();
 }
 setInterval(watchdog, 2500);
+$('typef').onsubmit = async (e) => {
+  e.preventDefault(); const text = $('typetext').value.trim(); if (!text) return; $('typetext').value = '';
+  $('heard').textContent = 'You: “' + text + '”'; $('reply').textContent = '…';
+  try {
+    const r = await (await fetch('/api/instruct', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ text, source: 'tablet' }) })).json();
+    $('reply').textContent = r.ok ? (r.reply || (r.ok ? 'Passed to my supervisor.' : '')) : 'Problem: ' + (r.error || 'unknown');
+  } catch { $('reply').textContent = "Couldn't reach the robot."; }
+};
 $('callbtn').onclick = async () => {
   $('callbtn').textContent = '🙋 Calling a person…'; $('callbtn').classList.add('calling');
   try { await fetch('/api/help', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ action: 'call' }) }); } catch {}
