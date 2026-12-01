@@ -230,6 +230,7 @@ when it recognises someone), surprised (obstacle stop), waiting (calling a perso
 
 **Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
 shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
+**Not working?** `python3 ~/brightly_oled.py doctor` checks every step and shows two test pictures.
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.

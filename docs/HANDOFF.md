@@ -478,7 +478,9 @@ for that; KK is adding an **OLED face**: emotions that look good.
 * `vision_worker.py --images` batch mode not tested with a real Coral.
 * Map position is dead reckoning: drifts; calibrate and drag to correct. Guiding not tried on
   the real floor. GPS module not bought; GPS needs open sky.
-* OLED: not tried on a real screen yet. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
+* OLED: **KK: "the face of the OLED is not working"** (2026-12-01, no details yet). Added
+  `python3 ~/brightly_oled.py doctor` (Pillow, smbus, I2C on, permission, bus scan, then 6 s test pictures as
+  SSD1306 and SH1106). Waiting for KK's doctor output + the start line `OLED face: …`. Before that: not tried on a real screen. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
   about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
 * Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
 * Console v5: the chat panel polls `/api/busy` every 0.5 s while it is open (2.5 s when closed and not
