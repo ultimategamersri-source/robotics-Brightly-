@@ -167,6 +167,11 @@ class Motion:
         return [round(mo['m10'] / mo['m00'] / 64, 3), round(mo['m01'] / mo['m00'] / 48, 3), round(area, 3)]
 
 
+def big_person(objects):
+    """A person taking up a good part of the picture (close): look for their face every picture."""
+    return any(o[0] == 'person' and o[5] > 0.45 for o in objects)
+
+
 def commands(q):
     for line in sys.stdin:
         try:
@@ -223,7 +228,7 @@ def main():
         return 2
     q = queue.Queue()
     threading.Thread(target=commands, args=(q,), daemon=True).start()
-    hz, last_mtime, last_t = 8.0, 0.0, 0.0
+    hz, last_mtime, last_t, n_frame = 8.0, 0.0, 0.0, 0
     cv2 = None
     while True:
         try:
@@ -269,7 +274,11 @@ def main():
         try:
             if coral is not None:
                 res['objects'] = coral.objects(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-            if faces is not None:
+            # The face search runs on the Pi's processor (the heavy part): with the Coral, only when it saw someone,
+            # and at most every other picture while nobody is close. Without the Coral: every picture.
+            people_seen = any(o[0] == 'person' for o in res['objects'])
+            n_frame += 1
+            if faces is not None and (coral is None or (people_seen and (n_frame % 2 == 0 or big_person(res['objects'])))):
                 res['faces'] = faces.faces(bgr)
             if motion is not None:
                 res['motion'] = motion.check(bgr)

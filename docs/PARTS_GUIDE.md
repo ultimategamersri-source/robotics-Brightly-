@@ -98,6 +98,14 @@ battery later: a 12 V → 5 V **5 A** buck converter with a USB-C output (never 
 **Test:** Portal → Health → "Pi power: OK" while driving and talking; `vcgencmd get_throttled`
 prints `throttled=0x0`.
 
+## 2b. Cooling the Pi (Needed with "Alive" on)
+**Why:** watching people all day (camera + picture analysis) keeps the Pi 4 busy; without cooling it reaches
+80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). Brightly's heat guard then
+stops watching to cool down.
+**Fit:** aluminium heatsinks on the processor (+ RAM / USB chips) and a small 5 V fan (on header pins 4 = 5 V and
+6 = GND, or a fan case like the "Argon"/armour cases). Leave air space round the Pi inside the robot.
+**Test:** `vcgencmd measure_temp` while Brightly watches for 10 minutes: under 65 °C is good.
+
 ## 3. USB microphone (maybe arriving, software ready)
 **What it does:** the robot hears people directly ("Rover, take me to the library").
 **Connect:** any free USB port on the Pi.

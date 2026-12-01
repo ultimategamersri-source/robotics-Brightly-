@@ -527,6 +527,13 @@ Coral normally plugged in.
   `python3 ~/brightly_oled.py doctor` (Pillow, smbus, I2C on, permission, bus scan, then 6 s test pictures as
   SSD1306 and SH1106). Waiting for KK's doctor output + the start line `OLED face: …`. Before that: not tried on a real screen. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
   about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
+* **Heat (KK, end of session 9: "pi is very over heating"):** caused mainly by the always-on camera + picture
+  analysis of the life engine on a Pi without cooling (it had already hit 0x80000 before). Fixed in software:
+  heat guard in brightly_life (`_heat_check`: < 70 °C ok; 70-78 warm = half the pictures, fewer head moves;
+  >= 78 hot = stops watching + releases the camera until < 70; console alert), fewer pictures (watching 2-3/s,
+  talking 6/s, following 8/s), face search only when the Coral saw a person (every 2nd picture unless close),
+  camera 10 fps (was 15, `PORTAL_CAMERA_FPS`), OLED 6 fps. Behaviour card shows the temperature. Hardware fix
+  still needed: heatsinks + a fan (or a fan case) and the official 5.1 V 3 A supply. Not measured on the Pi yet.
 * Life engine (session 9): all tuning numbers (head gain 0.7, follow speed 60 %/m, turning 0.6 %/°, pivot 12 %)
   come from the simulation; expect to tune on the floor. Following someone needs the Coral (faces vanish when they
   turn round). The camera + perception run all the time while "Alive" is on: more CPU and heat (the Pi already hit

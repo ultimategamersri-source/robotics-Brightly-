@@ -220,6 +220,14 @@ while talking, a happy wiggle when thanked, sleepy eyes after 10 quiet minutes, 
 heart eyes for people it knows, surprised eyes when the sensors stop it. The OLED's eyes look toward the
 person the head is following (`gaze`). All of it is switchable (Settings → Behaviour → Lively / Small talk).
 
+### Heat
+Watching costs processor time: the camera makes ~10 JPEG pictures a second, each picture must be unpacked, and
+the face search (YuNet) is the heaviest part. So: few pictures while just watching (2–3 a second), more while
+talking (6) and following (8); the face search only runs when the Coral saw a person. A **heat guard** reads
+the Pi's temperature every 5 s (`_heat_check()`): from 70 °C it looks half as often; from 78 °C it stops
+watching until it is back under 70 °C (two different numbers = hysteresis again, so it doesn't flip on and
+off). Software can only reduce the heat; a Pi 4 doing this all day needs a **heatsink and a fan**.
+
 ---
 
 ## 8. Testing without the robot (how I tested all of this)
