@@ -1,0 +1,208 @@
+# Startup procedure: every command you need
+
+For KK, using PuTTY on the Pi (user `pixel`, Pi `MrSanDisk`, address was `192.168.68.109`).
+Paste **one block at a time**. Lines starting with `#` are notes, not commands.
+Wiring of every part: [PARTS_GUIDE.md](PARTS_GUIDE.md). Test list: [TEST_SHEET.md](TEST_SHEET.md).
+
+---
+
+## 1. Every day: switch on and start
+
+1. Charge / connect the **12 V motor battery** (motors need about 12 V; below ~10 V they stop working).
+2. Power the Pi (best: the official **5.1 V 3 A** supply), wait about 1 minute.
+3. Open PuTTY, log in as `pixel`.
+4. Start the robot:
+   ```bash
+   ~/start_rover.sh
+   ```
+   Good start: it ends with `ROVER-1 ready` and `[portal] open http://...:8000`. No red `Traceback`.
+5. On a phone or laptop on the same Wi-Fi open **http://192.168.68.109:8000** (any user name, the portal password).
+   At the bottom of the page tabs you should see the console version (e.g. `console v5.3`).
+6. On the robot's tablet (Chrome) open **http://192.168.68.109:8000/ears**, tap **Start listening** once.
+
+**Stop the robot:** press `Ctrl + C` in the PuTTY window where it runs. Or from any PuTTY window:
+```bash
+pkill -f rover_brain.py
+```
+
+**Switch the Pi off safely** (never just pull the power):
+```bash
+sudo shutdown -h now
+```
+
+---
+
+## 2. Update the robot's programs (after Claude changes something)
+
+Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
+```bash
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+```
+Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
+If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
+
+The update also copies the Arduino sketch to `~/robotics-Brightly-/firmware/rover_motor/rover_motor.ino`.
+**It does not put it on the Arduino**: that is section 3.
+
+**Once only** (already done? skip):
+```bash
+bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
+```
+```bash
+sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
+```
+
+---
+
+## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
+
+The board is an **Arduino Uno**. The sketch is `firmware/rover_motor/rover_motor.ino` (v3.1).
+Do this only when the sketch changed (Claude will say so).
+
+### Way A: from the Pi (PuTTY)
+
+**A1. Install the Arduino tool (once only):**
+```bash
+cd ~ && curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+```
+```bash
+~/bin/arduino-cli core update-index && ~/bin/arduino-cli core install arduino:avr
+```
+
+**A2. Get the newest sketch** (the update block in section 2).
+
+**A3. Free the USB port.** The robot program keeps the Arduino's port open, and an upload fails while
+anything uses it ("unable to open port", "not in sync", "sync byte"):
+```bash
+pkill -f rover_brain.py; pkill -f rover_controller.py; pkill -f brightly_portal.py; sleep 2; sudo fuser -k /dev/ttyACM0; sleep 1
+```
+Check nothing holds it any more (no output = free):
+```bash
+sudo fuser -v /dev/ttyACM0
+```
+
+**A4. Find the Arduino's port name:**
+```bash
+ls /dev/ttyACM* /dev/ttyUSB* 2>/dev/null
+```
+Usually `/dev/ttyACM0` (sometimes `/dev/ttyACM1` after a USB drop, `/dev/ttyUSB0` for some clones).
+Use that name in A5.
+
+**A5. Compile and upload (Uno):**
+```bash
+~/bin/arduino-cli compile --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor && ~/bin/arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor
+```
+Good: `Sketch uses … bytes` and then no `Error` lines.
+
+**A6. Start the robot again:**
+```bash
+~/start_rover.sh
+```
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.1 range=…cm`.
+
+### Way B: from the PC (Arduino IDE)
+
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/gallant-knuth-l20x3a.zip
+   and unzip.
+2. Plug the Arduino into the PC (unplug it from the Pi first).
+3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
+4. Tools → Board → **Arduino Uno**. Tools → Port → the Arduino's COM port.
+5. Press **Upload** (→). Wait for "Done uploading".
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.1 …`;
+   type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
+7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
+
+### If the upload fails
+
+| Message | What it means | Fix |
+|---|---|---|
+| `unable to open port`, `not in sync`, `sync byte 0x14 but got 0x00` | the port is busy (robot still running) or the wrong port | A3 and A4 again, then A5 |
+| `No such file or directory: /dev/ttyACM0` | the Arduino has another port name, or the cable is loose | A4; try another USB cable / port |
+| `Permission denied` | your user may not use the port | `sudo usermod -aG dialout pixel`, then log out and in |
+| still failing | — | Way B (PC), or send the output to Claude |
+
+### Changing the sensor distance
+
+At the top of `rover_motor.ino`:
+```
+const int RANGE_CM = 10;        // now (troubleshooting): only things within 10 cm count
+```
+Set it to `400` for normal use (then it stops 25 cm before something in front, 15 cm at the corners:
+`STOP_CM_FRONT`, `STOP_CM_SIDE`). Upload again after changing it.
+
+To edit on the Pi:
+```bash
+nano ~/robotics-Brightly-/firmware/rover_motor/rover_motor.ino
+```
+(`Ctrl + O`, Enter = save, `Ctrl + X` = close.) Note: the next update (section 2) puts GitHub's version back.
+
+### The Arduino pins (must match the sketch)
+
+| Part | Pins |
+|---|---|
+| L298N motors | ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10 (ENA/ENB jumpers off) |
+| HC-SR04 front / left / right | TRIG D2 / ECHO D3, TRIG D4 / ECHO D11, TRIG D12 / ECHO D13 (VCC 5 V, GND) |
+
+The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Uno.
+
+---
+
+## 4. Checking things (PuTTY)
+
+**Is the Arduino talking? (robot running)**
+```bash
+curl -s -u a:$PORTAL_PASSWORD localhost:8000/api/status | python3 -c "import json,sys;a=json.load(sys.stdin)['arduino'];print('firmware:',a.get('firmware'));print('distances:',a.get('distances'));print(*(a.get('replies') or [])[-5:],sep='\n')"
+```
+
+**Drive by keyboard without the console (robot program stopped):**
+```bash
+python3 ~/rover_controller.py
+```
+
+**Voice doctor** (natural voice silent or "FAILED"):
+```bash
+python3 ~/brightly_voice_test.py --play
+```
+
+**Pi power and temperature** (`throttled=0x0` = fine; `0x50000` = weak charger; `0x80000` = too hot):
+```bash
+vcgencmd get_throttled; vcgencmd measure_temp
+```
+
+**Camera servos test** (robot program stopped; servos wired, see PARTS_GUIDE section 10):
+```bash
+python3 ~/brightly_scan.py wiggle
+```
+
+**Today's conversations, in the terminal:**
+```bash
+python3 ~/brightly_talks.py
+```
+
+**Today's log, last 40 lines:**
+```bash
+tail -n 40 ~/brightly_logs/$(date +%F).jsonl
+```
+
+**Which programs are running:**
+```bash
+pgrep -af "rover_brain|llama-server|brightly"
+```
+
+**Wi-Fi address of the Pi** (if the console address stops working):
+```bash
+hostname -I
+```
+
+---
+
+## 5. Good to know
+
+* **Safety:** lift the wheels for driving tests. STOP on the Drive page always works; the Arduino also
+  stops the motors by itself 0.8 s after the Pi goes quiet (crash, Wi-Fi gone, cable pulled).
+* **Servos** get their own 5–6 V supply (4×AA), never the Pi's 5 V pin; join its minus to Pi pin 34.
+* **Never** connect a 5 V signal (like an HC-SR04 ECHO) to a Pi pin: the Pi is 3.3 V only.
+  That's why the sensors are on the Arduino.
+* **Keys** (Gemini / NVIDIA) live in `~/.bashrc` or `software/llm/.env`: never paste them in chats or GitHub.
+* **Backups** of every update: `~/brightly_backup/<date-time>/`. Your data: `~/brightly_data/`.
+* Something odd? Console → **Logs** shows everything the robot heard, said, saw and did, with times.

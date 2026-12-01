@@ -1934,6 +1934,37 @@ def _call_supervisor(text, source):
     print(f'  [help] someone asks for the supervisor ({brightly_talks.how(source)}): "{text}"')
 
 
+HELP_WAIT_S = 180            # nobody answers the call for this long: the robot helps again by itself
+_help_said_t = 0.0
+
+
+def _is_emergency(text):
+    words = re.sub(r'[^\w ]', '', _strip_wake(text)).strip().upper()
+    return words in EMERGENCY_STOP
+
+
+def _relay_to_operator(text, source):
+    """Supervisor call open: the visitor's words go to the operator (chat + Conversations), the AI
+    stays out of it. While nobody has answered yet, the robot says so (at most every 30 s); after
+    HELP_WAIT_S without an answer it gives up politely and helps by itself again."""
+    global _help_said_t
+    print(f'  [help] visitor to the supervisor ({_HELP["how"] or source}): "{text}"')
+    if _HELP['state'] == 'answering':
+        return ''                                   # the operator answers (Say exactly / Speak)
+    if time.time() - (_HELP['t'] or 0) > HELP_WAIT_S:
+        _HELP.update(open=False, state=None)
+        print('  [help] nobody answered: the robot helps by itself again')
+        line = "I am sorry, my supervisor is busy right now. I will do my best to help you myself. Please ask me again."
+    elif time.time() - _help_said_t > 30:
+        line = "I have passed that to my supervisor, who will answer you in a moment."
+    else:
+        return ''
+    _help_said_t = time.time()
+    speak(line)
+    print(f"ROVER-1: {line}")
+    return line
+
+
 def help_status():
     h = dict(_HELP)
     h['age_s'] = round(time.time() - h['t']) if h['t'] else None
@@ -2004,8 +2035,12 @@ def handle_instruction(ser, user_input, source='console'):
         global _last_turn_t
         if session_info()['expired']:
             clear_session('quiet for a while: new conversation')
+        relayed = False
         try:
-            reply = _run_instruction(ser, user_input, source)
+            if _HELP['open'] and _who(source) == 'visitor' and not _is_emergency(user_input):
+                reply, relayed = _relay_to_operator(user_input, source), True
+            else:
+                reply = _run_instruction(ser, user_input, source)
         except Exception as e:
             print(f"  [error while handling that: {type(e).__name__}: {e}]")
             reply = "Sorry, something went wrong."
@@ -2013,9 +2048,11 @@ def handle_instruction(ser, user_input, source='console'):
         turn = {'user': user_input, 'bot': reply or '', 't': round(time.time()), 'source': source, 'who': _who(source)}
         if _turn_help:
             turn['help'] = True
-        if reply:
+        if relayed:
+            turn['to_operator'] = True
+        if reply or relayed:
             _remember_turn(turn)
-        _note(dict(turn, bot=reply or '(no answer: switched off or not understood)'))
+        _note(dict(turn, bot=reply or ('(for the supervisor)' if relayed else '(no answer: switched off or not understood)')))
         if source != 'console':
             sys.__stdout__.write("You: "); sys.__stdout__.flush()   # prompt only, not logged
         return reply
@@ -2050,6 +2087,9 @@ def _run_instruction(ser, user_input, source):
     # "I want to see the supervisor": call the operator at the console
     try:
         import brightly_talks
+        if brightly_talks.wants_supervisor(text) and _who(source) == 'operator':
+            return ("(Not spoken) You are the operator, so this doesn't call anyone. A visitor saying it does: "
+                    "test it on the tablet ears page (talk, or type in the 'Type as a visitor' box).")
         if brightly_talks.wants_supervisor(text):
             global _turn_help
             _turn_help = True

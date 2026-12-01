@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-11-30, end of session 7. This file is the single source of truth for continuing the
+Updated 2026-12-01, end of session 8. This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -11,9 +11,9 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
 > branch `claude/gallant-knuth-l20x3a`). First read `docs/HANDOFF.md` completely, then
 > `docs/PARTS_GUIDE.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
-> `tools/dev/run_fake_robot.sh` to test changes. Then do the "Next session: to-do list" in
-> section 9 of HANDOFF.md, in order. Keep messages short and practical; give me copy-paste blocks
-> for PuTTY.
+> `tools/dev/run_fake_robot.sh` to test changes. Also read `docs/STARTUP_PROCEDURE.md` (the commands
+> I use). Then do the "Next session: to-do list" in section 9 of HANDOFF.md, in order. Keep messages
+> short and practical; give me copy-paste blocks for PuTTY.
 
 ---
 
@@ -31,8 +31,13 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** sessions 6–7 continued from `claude/practical-wozniak-pm2xy4` (sessions 4–5) and pushed to
-  `claude/gallant-knuth-l20x3a` (the branch those sessions were given; it holds everything). Develop on
+* **Git:** sessions 6–8 worked on `claude/gallant-knuth-l20x3a` (sessions 4–5: `claude/practical-wozniak-pm2xy4`).
+  PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
+  handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
+  `claude/gallant-knuth-l20x3a`, whichever is newer; develop on the branch your session is given.
+  When a PR is merged, merge `main` into the branch (no rebase) and open a new PR for newer work.
+  The install block (§4) uses the branch name: change it in §4, README and STARTUP_PROCEDURE if the
+  branch changes. Develop on
   the branch your own session is given, starting from the newest of these. No pull request unless
   KK asks. Commit messages end with the attribution lines your session's system gives, e.g.:
   ```
@@ -384,6 +389,31 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 
 ---
 
+## 7d. What session 8 built (2026-11-30 / 12-01)
+
+* **Obstacle sensors work on the real robot** (KK wired front D2/D3, left D4/D11, right D12/D13;
+  sketch v3 on the Uno). KK asked for troubleshooting range: sketch **v3.1** `RANGE_CM = 10`
+  (farther = clear; normal 400). Not yet uploaded by KK at the end of the session: uploading from
+  the Pi failed with "not in sync / unable to open port" = the robot program held `/dev/ttyACM0`
+  (fix: STARTUP_PROCEDURE §3 A3). It's an **Uno** (not a Nano). The "L" LED on D13 follows the right
+  sensor's ECHO (normal).
+* **Docs cleaned:** `docs/README.md` (index, which sketch on which board, all pins),
+  `docs/STARTUP_PROCEDURE.md` (every command: start/stop, update, Arduino upload from Pi or PC with
+  an error table, RANGE_CM, checks), PARTS_GUIDE = the one wiring source, PLAN marked as history,
+  wrong HC-SR04 pins in VOICE_INTEGRATION fixed. Console Guides button for the startup procedure.
+* **Supervisor handover fixed** (KK: "the robot answers what the supervisor should answer; operator
+  and customer got mixed up"): while a call is open, visitor speech **does not go to the AI**
+  (`_relay_to_operator`): before Answer the robot only says "I have passed that to my supervisor"
+  (max every 30 s); after Answer it says nothing, the operator replies (Say exactly / 🎤 Speak); the
+  console chat shows the visitor's words with a "for you" tag (`to_operator`). "stop" still works.
+  Nobody answers for 3 min (`HELP_WAIT_S`) → the robot apologises and helps by itself. Only a
+  **visitor** can call; the operator typing "I want to see the supervisor" gets a not-spoken hint.
+  The tablet ears page has a **"Type as a visitor"** box (source `tablet`) for testing from one place.
+* Servos: KK's are **Tower Pro SG90 (180° tilt) + Tower Pro 360° micro (pan)**: 180° pulses 0.5–2.4 ms.
+* Tests: scenarios.js **66/66** (fakes), 76 checks in the test list.
+
+---
+
 ## 8. Known problems / honest limits
 
 * **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
@@ -417,14 +447,17 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 
 ## 9. Next session: to-do list (in this order)
 
-1. Confirm the natural voice works on the Pi after the update (doctor: "works with the cleaned voice
-   settings"; Settings → Test the voice).
-2. KK's results of the fresh test list (74 checks; especially touch driving, mic tap/tap, supervisor
-   call from the tablet, Conversations, "moves only when asked" with the real AI).
-3. Anything KK wants changed in the dashboard.
-4. Then the older list: test the obstacle guard on the floor (checks sonar-stop, sonar-block); Coral + crisis
-   scan re-test; battery voltage divider → A0 → portal; calibrate map moves on the real floor; GPS
-   module; USB mic; institutional chat API; supervisor call to a phone (push); handover logic.
+1. Ask KK: did the Arduino upload of sketch v3.1 work (Drive → "What the Arduino says" shows
+   `READY rover_motor v3.1 range=10cm`)? If not: their output of STARTUP_PROCEDURE §3 A3–A5.
+2. Ask KK: does the natural voice work after the session-7 update (cleaned voice config)?
+   If not: `python3 ~/brightly_voice_test.py --play` output.
+3. KK tests the supervisor handover from the tablet (checks "supervisor", "supervisor-handover",
+   "supervisor-answer") and the rest of the 76-check list; fix what fails.
+4. When KK is done troubleshooting: `RANGE_CM` back to 400 (sketch), then the on-floor guard tests.
+5. Wire + calibrate the Tower Pro servos (PARTS_GUIDE §10), Look around.
+6. Older list: Coral + crisis scan re-test; battery voltage divider → A0 → portal; map calibration on
+   the real floor; GPS module; USB mic; institutional chat API; supervisor call to a phone (push);
+   handover rule for crisis (§1).
 
 ---
 
@@ -440,5 +473,7 @@ tilt) + Tower Pro 360° micro servo (pan)**: 180° pulses now 0.5–2.4 ms. scen
 * Session 5: everything in §7.
 * Session 6: console v5 (left page tabs, dashboard with the camera as the big screen, chat with the
   Brightly logo on the right, navy / night looks), servo + face docs, 59 checks, camera-start fixes.
+* Session 8: sensors working, sketch v3.1 (10 cm range), docs index + startup procedure, supervisor
+  handover (AI quiet during a call), "Type as a visitor".
 * Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
   conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).
