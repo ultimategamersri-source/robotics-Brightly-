@@ -131,6 +131,8 @@ def _flusher():
 
 # ───────────────────────── sorting console lines into kinds ─────────────────────────
 _RULES = [
+    ('saw', re.compile(r'\[life\] (?:greet: saw|crisis: person)')),
+    ('did', re.compile(r'\[life\]')),
     ('net', re.compile(r'\[net\]')),
     ('heard', re.compile(r'\[help\]')),
     ('error', re.compile(r'\[gps\] PROBLEM|\[nav\] problem')),

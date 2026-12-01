@@ -1,0 +1,111 @@
+#define __AVR_ATmega2560__ 1
+#include "Arduino.h"
+unsigned long g_ms = 0; int g_pin[80]; int g_pwm[80]; long g_echo_us[80]; S_ Serial;
+#include "../../../firmware/rover_motor/rover_motor.ino"
+#include <cassert>
+int fails = 0;
+#define CHECK(cond, msg) do { if (cond) printf("ok   %s\n", msg); else { printf("FAIL %s\n", msg); fails++; } } while (0)
+void send(const char *s) { while (*s) Serial.in.push_back(*s++); }
+void run(unsigned long ms) { for (unsigned long t = 0; t < ms; t += 2) { g_ms += 2; loop(); } }
+std::string take() { std::string o = Serial.out; Serial.out.clear(); return o; }
+bool has(const std::string &o, const char *s) { return o.find(s) != std::string::npos; }
+int usFor(float a) { return 500 + (int)(a * 1900 / 180.0 + 0.5); }
+int main() {
+  for (int i = 0; i < 80; i++) g_echo_us[i] = 0;   // all clear
+  setup(); run(50);
+  std::string o = take();
+  CHECK(has(o, "READY rover_motor v4.0 mega range=400cm"), "READY v4.0 mega");
+  CHECK(has(o, "US front=3/4 left=22/23 right=11/12 SERVO pan=30 tilt=31"), "new pins reported");
+  // servos stay off until set up
+  send("P30;"); run(20); o = take();
+  CHECK(has(o, "ERR P servos are not set up yet"), "P before Y refused");
+  CHECK(!panServo.attached() && !tiltServo.attached(), "servos off before Y");
+  // set up: centre 90, limit 90, dir 1, mark 90, dir 1, range 90, speed 180, start 0,0
+  send("Y90,90,1,90,1,90,180,0,0;"); run(20); o = take();
+  CHECK(has(o, "OK servos pan centre=90 limit=90 dir=1 tilt mark=90 range=90 dir=1 speed=180"), "Y accepted");
+  CHECK(panServo.attached() && tiltServo.attached(), "servos attached after Y");
+  CHECK(panServo.firstPulseAfterAttach == usFor(90) && tiltServo.firstPulseAfterAttach == usFor(90), "first pulse = start position (no jump)");
+  CHECK(has(o, "SV pan=0 tilt=0 on=1"), "SV report after Y");
+  // pan beyond the limit is clamped
+  send("P-150;"); run(2000); o = take();
+  CHECK(has(o, "SV pan=-90 tilt=0 on=1"), "pan -150 clamped to -90");
+  CHECK(panServo.us == usFor(0), "pan pulse at servo angle 0");
+  // the move took time (180 deg/s for 90 deg = 0.5 s): check intermediate pulses exist
+  CHECK(panServo.log.size() > 20, "pan moved in small steps");
+  // tilt below the mark is impossible
+  send("U-40;"); run(500); o = take();
+  CHECK(tiltServo.us == usFor(90), "tilt -40 stays at the mark");
+  send("U200;"); run(2000); o = take();
+  CHECK(has(o, "tilt=90"), "tilt 200 clamped to 90 above the mark");
+  CHECK(tiltServo.us == usFor(180), "tilt pulse at servo angle 180");
+  bool belowMark = false; for (int v : tiltServo.log) if (v < usFor(90)) belowMark = true;
+  CHECK(!belowMark, "tilt never went below the mark");
+  // tilt dir -1: up = decreasing angle; still never below the mark
+  send("U0;"); run(1500); take();
+  send("Y90,60,-1,100,-1,80,300;"); run(20); o = take();
+  CHECK(has(o, "OK servos pan centre=90 limit=60 dir=-1 tilt mark=100 range=80 dir=-1 speed=300"), "Y reconfig while on");
+  run(1500); o = take();
+  tiltServo.log.clear();
+  send("U50;"); run(1000); o = take();
+  CHECK(tiltServo.us == usFor(50), "dir -1: 50 up from mark 100 = servo angle 50");
+  send("U-90;"); run(1000);
+  bool over = false; for (int v : tiltServo.log) if (v > usFor(100)) over = true;
+  CHECK(!over && tiltServo.us == usFor(100), "dir -1: never past the mark (angle 100)");
+  send("P80;"); run(1000); o = take();
+  CHECK(panServo.us == usFor(30), "pan 80 clamped to limit 60, dir -1 -> angle 30");
+  // malformed commands
+  send("P--3;"); run(10); o = take(); CHECK(has(o, "ERR P"), "malformed P refused");
+  send("Y90,90,2,90,1,90,180;"); run(10); o = take(); CHECK(has(o, "ERR Y"), "bad dir refused");
+  send("Z0,15,400;"); run(10); o = take(); CHECK(has(o, "ERR Z"), "Z 0 refused");
+  send("Z25,15,400;"); run(10); o = take(); CHECK(has(o, "OK limits front=25 side=15 range=400"), "Z ok");
+  // a lost ';' can't swallow S
+  send("F"); run(10); take();
+  CHECK(currentDir == 'F', "driving F");
+  send("P30S"); run(10); o = take();
+  CHECK(currentDir == 'S' && has(o, "OK S"), "half P then S: S still stops");
+  // M wheel speeds
+  send("M50,30;"); run(10); o = take();
+  CHECK(currentDir == 'M' && g_pwm[PIN_ENA] == percentToPwm(50) && g_pwm[PIN_ENB] == percentToPwm(30), "M sets both wheel speeds");
+  CHECK(o.find("OK") == std::string::npos, "M is silent");
+  send("5"); run(10); o = take();
+  CHECK(currentDir == 'M', "speed digit while M keeps moving");
+  // watchdog: nothing for 0.8 s
+  run(900); o = take();
+  CHECK(currentDir == 'S' && has(o, "WATCHDOG"), "watchdog stops M");
+  // keep-alive with K keeps M going
+  send("M40,40;"); run(10);
+  for (int i = 0; i < 8; i++) { send("K"); run(250); }
+  CHECK(currentDir == 'M', "K keeps M alive");
+  // obstacle in front while M forward -> stop
+  g_echo_us[4] = 10 * 58;   // front echo pin 4: 10 cm
+  run(400); o = take();
+  CHECK(currentDir == 'S' && has(o, "OBSTACLE stopped: front 10cm"), "front obstacle stops M forward (new front pins 3/4)");
+  send("M40,40;"); run(10); o = take();
+  CHECK(currentDir == 'S' && has(o, "BLOCKED forward"), "M forward refused when blocked");
+  send("M-40,-40;"); run(10); o = take();
+  CHECK(currentDir == 'M', "M backward allowed when front blocked");
+  send("S"); run(10); take();
+  send("M-40,40;"); run(10); CHECK(currentDir == 'M', "M pivot allowed when front blocked");
+  send("S"); run(10); take();
+  g_echo_us[4] = 0;
+  g_echo_us[23] = 8 * 58;   // left echo pin 23: 8 cm
+  run(400); send("F"); run(10); o = take();
+  CHECK(has(o, "BLOCKED forward: left 8cm"), "left sensor on 22/23");
+  g_echo_us[23] = 0; g_echo_us[12] = 9 * 58; run(400); send("F"); run(10); o = take();
+  CHECK(has(o, "BLOCKED forward: right 9cm"), "right sensor on 11/12");
+  g_echo_us[12] = 0; run(400); take();
+  // relax
+  send("X"); run(10); o = take();
+  CHECK(!panServo.attached() && !tiltServo.attached() && has(o, "OK servos relaxed"), "X relaxes");
+  int before = tiltServo.attaches;
+  send("U10;"); run(1000); o = take();
+  CHECK(tiltServo.attached() && tiltServo.attaches == before + 1, "U after X re-attaches");
+  // status
+  send("?"); run(10); o = take();
+  CHECK(has(o, "STATUS v4.0 mega") && has(o, "servos=on"), "status shows servos");
+  // half command timeout
+  send("P1"); run(400); send("2"); run(10); o = take();
+  CHECK(has(o, "OK speed 2"), "half command times out, digit is a speed again");
+  printf(fails ? "FAILED %d\n" : "ALL OK\n", fails);
+  return fails != 0;
+}

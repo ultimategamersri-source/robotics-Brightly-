@@ -69,6 +69,8 @@ BAUD_RATE = 9600
 HOLD_TIMEOUT_S = 0.6        # no repeat from the browser for this long -> stop
 KEEPALIVE_S = 0.25
 
+ON_MANUAL = None            # fn(why): the brain's life engine pauses when a person drives (set by rover_brain)
+
 PIPER_BIN = os.path.expanduser('~/piper/piper/piper')
 PIPER_VOICE = os.path.expanduser('~/piper/piper/en_US-ryan-high.onnx')
 CORAL_PYTHON = os.path.expanduser('~/Coral/bin/python3')
@@ -141,6 +143,7 @@ class Camera:
         self.cond = threading.Condition()
         self.error = None
         self.fps = 0.0
+        self.file_interval = 0.5        # how often the newest frame is written for the workers (0.1 while watching people)
         self._last_file_write = 0.0
         self._cmd = os.environ.get('PORTAL_CAMERA_CMD', '').split() or [
             'rpicam-vid', '-t', '0', '-n', '--codec', 'mjpeg',
@@ -244,23 +247,28 @@ class Camera:
             self.error = None
             self.cond.notify_all()
         now = time.time()
-        if now - self._last_file_write > 0.5:
+        if now - self._last_file_write >= self.file_interval:
             self._last_file_write = now
             self.save_frame()
 
+    _save_lock = threading.Lock()
+
     def save_frame(self):
-        """Write the newest frame where vision_worker.py looks for it. Returns the path or None."""
+        """Write the newest frame where the workers look for it. Returns the path or None.
+        (One writer at a time: the camera thread and a "take a photo" request used to share the
+        temporary file, so one of them could fail with "the camera gave no picture".)"""
         frame = self.frame
         if not frame:
             return None
-        try:
-            tmp = FRAME_FILE + '.tmp'
-            with open(tmp, 'wb') as f:
-                f.write(frame)
-            os.replace(tmp, FRAME_FILE)
-            return FRAME_FILE
-        except OSError:
-            return None
+        with self._save_lock:
+            try:
+                tmp = FRAME_FILE + '.tmp'
+                with open(tmp, 'wb') as f:
+                    f.write(frame)
+                os.replace(tmp, FRAME_FILE)
+                return FRAME_FILE
+            except OSError:
+                return None
 
 
 # ───────────────────────── drive (dead-man) ─────────────────────────
@@ -303,6 +311,11 @@ class Drive:
             nav = _nav()
             if nav is not None and nav.active:
                 nav.cancel('operator took over', quiet=True)
+            if ON_MANUAL is not None and (direction != 'S' or self.dir != 'S'):
+                try:
+                    ON_MANUAL('console arrows')
+                except Exception:
+                    pass
         with self._lock:
             self.auto = auto and direction != 'S'
             self.last_hold = time.time()
@@ -538,7 +551,21 @@ class Portal:
             'people': self._people_summary(),
             'scan': self._scan_summary(),
             'help': self.extra['help']() if self.extra.get('help') else None,
+            'life': self._life_summary(),
         }
+
+    def _life_summary(self):
+        fn = self.extra.get('life')
+        if not fn:
+            return None
+        try:
+            lf = fn() or {}
+        except Exception as e:
+            return {'error': str(e)}
+        per = lf.get('perception') or {}
+        return {'state': lf.get('state'), 'msg': lf.get('msg'), 'mood': lf.get('mood'), 'moving': lf.get('moving'),
+                'auto_move': lf.get('auto_move'), 'enabled': lf.get('enabled'),
+                'people': len(per.get('people') or []), 'seeing': per.get('running'), 'error': lf.get('error') or per.get('error')}
 
     @staticmethod
     def _people_summary():
@@ -1285,6 +1312,27 @@ def _api_people_set(p, d):
     raise ValueError('action must be enroll, add_sample, rename, delete or identify')
 
 
+def _api_life(p, q):
+    fn = p.extra.get('life')
+    if not fn:
+        return {'running': False, 'error': 'the life engine runs with the brain: start the robot with start_rover.sh'}
+    out = fn() or {}
+    out['running'] = True
+    st = _state()
+    if st is not None:
+        out['settings'] = st.s.get('life', {})
+    return out
+
+
+def _api_life_set(p, d):
+    fn = p.extra.get('life_action')
+    if not fn:
+        return {'ok': False, 'error': 'the life engine runs with the brain'}
+    ok, msg = fn(str(d.get('action', '')), d)
+    blog('did', f"[life] console: {d.get('action')}: {msg}")
+    return {'ok': ok, 'message' if ok else 'error': msg}
+
+
 def _api_scan(p, q):
     import brightly_scan
     sc = _scanner()
@@ -1300,7 +1348,7 @@ def _api_scan(p, q):
             past.append({'id': sid, 't': r.get('t'), 'summary': r.get('summary'), 'views': len(r.get('views', [])),
                          'ai': bool(r.get('ai'))})
     if sc is None:
-        rig = brightly_scan.ServoRig()
+        rig = brightly_scan.MegaRig() if brightly_scan.settings().get('driver') != 'pi' else brightly_scan.ServoRig()
         return {'busy': False, 'progress': '', 'rig': rig.status(), 'camera': False, 'running': False,
                 'last': past and brightly_scan.load_report(past[0]['id']), 'scans': past}
     out = sc.status()
@@ -1334,10 +1382,12 @@ def _api_scan_set(p, d):
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
            'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
            'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
-           'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help}
+           'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help,
+           'life': _api_life}
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
-            'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set}
+            'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set,
+            'life': _api_life_set}
 
 
 # ───────────────────────── entry points ─────────────────────────
