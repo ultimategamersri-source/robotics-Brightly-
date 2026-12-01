@@ -32,6 +32,17 @@ sudo shutdown -h now
 
 ---
 
+### Stop EVERYTHING (if things fight: "Address already in use", "failed to acquire camera", "multiple access on port")
+Those errors mean an old copy of Brightly is still running. Since session 9 a second copy refuses to start and
+says so. Stop all parts, wait, start once:
+```bash
+pkill -f rover_brain.py; pkill -f perception_worker; pkill -f rpicam; pkill -f llama-server; sleep 3
+```
+Check nothing is left (no output = all stopped):
+```bash
+pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
+```
+
 ## 2. Update the robot's programs (after Claude changes something)
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.

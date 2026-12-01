@@ -2630,8 +2630,38 @@ def _start_life(ser):
         print(f"  Life: off ({type(e).__name__}: {e})")
 
 
+_LOCK_FILE = None
+
+
+def _only_one_copy():
+    """Two copies of the brain fight over the camera, the Arduino port, the Coral and port 8000 (and heat the Pi
+    twice as much). Stop at once if another copy runs, and say how to stop it."""
+    global _LOCK_FILE
+    import fcntl
+    d = os.path.expanduser('~/.brightly')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, 'brain.lock')
+    f = open(path, 'a+')
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        other = f.read().strip() or '?'
+        print(f"\n*** Brightly is ALREADY RUNNING (process {other}). Two copies fight over the camera, the Arduino and")
+        print("*** the console port. Stop the old one first, then start again:")
+        print("***   pkill -f rover_brain.py; pkill -f perception_worker; pkill -f rpicam; pkill -f llama-server; sleep 3")
+        print("***   ~/start_rover.sh\n")
+        sys.exit(3)
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    _LOCK_FILE = f                     # keep it open: the lock lasts as long as this program runs
+
+
 def main():
     global SPEAK_ENABLED, _net, _STATE, _NAV, _GPS, _SER, _frame_provider
+    _only_one_copy()
     try:
         import brightly_log
         brightly_log.install('brain')
