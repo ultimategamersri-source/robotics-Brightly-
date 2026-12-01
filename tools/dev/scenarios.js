@@ -129,6 +129,18 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   check('assistance: "I need assistance" calls too', /calling|called my supervisor/.test((await post('instruct', { text: 'I need assistance', source: 'tablet' })).reply || ''));
   await post('help', { action: 'done' });
 
+  // 6c handover: while the call is open the AI stays out; visitors' words go to the operator
+  check('handover: operator typing it does not call', !(await post('instruct', { text: 'I want to see the supervisor', source: 'portal text' })).reply.includes('called my supervisor'));
+  await post('instruct', { text: 'I want to see the supervisor', source: 'tablet' });
+  const q1 = await post('instruct', { text: 'my order is late, what do I do?', source: 'tablet' });
+  check('handover: AI does not answer the visitor while calling', /passed that to my supervisor/.test(q1.reply || ''), q1.reply);
+  await post('help', { action: 'answer' });
+  const q2 = await post('instruct', { text: 'it is order 42', source: 'tablet' });
+  check('handover: silent while the operator answers', q2.ok && !q2.reply);
+  check('handover: visitor words shown to the operator', (await turns()).some((t) => t.to_operator && /order 42/.test(t.user)));
+  await post('help', { action: 'done' });
+  check('handover: after Done the robot answers again', !!(await post('instruct', { text: 'tell me a joke', source: 'tablet' })).reply);
+
   // 7 conversations + who said what for the AI
   await post('instruct', { text: 'please greet the visitor', source: 'portal text' });
   await post('instruct', { text: 'tell me a joke', source: 'tablet' });

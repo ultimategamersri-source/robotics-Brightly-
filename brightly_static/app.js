@@ -614,10 +614,10 @@ function renderChat() {
   const el = $('bubbles'), turns = SESS?.turns || [];
   const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
-  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}</div></div>`;
+  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
   let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
   h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
-    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + bot(esc(t.bot))).join('');
+    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot)) : '')).join('');
   if (PENDING) h += you(PENDING) + bot('<span class="typing" aria-label="thinking"><i></i><i></i><i></i></span>');
   if (!turns.length && SESS?.note) h += `<p class="hint center">${esc(SESS.note)}</p>`;
   if (el.dataset.html === h) return;

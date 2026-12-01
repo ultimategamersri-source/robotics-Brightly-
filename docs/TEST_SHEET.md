@@ -57,97 +57,98 @@ Testing everything from fresh: go through the groups in order (1 → 13). In the
 | 26 | **Visitor asks for the supervisor** | Tablet: "Rover, I want to talk to your supervisor" (also try: "can I speak to a real person?") | The robot says it has called its supervisor. On the console: an orange banner with the words, a ring sound every few seconds, ! on Conversations, the tab title "Someone asks for you". | ☐ yes ☐ no | |
 | 27 | **Call a person from the tablet** | On the tablet ears page tap the orange "🙋 Call a person" button (also try saying "I need assistance") | The robot says it is calling its supervisor, the tablet button pulses "Calling a person…", and the console rings with the orange banner. | ☐ yes ☐ no | |
 | 28 | **Answer as the supervisor** | Press Answer on the banner. Tap 🎤 Speak, say "Hello, I am the supervisor, how can I help?", tap again (or type it in the chat). Then press Done | On Answer the robot says "My supervisor is listening now" and the tablet shows "A person is listening". Your words are spoken by the robot exactly; the visitor's answers appear in the chat. Done closes the banner and stops the sound. | ☐ yes ☐ no | |
-| 29 | **No false calls** | Tablet: "where is the manager's office?" | It gives directions (or says it doesn't know): no supervisor banner. | ☐ yes ☐ no | |
-| 30 | **Every conversation is noted** | Open Conversations. Search for a word you said; tick "only asked for the supervisor" | Each conversation with times: Visitor / Operator / Brightly lines, exact words, and a red "supervisor" tag where someone asked. Earlier days in the day list. | ☐ yes ☐ no | |
-| 31 | **Short-term memory** | In the chat send "my name is Raj", then "what is my name?". Then press the ⟳ button at the top of the chat (new conversation), ask again | First it says Raj; after forgetting it doesn't know. | ☐ yes ☐ no | |
+| 29 | **The robot keeps quiet while the supervisor is called** | Tablet: ask for the supervisor, then (before and after you press Answer) ask a question, e.g. "my order is late, what do I do?" | Before Answer the robot only says "I have passed that to my supervisor"; after Answer it says nothing itself. Your console chat shows the visitor's words with a "for you" tag. After Done, the robot answers by itself again. If nobody answers for 3 minutes it apologises and helps by itself. | ☐ yes ☐ no | |
+| 30 | **No false calls** | Tablet: "where is the manager's office?" | It gives directions (or says it doesn't know): no supervisor banner. | ☐ yes ☐ no | |
+| 31 | **Every conversation is noted** | Open Conversations. Search for a word you said; tick "only asked for the supervisor" | Each conversation with times: Visitor / Operator / Brightly lines, exact words, and a red "supervisor" tag where someone asked. Earlier days in the day list. | ☐ yes ☐ no | |
+| 32 | **Short-term memory** | In the chat send "my name is Raj", then "what is my name?". Then press the ⟳ button at the top of the chat (new conversation), ask again | First it says Raj; after forgetting it doesn't know. | ☐ yes ☐ no | |
 
 ## 5. Tablet ears
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 32 | **Tablet ears** | On the tablet open http://<pi-ip>:8000/ears in Chrome, Start, say "Rover, what do you see" | The robot answers. Speech without "Rover" or "Brightly" is ignored. | ☐ yes ☐ no | |
-| 33 | **Tablet ears listen all the time** | Open /ears on the tablet, tap Start once. Leave it for an hour; reload the page once | It keeps listening (also after the reload) until you press Stop. It pauses while the robot talks or thinks, then listens again. | ☐ yes ☐ no | |
-| 34 | **Ears on/off from Settings** | Press Stop on the tablet. On the console open Settings → Tablet ears. Tick "Listen all the time" | After Stop the box is unticked; ticking it starts the tablet listening again within a few seconds. | ☐ yes ☐ no | |
+| 33 | **Tablet ears** | On the tablet open http://<pi-ip>:8000/ears in Chrome, Start, say "Rover, what do you see" | The robot answers. Speech without "Rover" or "Brightly" is ignored. | ☐ yes ☐ no | |
+| 34 | **Tablet ears listen all the time** | Open /ears on the tablet, tap Start once. Leave it for an hour; reload the page once | It keeps listening (also after the reload) until you press Stop. It pauses while the robot talks or thinks, then listens again. | ☐ yes ☐ no | |
+| 35 | **Ears on/off from Settings** | Press Stop on the tablet. On the console open Settings → Tablet ears. Tick "Listen all the time" | After Stop the box is unticked; ticking it starts the tablet listening again within a few seconds. | ☐ yes ☐ no | |
 
 ## 6. Driving and safety
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 35 | **Tap to go (touch screens)** | Wheels lifted. Phone or tablet: Drive → "Tap to go". Tap ▲ once, wait, tap ▲ again | The phone buzzes, the wheels turn until you tap ▲ again (or STOP). It stops by itself after 15 s. | ☐ yes ☐ no | |
-| 36 | **Hold mode: tap to step** | Drive → "Hold". Tap ▲ once | The wheels turn forward for about half a second, then stop. | ☐ yes ☐ no | |
-| 37 | **Hold mode: hold to drive** | Drive → "Hold". Hold ▲ for 2 seconds (finger or mouse), then let go | The wheels keep turning while you hold and stop within 1 second of letting go. | ☐ yes ☐ no | |
-| 38 | **All four directions** | Hold ▲, ▼, ◀, ▶ one after another | Forward, backward, turn left (left wheels back, right wheels forward), turn right. | ☐ yes ☐ no | |
-| 39 | **Keyboard** | Laptop: Drive page, hold W / A / S / D (or arrows), Space = stop | Moves while the key is held, stops when you let go. | ☐ yes ☐ no | |
-| 40 | **STOP button** | Hold ▲ with one finger, press STOP with another | Stops immediately. | ☐ yes ☐ no | |
-| 41 | **Lost connection stops the robot** | Hold ▲ and close the browser tab (or turn off the phone's Wi-Fi) | The robot stops within about 1 second. | ☐ yes ☐ no | |
-| 42 | **Speak exactly while driving** | Drive → Speak exactly: type "Excuse me, coming through" → Speak. Tap a phrase button. Tap 🎤 Talk, speak, tap Stop | The robot says each of them exactly; they appear in the chat and in Conversations. | ☐ yes ☐ no | |
-| 43 | **Obstacle sensors show distances** | Needs Arduino sketch v3 + the 3 sensors. Drive page: put your hand in front of each sensor | The front / left / right numbers change and turn orange/red when close. | ☐ yes ☐ no | |
-| 44 | **Stops before hitting things** | Wheels on the floor, drive slowly towards a wall or box | It stops by itself about 25 cm before it (15 cm on the corners) and the console says "Stopped for an obstacle". | ☐ yes ☐ no | |
-| 45 | **Won't drive into something** | With a box 15 cm in front, tap ▲, then tap ▼ | ▲ does nothing (the Arduino says BLOCKED), ▼ backs away normally. | ☐ yes ☐ no | |
+| 36 | **Tap to go (touch screens)** | Wheels lifted. Phone or tablet: Drive → "Tap to go". Tap ▲ once, wait, tap ▲ again | The phone buzzes, the wheels turn until you tap ▲ again (or STOP). It stops by itself after 15 s. | ☐ yes ☐ no | |
+| 37 | **Hold mode: tap to step** | Drive → "Hold". Tap ▲ once | The wheels turn forward for about half a second, then stop. | ☐ yes ☐ no | |
+| 38 | **Hold mode: hold to drive** | Drive → "Hold". Hold ▲ for 2 seconds (finger or mouse), then let go | The wheels keep turning while you hold and stop within 1 second of letting go. | ☐ yes ☐ no | |
+| 39 | **All four directions** | Hold ▲, ▼, ◀, ▶ one after another | Forward, backward, turn left (left wheels back, right wheels forward), turn right. | ☐ yes ☐ no | |
+| 40 | **Keyboard** | Laptop: Drive page, hold W / A / S / D (or arrows), Space = stop | Moves while the key is held, stops when you let go. | ☐ yes ☐ no | |
+| 41 | **STOP button** | Hold ▲ with one finger, press STOP with another | Stops immediately. | ☐ yes ☐ no | |
+| 42 | **Lost connection stops the robot** | Hold ▲ and close the browser tab (or turn off the phone's Wi-Fi) | The robot stops within about 1 second. | ☐ yes ☐ no | |
+| 43 | **Speak exactly while driving** | Drive → Speak exactly: type "Excuse me, coming through" → Speak. Tap a phrase button. Tap 🎤 Talk, speak, tap Stop | The robot says each of them exactly; they appear in the chat and in Conversations. | ☐ yes ☐ no | |
+| 44 | **Obstacle sensors show distances** | Needs Arduino sketch v3 + the 3 sensors. Drive page: put your hand in front of each sensor | The front / left / right numbers change and turn orange/red when close. | ☐ yes ☐ no | |
+| 45 | **Stops before hitting things** | Wheels on the floor, drive slowly towards a wall or box | It stops by itself about 25 cm before it (15 cm on the corners) and the console says "Stopped for an obstacle". | ☐ yes ☐ no | |
+| 46 | **Won't drive into something** | With a box 15 cm in front, tap ▲, then tap ▼ | ▲ does nothing (the Arduino says BLOCKED), ▼ backs away normally. | ☐ yes ☐ no | |
 
 ## 7. Memory and personality
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 46 | **Remember by voice** | Send "remember that the canteen opens at 1 pm" | "Okay, I'll remember that." It appears in Teach → long-term facts. | ☐ yes ☐ no | |
-| 47 | **Uses what it remembers** | Ask "when does the canteen open?" | It says 1 pm. In Teach that fact shows "used in the last answer". | ☐ yes ☐ no | |
-| 48 | **Forget** | Send "forget the canteen" | "Okay, I've forgotten that." and it disappears from the list. | ☐ yes ☐ no | |
-| 49 | **Examples** | Teach: switch ON the example about the principal, ask "who is the principal?" | It answers with the example name. Edit it to the real name, or switch it off again. | ☐ yes ☐ no | |
-| 50 | **Change how it talks** | Teach → How it talks → Standby: choose an example (e.g. Fun robot for kids), Save, ask something | The next answer uses the new style. | ☐ yes ☐ no | |
-| 51 | **See what goes to the AI** | Teach → How it talks → open "What the robot sends to the AI" | Your text, then the facts, then the places, then the rules about who is talking (Visitor / Operator), then the fixed command rules. | ☐ yes ☐ no | |
+| 47 | **Remember by voice** | Send "remember that the canteen opens at 1 pm" | "Okay, I'll remember that." It appears in Teach → long-term facts. | ☐ yes ☐ no | |
+| 48 | **Uses what it remembers** | Ask "when does the canteen open?" | It says 1 pm. In Teach that fact shows "used in the last answer". | ☐ yes ☐ no | |
+| 49 | **Forget** | Send "forget the canteen" | "Okay, I've forgotten that." and it disappears from the list. | ☐ yes ☐ no | |
+| 50 | **Examples** | Teach: switch ON the example about the principal, ask "who is the principal?" | It answers with the example name. Edit it to the real name, or switch it off again. | ☐ yes ☐ no | |
+| 51 | **Change how it talks** | Teach → How it talks → Standby: choose an example (e.g. Fun robot for kids), Save, ask something | The next answer uses the new style. | ☐ yes ☐ no | |
+| 52 | **See what goes to the AI** | Teach → How it talks → open "What the robot sends to the AI" | Your text, then the facts, then the places, then the rules about who is talking (Visitor / Operator), then the fixed command rules. | ☐ yes ☐ no | |
 
 ## 8. People
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 52 | **Add a person** | Teach → People: type your name, tick the consent box, press "Look at the camera · take 3 photos" and look at the camera | "Remembered <name>" and your face appears in the list and on the Dashboard (People it knows). | ☐ yes ☐ no | |
-| 53 | **Who am I?** | Stand in front of the camera and say or type "Rover, who am I?" | It answers with your name, politely. | ☐ yes ☐ no | |
-| 54 | **Greets people it knows** | Walk out of view for a minute, then come back in front of the camera (standby mode, Settings → People → Greet people it knows ON) | It greets you by name (at most once every 10 minutes). | ☐ yes ☐ no | |
-| 55 | **Forget my face** | Say "Rover, forget my face" (or Teach → People → Forget) | It confirms, and you are gone from the list. "Who am I?" no longer knows you. | ☐ yes ☐ no | |
+| 53 | **Add a person** | Teach → People: type your name, tick the consent box, press "Look at the camera · take 3 photos" and look at the camera | "Remembered <name>" and your face appears in the list and on the Dashboard (People it knows). | ☐ yes ☐ no | |
+| 54 | **Who am I?** | Stand in front of the camera and say or type "Rover, who am I?" | It answers with your name, politely. | ☐ yes ☐ no | |
+| 55 | **Greets people it knows** | Walk out of view for a minute, then come back in front of the camera (standby mode, Settings → People → Greet people it knows ON) | It greets you by name (at most once every 10 minutes). | ☐ yes ☐ no | |
+| 56 | **Forget my face** | Say "Rover, forget my face" (or Teach → People → Forget) | It confirms, and you are gone from the list. "Who am I?" no longer knows you. | ☐ yes ☐ no | |
 
 ## 9. Camera and look around
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 56 | **Camera** | Dashboard (big camera) and the Drive page | Live picture within a few seconds, with a red LIVE badge. "Pause" on the Dashboard stops it on that screen. | ☐ yes ☐ no | |
-| 57 | **What do you see** | Coral plugged into a blue USB port. Press "What do you see?" pointing at a chair or a person | It names what's there. With nobody in view it must not say "person". | ☐ yes ☐ no | |
-| 58 | **Camera servos move** | Wire the servos (Parts guide, Camera servos). Settings → Camera servos → Wiggle both | The pan servo turns a little left and right, the tilt servo nods, then both stop (no buzzing). | ☐ yes ☐ no | |
-| 59 | **Calibrate one full turn** | Settings → Camera servos → Turn once (calibrate). Watch where the camera stops | It turns once round and stops facing the front. Too short: bigger "Seconds for one full turn"; too far: smaller. Save, try again. | ☐ yes ☐ no | |
-| 60 | **Nudge to the front** | Settings → Camera servos → ◀ Nudge left / Nudge right ▶ until the camera looks straight ahead | Small steps each press. Later scans start and end facing this front. | ☐ yes ☐ no | |
-| 61 | **Look around** | Look around page → Look around now (or say "Rover, look around") | 8 photos round the robot + one of the floor, what it found per direction, an AI description (when online) and it speaks a short summary. The cable never winds up (it turns back). | ☐ yes ☐ no | |
-| 62 | **Finds people in crisis mode** | Crisis mode, stand in front of the camera for 30 s | "I can see you. Stay calm…" and a person alert. A red board or a poster alone must not trigger it. | ☐ yes ☐ no | |
+| 57 | **Camera** | Dashboard (big camera) and the Drive page | Live picture within a few seconds, with a red LIVE badge. "Pause" on the Dashboard stops it on that screen. | ☐ yes ☐ no | |
+| 58 | **What do you see** | Coral plugged into a blue USB port. Press "What do you see?" pointing at a chair or a person | It names what's there. With nobody in view it must not say "person". | ☐ yes ☐ no | |
+| 59 | **Camera servos move** | Wire the servos (Parts guide, Camera servos). Settings → Camera servos → Wiggle both | The pan servo turns a little left and right, the tilt servo nods, then both stop (no buzzing). | ☐ yes ☐ no | |
+| 60 | **Calibrate one full turn** | Settings → Camera servos → Turn once (calibrate). Watch where the camera stops | It turns once round and stops facing the front. Too short: bigger "Seconds for one full turn"; too far: smaller. Save, try again. | ☐ yes ☐ no | |
+| 61 | **Nudge to the front** | Settings → Camera servos → ◀ Nudge left / Nudge right ▶ until the camera looks straight ahead | Small steps each press. Later scans start and end facing this front. | ☐ yes ☐ no | |
+| 62 | **Look around** | Look around page → Look around now (or say "Rover, look around") | 8 photos round the robot + one of the floor, what it found per direction, an AI description (when online) and it speaks a short summary. The cable never winds up (it turns back). | ☐ yes ☐ no | |
+| 63 | **Finds people in crisis mode** | Crisis mode, stand in front of the camera for 30 s | "I can see you. Stay calm…" and a person alert. A red board or a poster alone must not trigger it. | ☐ yes ☐ no | |
 
 ## 10. Map and guiding
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 63 | **Map shows** | Open Map & guide; try 2D and 3D | The floor plan with named places and the robot; 3D can be rotated. | ☐ yes ☐ no | |
-| 64 | **Guide on the map** | Wheels lifted. Send "take me to the library" | "Follow me to the Library", a dashed route appears and the robot moves along it on the map; the wheels turn. | ☐ yes ☐ no | |
-| 65 | **Where is …** | Send "where is the washroom?" | Distance and direction, e.g. "about 5 metres away, to my left". | ☐ yes ☐ no | |
-| 66 | **Calibrate** | Map → Calibrate: drive forward 2 s, measure cm, Save; turn right 2 s, estimate degrees, Save | Status changes to "calibrated". | ☐ yes ☐ no | |
-| 67 | **Real short trip** | Robot at its home spot on the floor, someone watching. Guide to the Corridor | It drives roughly the route on the map. Small errors are normal (no wheel sensors yet): drag the robot on the map to correct. | ☐ yes ☐ no | |
-| 68 | **Waits for people** | While it guides, step in front of it | It stops, says "Excuse me, please let me pass", and continues 1 s after you move away. | ☐ yes ☐ no | |
-| 69 | **Edit the map** | Map → Edit map → Place, click, name it "Canteen", Save | "Canteen" appears in the Guide buttons and "take me to the canteen" works. | ☐ yes ☐ no | |
+| 64 | **Map shows** | Open Map & guide; try 2D and 3D | The floor plan with named places and the robot; 3D can be rotated. | ☐ yes ☐ no | |
+| 65 | **Guide on the map** | Wheels lifted. Send "take me to the library" | "Follow me to the Library", a dashed route appears and the robot moves along it on the map; the wheels turn. | ☐ yes ☐ no | |
+| 66 | **Where is …** | Send "where is the washroom?" | Distance and direction, e.g. "about 5 metres away, to my left". | ☐ yes ☐ no | |
+| 67 | **Calibrate** | Map → Calibrate: drive forward 2 s, measure cm, Save; turn right 2 s, estimate degrees, Save | Status changes to "calibrated". | ☐ yes ☐ no | |
+| 68 | **Real short trip** | Robot at its home spot on the floor, someone watching. Guide to the Corridor | It drives roughly the route on the map. Small errors are normal (no wheel sensors yet): drag the robot on the map to correct. | ☐ yes ☐ no | |
+| 69 | **Waits for people** | While it guides, step in front of it | It stops, says "Excuse me, please let me pass", and continues 1 s after you move away. | ☐ yes ☐ no | |
+| 70 | **Edit the map** | Map → Edit map → Place, click, name it "Canteen", Save | "Canteen" appears in the Guide buttons and "take me to the canteen" works. | ☐ yes ☐ no | |
 
 ## 11. Internet and logs
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 70 | **Works without internet** | Unplug the router's internet (keep the Wi-Fi on). Ask a question | A red "NO INTERNET" banner within ~10 s, the robot says it's offline, answers still come (local model). | ☐ yes ☐ no | |
-| 71 | **Logs** | Open Logs, filter Heard / Said / Did | Everything you did in this test is listed with times. | ☐ yes ☐ no | |
+| 71 | **Works without internet** | Unplug the router's internet (keep the Wi-Fi on). Ask a question | A red "NO INTERNET" banner within ~10 s, the robot says it's offline, answers still come (local model). | ☐ yes ☐ no | |
+| 72 | **Logs** | Open Logs, filter Heard / Said / Did | Everything you did in this test is listed with times. | ☐ yes ☐ no | |
 
 ## 12. GPS (when the module arrives)
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 72 | **GPS position** | Wire it (see Parts guide), go outside | The GPS chip shows satellites and the Map page shows the coordinates. | ☐ yes ☐ no | |
-| 73 | **Stuck warning** | Outside with a fix: lift the robot so the wheels spin in the air, drive forward 20 s | A warning: wheels driven but GPS not moving. | ☐ yes ☐ no | |
-| 74 | **Unplugged GPS** | Unplug the GPS, drive around | "GPS not connected", the map keeps working, no warnings. | ☐ yes ☐ no | |
+| 73 | **GPS position** | Wire it (see Parts guide), go outside | The GPS chip shows satellites and the Map page shows the coordinates. | ☐ yes ☐ no | |
+| 74 | **Stuck warning** | Outside with a fix: lift the robot so the wheels spin in the air, drive forward 20 s | A warning: wheels driven but GPS not moving. | ☐ yes ☐ no | |
+| 75 | **Unplugged GPS** | Unplug the GPS, drive around | "GPS not connected", the map keeps working, no warnings. | ☐ yes ☐ no | |
 
 ## 13. Power
 
 | # | Test | How | Expected | Works? | Notes |
 |---|---|---|---|---|---|
-| 75 | **Pi power is OK** | Health page while driving and talking | "Pi power: ok". If it says under-voltage, the charger is too weak (use the official 5.1 V 3 A supply). | ☐ yes ☐ no | |
+| 76 | **Pi power is OK** | Health page while driving and talking | "Pi power: ok". If it says under-voltage, the charger is too weak (use the official 5.1 V 3 A supply). | ☐ yes ☐ no | |
 
-75 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.
+76 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.
