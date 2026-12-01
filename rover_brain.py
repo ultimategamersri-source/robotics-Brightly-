@@ -1213,10 +1213,13 @@ class SerialLink:
     ultrasonic distances (firmware v3 'D front left right') and OBSTACLE/BLOCKED stops.
     If the USB drops (weak power), it re-opens the SAME port when it comes back."""
 
-    LIMITS = {'front': 25, 'left': 15, 'right': 15}     # cm, same as the firmware
-
     def __init__(self, port, baud):
         self.port, self.baud = port, baud
+        # collision distances in cm (settings 'collision'); sent to sketch v3.3+ with "Z front,side,range;"
+        self.collision = {'front': 25, 'side': 15, 'range': 400}
+        self.LIMITS = {'front': 25, 'left': 15, 'right': 15}
+        self.limits_on_arduino = None   # what the Arduino confirmed ("OK limits ..."), None = not yet / old sketch
+        self._limits_sent = False
         self.ser = None
         self.error = None
         self.connected = False
@@ -1235,6 +1238,7 @@ class SerialLink:
             return False
         time.sleep(2)                   # the Uno restarts when the port opens (its READY line is kept)
         self.ser, self.connected, self.error = s, True, None
+        self._limits_sent, self.limits_on_arduino = False, None
         try:
             s.write(b'?')               # ask for STATUS (version) in case READY came too early
         except (serial.SerialException, OSError):
@@ -1311,8 +1315,15 @@ class SerialLink:
         self.lines.append((time.time(), line))
         if line.startswith('READY'):
             self.firmware = line.replace('READY ', '')
+            self._limits_sent = False   # the Arduino restarted: it has its default distances again
         elif line.startswith('STATUS') and not self.firmware:
             self.firmware = 'rover_motor ' + (line.split()[1] if len(line.split()) > 1 and line.split()[1].startswith('v') else 'v2 or older')
+        elif line.startswith('OK limits'):
+            m = re.search(r'front=(\d+) side=(\d+) range=(\d+)', line)
+            if m:
+                self.limits_on_arduino = {'front': int(m[1]), 'side': int(m[2]), 'range': int(m[3])}
+        if line.startswith(('READY', 'STATUS')) and not self._limits_sent:
+            threading.Thread(target=self.send_limits, daemon=True).start()
         elif line.startswith(('OBSTACLE', 'BLOCKED')):
             self.last_stop = {'t': time.time(), 'text': line}
             _moving.clear()
@@ -1325,6 +1336,32 @@ class SerialLink:
                     pass
         elif line.startswith('WATCHDOG'):
             _nav_note('S', 6)
+
+    def can_set_limits(self):
+        """Sketch v3.3 or newer understands the Z command (older ones would read the digits as speeds)."""
+        m = re.search(r'v(\d+)\.?(\d*)', self.firmware or '')
+        return bool(m) and (int(m[1]), int(m[2] or 0)) >= (3, 3)
+
+    def set_collision(self, c):
+        """New collision distances (from the settings): used here at once, sent to the Arduino."""
+        self.collision = {k: int(c.get(k, self.collision[k])) for k in ('front', 'side', 'range')}
+        f, sd, rg = self.collision['front'], self.collision['side'], self.collision['range']
+        # a thing farther than the range is reported as "clear", so the real stop distance is the smaller one
+        self.LIMITS = {'front': min(f, rg + 1), 'left': min(sd, rg + 1), 'right': min(sd, rg + 1)}
+        self._limits_sent = False
+        if self.connected:
+            self.send_limits()
+
+    def send_limits(self):
+        if not self.connected or not self.can_set_limits():
+            return
+        c = self.collision
+        try:
+            with _ser_lock:
+                self.write(f"Z{c['front']},{c['side']},{c['range']};".encode())
+            self._limits_sent = True
+        except Exception as e:
+            print(f"  [arduino] could not send the collision distances: {e}")
 
     def has_distances(self):
         return time.time() - self.dist_t < 2
@@ -1339,7 +1376,9 @@ class SerialLink:
     def status(self):
         return {'connected': self.connected, 'port': self.port, 'firmware': self.firmware,
                 'error': self.error, 'distances': self.dist if self.has_distances() else None,
-                'limits': self.LIMITS, 'last_stop': self.last_stop,
+                'limits': self.LIMITS, 'collision': self.collision,
+                'limits_on_arduino': self.limits_on_arduino, 'sets_limits': self.can_set_limits(),
+                'last_stop': self.last_stop,
                 'replies': [l for _, l in list(self.lines)[-8:]]}
 
 
@@ -2283,6 +2322,10 @@ def _people_loop():
 
 
 def _on_state_change(changes, source):
+    if 'collision' in changes and isinstance(_SER, SerialLink):
+        _SER.set_collision(changes['collision'])
+        print(f"\n  [arduino] collision distances: front {changes['collision']['front']} cm, corners "
+              f"{changes['collision']['side']} cm, range {changes['collision']['range']} cm ({source})")
     if 'power' in changes:
         if changes['power']:
             print(f"\n  [state] robot switched ON ({source})")
@@ -2435,6 +2478,8 @@ def main():
 
     ser = connect_arduino()
     _SER = ser
+    if ser is not None and _STATE is not None:
+        ser.set_collision(_STATE.s.get('collision') or {})
     start_keepalive(ser)
     if _NAV is not None:
         _NAV.set_driver(lambda d, lvl: send_to_arduino(ser, str(lvl), d))

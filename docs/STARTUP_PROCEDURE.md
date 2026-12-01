@@ -57,7 +57,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
 The board is now an **Arduino Mega 2560** (was an Uno; the same sketch works on both). The sketch is
-`firmware/rover_motor/rover_motor.ino` (v3.2).
+`firmware/rover_motor/rover_motor.ino` (v3.3).
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -92,6 +92,7 @@ shows as `/dev/ttyUSB0`: use that name in A3 and A5, and tell the robot program 
 echo 'export ROVER_SERIAL=/dev/ttyUSB0' >> ~/.bashrc && source ~/.bashrc
 ```
 (Only if it really is `/dev/ttyUSB0`. Genuine Megas are `/dev/ttyACM0`, then do nothing.)
+**KK's Mega is `/dev/ttyUSB0`** (set 2026-12-01): in A3 and A5 use `/dev/ttyUSB0` instead of `/dev/ttyACM0`.
 
 **A5. Compile and upload (Mega 2560):**
 ```bash
@@ -104,7 +105,7 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.2 mega range=…cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.3 mega range=400cm`.
 
 ### Way B: from the PC (Arduino IDE)
 
@@ -114,7 +115,7 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.2 mega …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.3 mega …`;
    type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
@@ -127,20 +128,16 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 | `Permission denied` | your user may not use the port | `sudo usermod -aG dialout pixel`, then log out and in |
 | still failing | — | Way B (PC), or send the output to Claude |
 
-### Changing the sensor distance
+### Changing the collision distance (no upload needed, sketch v3.3)
 
-At the top of `rover_motor.ino`:
-```
-const int RANGE_CM = 10;        // now (troubleshooting): only things within 10 cm count
-```
-Set it to `400` for normal use (then it stops 25 cm before something in front, 15 cm at the corners:
-`STOP_CM_FRONT`, `STOP_CM_SIDE`). Upload again after changing it.
+Console → **Drive → Collision distance**: type the front / corners distance in cm (1 to 400 = 4 m) or tap
+a quick choice (5 cm … 4 m), **Save**. The line under it says `✓ The Arduino uses: front …` when the
+Arduino has it. It's kept on the robot and sent again every time the Arduino starts.
+"Sensor range" (normal 400): anything farther counts as clear. The old way (editing `RANGE_CM` in the
+sketch) is no longer needed; the numbers in the sketch are only the start values.
 
-To edit on the Pi:
-```bash
-nano ~/robotics-Brightly-/firmware/rover_motor/rover_motor.ino
-```
-(`Ctrl + O`, Enter = save, `Ctrl + X` = close.) Note: the next update (section 2) puts GitHub's version back.
+By hand in the Arduino IDE Serial Monitor (9600, No line ending): `Z25,15,400;` = front 25 cm, corners
+15 cm, range 400 cm; the Arduino answers `OK limits front=25 side=15 range=400`. `?` shows them too.
 
 ### The Arduino pins (must match the sketch)
 

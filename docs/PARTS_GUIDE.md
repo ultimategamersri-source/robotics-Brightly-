@@ -7,10 +7,10 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Mega 2560 (KK's new board, sketch `firmware/rover_motor` v3.2)
+### Arduino Mega 2560 (KK's board since 2026-12-01, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` v3.3)
 
 **Moving from the Uno:** move every wire to the **same pin number** on the Mega (D2 → D2, D5 → D5, …,
-5V → 5V, GND → GND), upload sketch v3.2 (STARTUP_PROCEDURE §3, board **Mega 2560**). Nothing else
+5V → 5V, GND → GND), upload sketch v3.3 (STARTUP_PROCEDURE §3, board **Mega 2560**). Nothing else
 changes. The extra pins are for new parts:
 
 | Pin | Used for |
@@ -75,11 +75,10 @@ That's why the ultrasonic sensors go on the Arduino.
 ---
 
 ## 1. Three HC-SR04 ultrasonic sensors (Have, **working** since 2026-11-30)
-> **Troubleshooting setting now (sketch v3.1):** `RANGE_CM = 10` at the top of the sketch: the sensors
-> only count things within **10 cm** (farther = "clear"), so it stops / refuses forward only within 10 cm.
-> Normal value: `RANGE_CM = 400` (about 4 m; then it stops at 25 cm in front, 15 cm on the corners).
-**What it does:** the Arduino stops driving forward when something is closer than 25 cm in front
-(15 cm on the corners), refuses to drive into it, and sends distances to the Pi 4 times a second.
+> **Collision distance is set in the console** (sketch v3.3): Drive → Collision distance, 1 cm to 4 m for
+> the front and the corners, no upload. Normal: front 25 cm, corners 15 cm, range 400 cm.
+**What it does:** the Arduino stops driving forward when something is closer than the collision distance
+(normal 25 cm in front, 15 cm on the corners; change it on Drive), refuses to drive into it, and sends distances to the Pi 4 times a second.
 Guiding waits ("Excuse me, please let me pass") and continues when the way is clear.
 
 **Connect** (each sensor: VCC → Arduino 5V, GND → GND):

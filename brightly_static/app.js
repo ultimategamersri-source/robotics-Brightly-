@@ -538,18 +538,45 @@ function renderDrive(s) {
     || `<li>${a.connected ? (a.link_ok === undefined ? 'Replies show here with the new brain.' : 'Nothing yet. Press an arrow.') : 'No Arduino: driving only moves the map (simulation).'}</li>`;
   if (a.last_stop && Date.now() / 1000 - a.last_stop.t < 6) $('driveres').textContent = a.last_stop.text.replace('OBSTACLE stopped:', 'Stopped for an obstacle:').replace('BLOCKED forward:', "Won't go forward, something is close:");
   if (a.error && held) $('driveres').textContent = '✗ ' + a.error;
+  renderCollision(a);
   drawRadar(a);
 }
+// collision distances (settings 'collision', sent to the Arduino as "Z front,side,range;")
+let collDirty = false;
+['collfront', 'collside', 'collrange'].forEach((id) => $(id).addEventListener('input', () => { collDirty = true; }));
+function cm(v) { return v >= 100 ? (v / 100).toFixed(v % 100 ? 1 : 0) + ' m' : v + ' cm'; }
+function renderCollision(a) {
+  const c = a.collision;
+  if (!c) { $('collres').textContent = 'Needs the new robot program.'; return; }
+  if (!collDirty && !$('collf').contains(document.activeElement)) {
+    $('collfront').value = c.front; $('collside').value = c.side; $('collrange').value = c.range;
+  }
+  const on = a.limits_on_arduino;
+  $('collres').textContent = !a.connected ? 'Saved on the robot; the Arduino is not connected.'
+    : !a.sets_limits ? `Saved, but the Arduino sketch is older than v3.3 (${a.firmware || '?'}): upload v3.3 to use it.`
+    : on && on.front === c.front && on.side === c.side && on.range === c.range ? `✓ The Arduino uses: front ${cm(on.front)}, corners ${cm(on.side)}, range ${cm(on.range)}`
+    : 'Sending to the Arduino…';
+}
+async function saveCollision(front, side, range) {
+  const r = await api('state', { collision: { front, side, range } });
+  if (r.ok === false) return toast(r.error, true);
+  collDirty = false; toast(`Collision distance: front ${cm(r.collision.front)}, corners ${cm(r.collision.side)}`);
+  $('collfront').value = r.collision.front; $('collside').value = r.collision.side; $('collrange').value = r.collision.range;
+  $('collres').textContent = 'Sending to the Arduino…';
+}
+$('collf').onsubmit = (e) => { e.preventDefault(); saveCollision(+$('collfront').value, +$('collside').value, +$('collrange').value); };
+$('collchips').onclick = (e) => { const b = e.target.closest('[data-c]'); if (!b) return; const [f, sd, rg] = b.dataset.c.split(',').map(Number); saveCollision(f, sd, rg); };
+
 function drawRadar(a) {
   const c = $('radar'), dpr = Math.min(2, devicePixelRatio || 1), W = c.clientWidth || 320, H = Math.round(W * 170 / 320);
   if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
   const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const cx = W / 2, cy = H - 26, R = H - 44, maxCm = 200, d = a?.distances, lim = a?.limits || { front: 25, left: 15, right: 15 };
+  const cx = W / 2, cy = H - 26, R = H - 44, maxCm = Math.max(100, Math.min(400, a?.collision?.range || 200)), d = a?.distances, lim = a?.limits || { front: 25, left: 15, right: 15 };
   const css = getComputedStyle(document.body);
   for (const [name, ang] of [['left', -38], ['front', 0], ['right', 38]]) {
     const v = d ? d[name] : undefined, rad = (ang - 90) * Math.PI / 180;
     const len = v == null ? R : Math.max(8, Math.min(1, v / maxCm) * R);
-    const col = !d ? '#3a4a6b' : v == null ? '#34d399' : v < lim[name] ? '#f87171' : v < 60 ? '#fbbf24' : '#34d399';
+    const col = !d ? '#3a4a6b' : v == null ? '#34d399' : v < lim[name] ? '#f87171' : v < lim[name] * 2 + 20 ? '#fbbf24' : '#34d399';
     g.fillStyle = col + (v == null ? '33' : '55'); g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, len, rad - 0.22, rad + 0.22); g.closePath(); g.fill();
     g.fillStyle = css.getPropertyValue('--text'); g.font = '600 13px system-ui'; g.textAlign = 'center';
     const tx = cx + Math.cos(rad) * (R * 0.62), ty = cy + Math.sin(rad) * (R * 0.62);
@@ -557,7 +584,7 @@ function drawRadar(a) {
   }
   g.fillStyle = css.getPropertyValue('--accent'); g.beginPath(); g.roundRect ? g.roundRect(cx - 22, cy - 10, 44, 30, 7) : g.rect(cx - 22, cy - 10, 44, 30); g.fill();
   $('sonartext').textContent = !d ? (a?.firmware?.includes('v3') ? 'Sketch v3 is running but no distances yet: check the sensor wires.' : 'No distances: flash the Arduino sketch v3 and connect the 3 sensors (see Checks & help → Parts guide).')
-    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensors\' range (set in the Arduino sketch: RANGE_CM).';
+    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensor range. Change the distances below.';
 }
 
 // ═════════ talk ═════════
