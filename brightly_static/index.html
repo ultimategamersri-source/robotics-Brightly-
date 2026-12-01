@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.5">
+<link rel="stylesheet" href="/static/app.css?v=5.6">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -32,7 +32,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.5 · session 9</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.6 · session 9</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -76,12 +76,14 @@
       <div class="camhead">
         <b class="camtitle"><i data-icon="eye"></i> What Brightly sees</b>
         <span class="spacer"></span>
+        <span class="tag dark lifetag" id="lifetag" hidden></span>
         <span class="tag dark" id="camfps"></span>
         <button id="homecampause" class="ghost small onnavy" title="Pause the camera on this screen (saves the robot's CPU)">Pause</button>
         <a class="btn small onnavy" href="#drive">Drive</a>
       </div>
       <div class="camwrap big">
         <img id="homecam" alt="What the robot's camera sees">
+        <svg id="homeboxes" class="camboxes" aria-hidden="true"></svg>
         <div id="homecammsg" class="cammsg">Starting the camera…</div>
         <span class="livebadge" id="homelive" hidden>LIVE</span>
         <div class="camwho" id="camwho" hidden></div>
@@ -470,34 +472,80 @@
       <p class="hint">Add people in <a href="#teach/people">Teach → People</a>.</p>
     </div>
     <div class="card wide" id="set-servos">
-      <h2><i data-icon="scan"></i> Camera servos (look around)</h2>
+      <h2><i data-icon="scan"></i> Camera servos (the head)</h2>
       <div id="servostatus" class="statusbox">…</div>
-      <div class="formgrid">
-        <label>Pan servo (turns the camera) <select id="sv-pan"><option value="360">360° continuous</option><option value="180">180° (angle)</option><option value="none">none</option></select></label>
-        <label>Pan signal pin <select id="sv-pan_pin"></select></label>
-        <label>Tilt servo (up / down) <select id="sv-tilt"><option value="180">180° (angle)</option><option value="none">none</option></select></label>
-        <label>Tilt signal pin <select id="sv-tilt_pin"></select></label>
-        <label>Seconds for one full turn <input id="sv-turn_s" type="number" min="0.3" max="20" step="0.1"></label>
-        <label>Turning speed (0.1 – 1) <input id="sv-speed" type="number" min="0.1" max="1" step="0.05"></label>
-        <label>Photos per turn <input id="sv-steps" type="number" min="1" max="12"></label>
-        <label>Tilt: straight ahead (°) <input id="sv-tilt_level" type="number" min="0" max="180"></label>
-        <label>Tilt: looking at the floor (°) <input id="sv-tilt_down" type="number" min="0" max="180"></label>
-        <label class="checkline"><input type="checkbox" id="sv-flip"> <span>Turns the wrong way (left and right swapped)</span></label>
-        <label class="checkline"><input type="checkbox" id="sv-ai"> <span>Describe the photos with the vision AI (when online)</span></label>
-      </div>
-      <div class="row wrap" style="margin-top:10px"><span class="spacer"></span><button id="svsave" class="primary">Save servo settings</button></div>
-      <h3>Test and calibrate</h3>
+      <p class="hint">Two <b>SG90</b> servos on the <b>Arduino Mega</b> (sketch v4): the <b>lower</b> one turns the camera left/right, signal (orange) → <b>D30</b>; the <b>upper</b> one tips the camera up/down, signal → <b>D31</b>. Red + brown of both → their <b>own 5 V supply</b> (never the Mega's 5V pin); that supply's minus also → a Mega <b>GND</b>. The Arduino keeps both inside their limits, so the camera cable can't be pulled.</p>
+      <h3>Set up (once, or after taking the head apart)</h3>
+      <ol class="wizard">
+        <li><b>Horns off.</b> Unscrew the plastic arm ("horn") of both servos and pull it off the shaft, so the camera is loose and its cable can't be pulled.</li>
+        <li><button data-sv="setup_middle" class="primary">Centre both</button> Both shafts go to their middle (90°).</li>
+        <li>Stick a small piece of tape on each shaft as a pointer.<br>
+          <button data-sv="setup_show_right">Show RIGHT</button> Did the lower shaft turn the way the camera should turn <b>right</b> (seen from behind the robot)? If not: <button data-sv="setup_flip_pan">Other way</button><br>
+          <button data-sv="setup_show_up">Show UP</button> Did the upper shaft turn the way that <b>lifts</b> the camera? If not: <button data-sv="setup_flip_tilt">Other way</button></li>
+        <li><button data-sv="setup_middle">Centre again</button> Push the horns back on: the <b>lower</b> one with the camera looking straight to the <b>front</b>, the <b>upper</b> one with the camera at its <b>lowest safe point</b> (the mark: lower would pull the cable). Screw them in. Then <button data-sv="setup_done" class="primary">Done: save front + mark</button></li>
+        <li><b>Straight ahead:</b> <button data-sv="level_up">▲ 5°</button> <button data-sv="level_down">▼ 5°</button> until the camera looks straight ahead (0 = the mark itself).</li>
+      </ol>
+      <h3>Fine-tune and test</h3>
       <div class="row wrap testbtns">
-        <button data-sv="wiggle">Wiggle both</button>
-        <button data-sv="left">◀ Nudge left</button>
-        <button data-sv="right">Nudge right ▶</button>
-        <button data-sv="turn">Turn once (calibrate)</button>
-        <button data-sv="front">Face the front</button>
-        <button data-sv="level">Tilt: ahead</button>
-        <button data-sv="down">Tilt: floor</button>
+        <button data-sv="centre_left">◀ Front a bit left</button>
+        <button data-sv="centre_right">Front a bit right ▶</button>
+        <button data-sv="mark_up">Mark 2° up</button>
+        <button data-sv="mark_down" title="Only if the cable still has room">Mark 2° down</button>
+      </div>
+      <div class="row wrap testbtns">
+        <button data-sv="look_left">Look left</button>
+        <button data-sv="front">Front</button>
+        <button data-sv="look_right">Look right</button>
+        <button data-sv="look_up">Look up</button>
+        <button data-sv="look_level">Straight ahead</button>
+        <button data-sv="wiggle">Wiggle</button>
+        <button data-sv="relax">Relax</button>
       </div>
       <p id="svres" class="note"></p>
-      <p class="hint"><b>Servos:</b> set up for Tower Pro micro servos: SG90 (180°) for the camera angle and the SG90 / MG90S 360° for turning. Orange wire = signal, red = +5 V, brown = minus.<br><b>Wiring:</b> 360° servo signal → GPIO12 (pin 32), 180° servo signal → GPIO13 (pin 33). Power both servos from their <b>own 5–6 V supply</b>, and join its minus to a Pi GND (pin 34). Never from the Pi's 5 V pin. <b>Calibrate:</b> press "Turn once". If it stops short of one full turn, make the seconds bigger; if it goes past, smaller. Use the nudge buttons until the camera looks straight ahead (that becomes the front).</p>
+      <details class="more"><summary>Limits and options</summary>
+        <div class="formgrid">
+          <label>Servos on <select id="sv-driver"><option value="mega">Arduino Mega (D30 / D31)</option><option value="pi">Pi GPIO 12 / 13 (old)</option></select></label>
+          <label>Lower servo (left / right) <select id="sv-pan"><option value="180">SG90 180°</option><option value="none">not fitted</option></select></label>
+          <label>Upper servo (up / down) <select id="sv-tilt"><option value="180">SG90 180°</option><option value="none">not fitted</option></select></label>
+          <label>Left / right as far as (° each way) <input id="sv-pan_limit" type="number" min="0" max="90"></label>
+          <label>Up from the mark, at most (°) <input id="sv-tilt_range" type="number" min="0" max="90"></label>
+          <label>Servo speed (° per second) <input id="sv-servo_speed" type="number" min="20" max="600"></label>
+          <label>Floor photo (° above the mark) <input id="sv-look_floor" type="number" min="0" max="90"></label>
+          <label class="checkline"><input type="checkbox" id="sv-body_turn"> <span>Look around: also turn the robot on the spot to see behind</span></label>
+          <label class="checkline"><input type="checkbox" id="sv-ai"> <span>Describe the photos with the vision AI (when online)</span></label>
+        </div>
+        <div class="row wrap" style="margin-top:10px"><span class="spacer"></span><button id="svsave" class="primary">Save</button></div>
+        <p class="hint">If a servo buzzes at the end of its travel, make that limit 5–10° smaller.</p>
+      </details>
+    </div>
+    <div class="card wide" id="set-life">
+      <h2><i data-icon="people"></i> Behaviour (what Brightly does by itself)</h2>
+      <div id="lifestatus" class="statusbox">…</div>
+      <div class="lifegrid">
+        <div>
+          <label class="radio"><input type="checkbox" id="lf-enabled"><span><b>Alive</b><small>Watches with the camera, looks around and at people, greets them. Off = it only answers.</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-look_at_people"><span><b>Look at people (face contact)</b><small>The head follows the person it talks to.</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-greet"><span><b>Say hello and offer help</b><small>"Hi, hello there! Do you require any help?" Known people by name. (Also see People: greet known / new faces.)</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-auto_move"><span><b>Moves by itself</b><small>After the hello it comes closer for a few seconds; follows people who say "follow me"; goes back to its spot. <b>Test with the wheels lifted first.</b></small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-look_behind"><span><b>Look behind now and then</b><small>Turns on the spot while nobody is around (only when it moves by itself).</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-lively"><span><b>Lively</b><small>Glances, curious looks at movement, nods while talking.</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-chatty"><span><b>Small talk when bored</b><small>A short remark when nobody came for a long time (at most every 30 minutes).</small></span></label>
+        </div>
+        <div>
+          <div class="formgrid one">
+            <label>Wait for interest after the hello (s) <input id="lf-interest_s" type="number" min="2" max="60"></label>
+            <label>Follow distance (cm) <input id="lf-follow_cm" type="number" min="50" max="300" step="10"></label>
+            <label>Top speed when moving by itself (1–9) <input id="lf-max_speed" type="number" min="1" max="9"></label>
+            <label>Never further from its spot than (m) <input id="lf-max_wander_m" type="number" min="0.5" max="30" step="0.5"></label>
+            <label>Camera view across (°) <input id="lf-hfov" type="number" min="30" max="160"></label>
+          </div>
+          <div class="row wrap" style="margin-top:10px"><button id="lfsave" class="primary">Save numbers</button></div>
+          <h3>Its spot</h3>
+          <div class="row wrap"><button data-lf="set_station">This is its spot</button><button data-lf="go_back">Go back to its spot</button><button data-lf="stop">Stop moving by itself (20 s)</button></div>
+          <p id="lfres" class="note"></p>
+          <p class="hint">Say to it: <b>"follow me"</b>, <b>"stop following"</b>, <b>"go back to your spot"</b>, <b>"this is your spot"</b>, <b>"stay here"</b>, <b>"look at me"</b>.</p>
+        </div>
+      </div>
     </div>
     <div class="card" id="set-mic">
       <h2><i data-icon="mic"></i> Robot's own microphone</h2>
@@ -575,6 +623,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.5"></script>
+<script type="module" src="/static/app.js?v=5.6"></script>
 </body>
 </html>

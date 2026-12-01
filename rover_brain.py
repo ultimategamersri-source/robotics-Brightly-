@@ -2580,6 +2580,9 @@ def _life_action(action, data=None):
         return (True, 'This is its spot now.') if _LIFE.set_station() else (False, 'no position on the map')
     if action == 'go_back':
         return True, _LIFE.command('go_back', 'operator') or 'ok'
+    if action == 'forget_recent':
+        _LIFE.forget_recent()
+        return True, 'It may greet everyone again now.'
     if action == 'stop':
         _LIFE.stop_moving()
         _LIFE.operator_took_over('console stop')

@@ -81,7 +81,7 @@ function route() {
   $('pagetitle').textContent = PAGES[p][0]; $('pagesub').textContent = PAGES[p][1];
   if (prev === 'map' && p !== 'map' && mapApi) mapApi.hide();
   if (p === 'map') { if (!mapApi) mapApi = initMap({ api, toast, esc, $, dur }); mapApi.show(); }
-  if (p === 'home') { loadProfile(); renderActivity(true); }
+  if (p === 'home') { loadProfile(); renderActivity(true); setTimeout(pollLife, 60); }   // later: pollLife's timer is declared below
   setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
@@ -283,7 +283,7 @@ async function pollBusy() {
   BUSY = b; setFace();
   busyTimer = setTimeout(pollBusy, chatOpen() || page === 'home' ? 500 : 2500);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pollBusy(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollBusy(); setTimeout(pollLife, 60); } });
 function setFace() {
   const b = BUSY;
   let st = 'idle';
@@ -1075,15 +1075,12 @@ $('cday').onchange = () => { $('convlist').dataset.done = ''; loadConvs($('cday'
 $('csearch').oninput = renderConvs; $('chelp').onchange = renderConvs;
 
 // ═════════ settings ═════════
-// GPIO number -> header pin (14/15 are the GPS, 2/3 I2C: avoid those)
-const HEADER = { 2: 3, 3: 5, 4: 7, 5: 29, 6: 31, 7: 26, 8: 24, 9: 21, 10: 19, 11: 23, 12: 32, 13: 33, 14: 8, 15: 10, 16: 36, 17: 11, 18: 12, 19: 35, 20: 38, 21: 40, 22: 15, 23: 16, 24: 18, 25: 22, 26: 37, 27: 13 };
-for (const id of ['sv-pan_pin', 'sv-tilt_pin']) $(id).innerHTML = Object.entries(HEADER).map(([g, h]) => `<option value="${g}">GPIO${g} (pin ${h})${{ 12: ' · default pan', 13: ' · default tilt', 14: ' · GPS!', 15: ' · GPS!' }[g] || ''}</option>`).join('');
 const VOICE_WORDS = {
   loaded: ['ok', 'Natural voice ready, kept loaded (fast).'], 'per-reply': ['ok', 'Natural voice works, but starts a new Piper for every reply (a bit slower).'],
   starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used for now (it tries again every 2 minutes).'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
 };
 async function loadSettings() {
-  const [s, v, sc, pe] = await Promise.all([api('state'), api('voices'), api('scan'), api('people')]);
+  const [s, v, sc, pe, lf] = await Promise.all([api('state'), api('voices'), api('scan'), api('people'), api('life')]);
   if (s.ok === false) return toast(s.error, true);
   document.querySelectorAll('input[name=voice]').forEach((r) => (r.checked = r.value === s.voice_engine));
   document.querySelectorAll('input[name=rmic]').forEach((r) => (r.checked = r.value === (s.robot_mic || 'off')));
@@ -1108,10 +1105,34 @@ async function loadSettings() {
   $('peoplestatus').className = 'statusbox ' + (ps.ready ? 'ok' : 'warn');
   $('peoplestatus').innerHTML = ps.ready ? `<b class="ok">Face recognition ready</b> · ${ps.people} ${ps.people === 1 ? 'person' : 'people'} known · OpenCV ${esc(ps.opencv || '')}` : `<b class="warn">Not ready.</b> ${faceProblem(ps)}`;
   // servos
-  const cfg = sc.rig?.settings || {};
-  for (const k of ['pan', 'tilt', 'pan_pin', 'tilt_pin', 'turn_s', 'speed', 'steps', 'tilt_level', 'tilt_down']) if (cfg[k] !== undefined) $('sv-' + k).value = cfg[k];
-  $('sv-flip').checked = !!cfg.flip; $('sv-ai').checked = cfg.ai !== false;
+  const cfg = sc.rig?.settings || s.scan || {};
+  for (const k of SV_FIELDS) if (cfg[k] !== undefined) $('sv-' + k).value = cfg[k];
+  $('sv-body_turn').checked = cfg.body_turn !== false; $('sv-ai').checked = cfg.ai !== false;
   renderServoStatus(sc);
+  // behaviour
+  const L = s.life || {};
+  for (const k of LF_CHECKS) $('lf-' + k).checked = !!L[k];
+  for (const k of LF_NUMS) if (L[k] !== undefined) $('lf-' + k).value = L[k];
+  renderLifeStatus(lf);
+}
+const SV_FIELDS = ['driver', 'pan', 'tilt', 'pan_limit', 'tilt_range', 'servo_speed', 'look_floor'];
+const LF_CHECKS = ['enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'];
+const LF_NUMS = ['interest_s', 'follow_cm', 'max_speed', 'max_wander_m', 'hfov'];
+const LIFE_WORDS = { off: 'Switched off', idle: 'Watching for people', greet: 'Saying hello', offer: 'Offering help', engaged: 'Helping someone',
+  follow: 'Following someone', return: 'Going back to its spot', crisis: 'Crisis: looking for people', guiding: 'Guiding on the map',
+  scan: 'Looking around', manual: 'The operator is driving' };
+function renderLifeStatus(lf) {
+  const el = $('lifestatus');
+  if (!lf || lf.running === false) { el.className = 'statusbox warn'; el.innerHTML = `<b class="warn">Not running.</b> ${esc(lf?.error || 'Start the robot with start_rover.sh')}`; return; }
+  const per = lf.perception || {};
+  const seeing = per.running ? `sees with ${[per.coral ? 'the Coral (people)' : '', per.faces ? 'faces' : ''].filter(Boolean).join(' + ') || '?'}, ${per.fps || 0} pictures/s` : `<span class="warn">not seeing: ${esc(per.error || 'starting')}</span>`;
+  const bad = lf.error || (per.wanted && !per.running);
+  el.className = 'statusbox ' + (bad ? 'warn' : 'ok');
+  el.innerHTML = `<b class="${bad ? 'warn' : 'ok'}">${esc(LIFE_WORDS[lf.state] || lf.state)}</b> · ${esc(lf.msg || '')}<br>${seeing}` +
+    ` · ${(per.people || []).filter((p) => p.confirmed).length} people in view` +
+    (lf.auto_move ? (lf.can_move ? ' · may move by itself' : ` · moving paused: ${esc(lf.why_not || '')}`) : ' · does not move by itself') +
+    (lf.station ? ` · its spot ${lf.from_station_m < 0.4 ? '(here)' : `${lf.from_station_m} m away`}` : '') +
+    (per.error && per.running ? `<p class="hint">${esc(per.error)}</p>` : '') + (lf.error ? `<p class="problem">⚠ ${esc(lf.error)}</p>` : '');
 }
 function renderVoiceStatus(vs, engine) {
   if (!vs) { $('voicestatus').className = 'statusbox warn'; $('voicestatus').innerHTML = '<b class="warn">The brain is not running</b>, so the voice can\'t be checked.'; return; }
@@ -1121,8 +1142,11 @@ function renderVoiceStatus(vs, engine) {
 }
 function renderServoStatus(sc) {
   const rig = sc.rig || {};
+  const h = rig.head;
   $('servostatus').className = 'statusbox ' + (rig.ok === false ? 'warn' : 'ok');
-  $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.text || 'unknown')}</b>${sc.running === false ? ' · <span class="muted">tests need the brain running (start_rover.sh)</span>' : ''}${sc.busy ? ' · scanning now' : ''}`;
+  $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.ok === false ? (rig.error || rig.text || 'not ready') : rig.text || 'ready')}</b>` +
+    (h ? ` · now: ${h.pan > 0 ? 'right' : h.pan < 0 ? 'left' : 'front'} ${Math.abs(h.pan)}°, up ${h.tilt}° above the mark${h.on ? '' : ' (relaxed)'}` : '') +
+    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
 }
 $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
@@ -1145,20 +1169,61 @@ $('cscan').onchange = () => saveSetting({ crisis_scan: $('cscan').checked });
 $('cscansave').onclick = async () => { const r = await saveSetting({ crisis_scan_s: +$('cscans').value }); if (r) $('cscans').value = r.crisis_scan_s; };
 $('sesssave').onclick = async () => { const r = await saveSetting({ session_timeout_s: Math.round(+$('sesstimeout').value * 60) }); if (r) $('sesstimeout').value = Math.round(r.session_timeout_s / 60); };
 function servoForm() {
-  const o = {}; for (const k of ['pan', 'tilt']) o[k] = $('sv-' + k).value;
-  for (const k of ['pan_pin', 'tilt_pin', 'turn_s', 'speed', 'steps', 'tilt_level', 'tilt_down']) o[k] = +$('sv-' + k).value;
-  o.flip = $('sv-flip').checked; o.ai = $('sv-ai').checked; return o;
+  const o = {}; for (const k of ['driver', 'pan', 'tilt']) o[k] = $('sv-' + k).value;
+  for (const k of ['pan_limit', 'tilt_range', 'servo_speed', 'look_floor']) o[k] = +$('sv-' + k).value;
+  o.body_turn = $('sv-body_turn').checked; o.ai = $('sv-ai').checked; return o;
 }
 $('svsave').onclick = async () => { const r = await saveSetting({ scan: servoForm() }, 'Servo settings saved'); if (r) renderServoStatus(await api('scan')); };
 document.querySelectorAll('[data-sv]').forEach((b) => (b.onclick = async () => {
-  const saved = await api('state', { scan: servoForm() });          // test with what is on screen
-  if (saved.ok === false) return toast(saved.error, true);
   $('svres').textContent = 'Moving…'; b.disabled = true;
   const r = await api('scan', { action: 'test', test: b.dataset.sv });
   b.disabled = false;
   $('svres').textContent = r.ok === false ? '✗ ' + (r.error || 'failed') : '✓ ' + r.message;
   renderServoStatus(await api('scan'));
 }));
+
+// behaviour (the life engine)
+LF_CHECKS.forEach((k) => ($('lf-' + k).onchange = async () => {
+  if (k === 'auto_move' && $('lf-auto_move').checked && !confirm('Brightly will drive by itself (come closer after a hello, follow people, go back to its spot).\n\nTry it with the wheels lifted first. Switch it on?')) { $('lf-auto_move').checked = false; return; }
+  const r = await saveSetting({ life: { [k]: $('lf-' + k).checked } }, 'Saved');
+  if (r) renderLifeStatus(await api('life'));
+}));
+$('lfsave').onclick = async () => {
+  const o = {}; for (const k of LF_NUMS) o[k] = +$('lf-' + k).value;
+  const r = await saveSetting({ life: o }, 'Behaviour saved');
+  if (r) for (const k of LF_NUMS) $('lf-' + k).value = r.life[k];
+};
+document.querySelectorAll('[data-lf]').forEach((b) => (b.onclick = async () => {
+  const r = await api('life', { action: b.dataset.lf });
+  $('lfres').textContent = r.ok === false ? '✗ ' + (r.error || 'failed') : '✓ ' + r.message;
+  renderLifeStatus(await api('life'));
+}));
+
+// dashboard: what Brightly is doing + boxes around the people it sees (on the live camera)
+let lifeTimer = null;
+async function pollLife() {
+  clearTimeout(lifeTimer);
+  if (page !== 'home' || document.hidden) return;
+  const lf = await api('life');
+  drawLife(lf);
+  lifeTimer = setTimeout(pollLife, 350);
+}
+function drawLife(lf) {
+  const tag = $('lifetag'), svg = $('homeboxes'), img = $('homecam');
+  if (!lf || lf.running === false || lf.state === 'off') { tag.hidden = true; svg.innerHTML = ''; return; }
+  tag.hidden = false;
+  tag.textContent = (LIFE_WORDS[lf.state] || lf.state) + (lf.mood ? ` · ${lf.mood}` : '');
+  const box = svg.getBoundingClientRect(), W = box.width, H = box.height;
+  const iw = img.naturalWidth || 640, ih = img.naturalHeight || 480;
+  const sc = Math.max(W / iw, H / ih), dw = iw * sc, dh = ih * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;   // object-fit: cover
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const tid = lf.target?.id;
+  svg.innerHTML = ((lf.perception || {}).people || []).filter((p) => p.seen_ago < 0.8).map((p) => {
+    const b = p.face && p.kind !== 'person' ? p.face : p.box, x = ox + b[0] * dw, y = oy + b[1] * dh, w = b[2] * dw, h = b[3] * dh;
+    const label = `${p.name || (p.kind === 'face' ? 'face' : 'person')}${p.dist ? ' · ' + p.dist + ' m' : ''}${p.looking > 0 ? ' · looking' : ''}`;
+    return `<g class="${p.id === tid ? 'tgt' : ''}${p.confirmed ? '' : ' new'}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + 4}" y="${Math.max(14, y - 6)}">${esc(label)}</text></g>`;
+  }).join('');
+}
 
 // ═════════ checks & help ═════════
 let CHECKS = [], RESULTS = {};
