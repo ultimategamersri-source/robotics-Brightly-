@@ -1,52 +1,46 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-12-01: **moving to an Arduino Mega 2560** (same pin numbers, Mega pin map below), no ESP32; OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
+Updated 2026-12-01 (later): **sketch v4.0**: new ultrasonic pins (front D3/D4, left D22/D23, right D11/D12), the camera servos on the Mega (D30 / D31) with a set-up wizard (§10). Earlier: **moving to an Arduino Mega 2560** (same pin numbers, Mega pin map below), no ESP32; OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
 **This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Mega 2560 (KK's board since 2026-12-01, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` v3.3)
+### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.0**)
 
-**Moving from the Uno:** move every wire to the **same pin number** on the Mega (D2 → D2, D5 → D5, …,
-5V → 5V, GND → GND), upload sketch v3.3 (STARTUP_PROCEDURE §3, board **Mega 2560**). Nothing else
-changes. The extra pins are for new parts:
+Sketch v4.0 is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
 
 | Pin | Used for |
 |---|---|
 | D0, D1 | USB serial to the Pi (never use) |
-| D2–D13 | **exactly as on the Uno** (motors + 3 ultrasonic sensors, table below) |
-| A0 | planned: battery voltage divider (§6) |
-| A1 | planned: MQ-135 smoke/gas analog out (§8) |
-| D18, D19 | planned: left / right wheel encoders (interrupt pins, §9) |
-| D20 (SDA), D21 (SCL) | planned: MPU6050 tilt / crash sensor (§7). **Not A4/A5 on the Mega.** |
-| D22 | planned: DHT22 temperature / humidity data (§8) |
-| D24 (TRIG), D25 (ECHO) | planned: rear ultrasonic (protects reversing) |
-| D30, D31 | possible later: the camera servos on the Mega instead of the Pi (no jitter); now they stay on the Pi (§10) |
-| 5V, GND | the ultrasonic sensors (and the 5 V sensors above) |
-
-### Arduino Uno (old board, sketch `firmware/rover_motor` v3; pins also used on the Mega)
-
-| Pin | Used for |
-|---|---|
-| D0, D1 | USB serial to the Pi (never use) |
-| D2 | Front ultrasonic TRIG |
-| D3 | Front ultrasonic ECHO |
-| D4 | Left ultrasonic TRIG |
+| D3 | Front (middle) ultrasonic TRIG |
+| D4 | Front (middle) ultrasonic ECHO |
 | D5 | L298N ENA (left speed, PWM) |
 | D6 | L298N IN1 |
 | D7 | L298N IN2 |
 | D8 | L298N IN3 |
 | D9 | L298N IN4 |
 | D10 | L298N ENB (right speed, PWM) |
-| D11 | Left ultrasonic ECHO |
-| D12 | Right ultrasonic TRIG |
-| D13 | Right ultrasonic ECHO |
-| A0 | free, planned: battery voltage divider |
-| A1, A2, A3 | free |
-| A4 (SDA), A5 (SCL) | free, planned: I2C (MPU6050 tilt sensor, PCA9685 servo board) |
-| 5V, GND | the three ultrasonic sensors |
+| D11 | Right ultrasonic TRIG |
+| D12 | Right ultrasonic ECHO |
+| D22 | Left ultrasonic TRIG |
+| D23 | Left ultrasonic ECHO |
+| **D30** | **Lower camera servo (pan, left/right)** signal (orange wire) |
+| **D31** | **Upper camera servo (tilt, up/down, the camera)** signal (orange wire) |
+| 5V, GND | the three ultrasonic sensors (VCC / GND). A GND also for the servo supply's minus |
+| D2, D13 | free |
+| A0 | planned: battery voltage divider (§6) |
+| A1 | planned: MQ-135 smoke/gas analog out (§8) |
+| D18, D19 | planned: left / right wheel encoders (interrupt pins, §9) |
+| D20 (SDA), D21 (SCL) | planned: MPU6050 tilt / crash sensor (§7). **Not A4/A5 on the Mega.** (The OLED is on the Pi.) |
+| D24 (TRIG), D25 (ECHO) | planned: rear ultrasonic (protects reversing) |
+| D26 | planned: DHT22 temperature / humidity data (§8) |
+
+Tip: the Mega's double header (D22–D53) has two **5V** pins at the D22 end and two **GND** pins at the D52 end.
+
+**Old board (Uno, sketch v3.3):** sensors were on D2/D3 (front), D4/D11 (left), D12/D13 (right); the
+camera servos can't go on an Uno (its Servo library breaks PWM on D10 = ENB).
 
 ### Raspberry Pi 4
 
@@ -60,9 +54,7 @@ changes. The extra pins are for new parts:
 | Header pin 6 (GND) | GPS GND |
 | Header pin 8 (GPIO14 TXD) | GPS RX (optional) |
 | Header pin 10 (GPIO15 RXD) | GPS TX |
-| Header pin 32 (GPIO12) | 360° pan servo signal (camera servos) |
-| Header pin 33 (GPIO13) | 180° tilt servo signal (camera servos) |
-| Header pin 34 (GND) | servo supply minus (common ground) |
+| Header pins 32 / 33 (GPIO12/13) | free (the camera servos used to go here; now they are on the Mega D30/D31) |
 | Header pin 3 (GPIO2 SDA) | OLED face SDA (I2C) |
 | Header pin 5 (GPIO3 SCL) | OLED face SCL (I2C) |
 | Header pin 17 (3.3 V) | OLED face VCC |
@@ -81,13 +73,13 @@ That's why the ultrasonic sensors go on the Arduino.
 (normal 25 cm in front, 15 cm on the corners; change it on Drive), refuses to drive into it, and sends distances to the Pi 4 times a second.
 Guiding waits ("Excuse me, please let me pass") and continues when the way is clear.
 
-**Connect** (each sensor: VCC → Arduino 5V, GND → GND):
-* FRONT, in the middle, facing straight ahead: TRIG → D2, ECHO → D3
-* LEFT, on the front-left corner, turned about 30° outward: TRIG → D4, ECHO → D11
-* RIGHT, on the front-right corner, turned about 30° outward: TRIG → D12, ECHO → D13
+**Connect** (each sensor: VCC → Arduino 5V, GND → GND; Mega, sketch v4.0):
+* FRONT, in the middle, facing straight ahead: TRIG → **D3**, ECHO → **D4**
+* LEFT, on the front-left corner, turned about 30° outward: TRIG → **D22**, ECHO → **D23**
+* RIGHT, on the front-right corner, turned about 30° outward: TRIG → **D11**, ECHO → **D12**
 * Mount them about 10-20 cm above the floor, not pointing at the floor or the robot's own wheels.
 
-**Switch on:** flash `firmware/rover_motor/rover_motor.ino` (v3) with the Arduino IDE (Board: Uno).
+**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.0) to the Mega (STARTUP_PROCEDURE §3).
 
 **Test:**
 1. Serial Monitor (9600, "No line ending"): you see `D -1 -1 -1` lines (-1 = nothing within 4 m).
@@ -141,55 +133,53 @@ Arduino GND joined). 13 V on the battery gives about 3.2 V on A0 (safe).
 **Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND. **Mega: SDA → D20, SCL → D21** (Uno: A4 / A5).
 
 ## 8. DHT22 temperature/humidity, MQ-135 smoke/gas (Sriram's, software not yet)
-Telemetry for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D22** (10 kΩ pull-up to 5V if
+Telemetry for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D26** (10 kΩ pull-up to 5V if
 it's a bare sensor), MQ-135 analog out → **A1**, VCC 5V (it needs 1-2 days of first power-on to settle and
 gives only relative values, not real ppm).
 
 ## 9. Wheel encoders (future)
-**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins; the front sensor stays on D2/D3).
+**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins).
 Needs a sketch update when they arrive.
 
-## 10. Camera servos: look around (Have: Tower Pro SG90 + Tower Pro 360°, software ready, not wired yet)
-**What it does:** a **360° continuous** servo turns the camera round (pan), a **180°** servo tilts
-it (straight ahead / floor). "Look around" takes 8 photos round the robot + one of the floor,
-finds things and people in them, and the vision AI describes the place out loud.
+## 10. Camera servos: the head (Have: 2x Tower Pro SG90 180°, software ready)
+**What it does:** the **lower** servo turns the camera left/right (pan), the **upper** servo tips it
+up/down (tilt). The camera sits on the upper one. Brightly uses them to look around, to look at people
+(face contact) and to follow them with its eyes; "look around" takes photos left → right (and behind, by
+turning on the spot) and describes the place.
 
-**KK's servos:** Tower Pro micro servos: **SG90 (180°)** for the camera angle (tilt) and the **Tower Pro
-360° micro servo** (SG90-360 / MG90S-360) for turning. The software is set up for them (180°: 0.5–2.4 ms;
-360°: 1.5 ms = stop). Micro servos are light: keep the camera + mount small, about 20–30 g at most.
-Each pulls up to ~0.7 A when it starts or is blocked, so 4×AA (or a 5 V 2 A buck) is enough for both.
-
-**How they sit:** the **360° servo is at the bottom** (fixed to the robot, turns everything above it round);
-the **180° servo is on top of it** and the **camera is on the 180° servo** (it tips the camera up/down:
-straight ahead or the floor).
+**Limits (to protect the camera cable), checked by the Arduino itself:**
+* pan: at most **90° left or right** of the front (the front = where the camera looked when you fitted the horn)
+* tilt: **never below the mark** (the lowest safe point you chose), at most **90° up** from it
+* A person beyond 90° to the side: the whole robot turns (only when "Moves by itself" is on).
 
 **Connect** (Tower Pro wires: **brown** = minus, **red** = +5 V, **orange** = signal):
-* 360° servo signal → Pi **header pin 32 (GPIO12)**
-* 180° servo signal → Pi **header pin 33 (GPIO13)**
-* Both servos' red + black → their **own 5–6 V supply**: 4×AA batteries, or a 5 V buck converter
-  from the 12 V battery. **Never** from the Pi's 5 V pins (a servo pulls up to 1 A when it starts:
-  the Pi would reset).
-* Join the supply's **minus** to a Pi GND, **header pin 34** (common ground, or the signal doesn't work).
-* Not on the Uno: its Servo library breaks PWM on pin 10, which is ENB (right wheels). The **Mega** doesn't
-  have that problem (pins D30/D31 are kept free for it), but the software drives them from the Pi for now.
+* lower servo (pan) orange → Mega **D30**
+* upper servo (tilt) orange → Mega **D31**
+* both red + brown → their **own 5–6 V supply**: a 5 V buck converter from the 12 V battery (e.g. LM2596 /
+  XL4015 set to 5.0–5.5 V) or a 4×AA box. **Never** from the Mega's or the Pi's 5V pin (an SG90 pulls up to
+  ~0.7 A when it starts: the board would reset).
+* that supply's **minus** also → a Mega **GND** (common ground, or the signal doesn't work)
+* Keep the camera + bracket light (20–30 g): SG90s are small.
 
-**Switch on (once, on the Pi):** `sudo apt install -y python3-gpiozero python3-lgpio`, restart the
-robot. Settings → Camera servos: types 360° / 180°, pins GPIO12 / GPIO13 (the defaults), Save.
+**Software:** upload sketch v4.0 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
+**off** after every start until the set-up is done, so nothing moves by surprise.
 
-**Calibrate (once):**
-1. Settings → Camera servos → **Wiggle both**: both move a little, then stop.
-2. **Turn once (calibrate)**: the camera should turn exactly one full turn. Stops short → make
-   "Seconds for one full turn" bigger; goes past → smaller. Save, try again until it ends at the front.
-3. **◀ Nudge left / Nudge right ▶** until the camera looks straight ahead: that is now the front.
-4. **Tilt: ahead / Tilt: floor**: change the two tilt angles until "ahead" is level and "floor"
-   sees the floor in front of the wheels. Turns the wrong way → tick "Turns the wrong way".
+**Set up once** (console → Settings → Camera servos):
+1. **Horns off**: unscrew the plastic arm of both servos and pull it off the shaft (the camera is loose, its
+   cable can't be pulled).
+2. **Centre both**: both shafts go to their middle (90°).
+3. Tape a little pointer on each shaft. **Show RIGHT**: the lower shaft turns 30° and back. Is that the way the
+   camera should turn right (seen from behind the robot)? If not, **Other way**. **Show UP** for the upper one
+   (the way that lifts the camera), **Other way** if not.
+4. **Centre again**, push the horns back on: the lower one with the camera looking straight to the **front**,
+   the upper one with the camera at its **lowest safe point** (the mark). Screw them in. **Done: save front + mark**.
+5. **Straight ahead**: ▲ 5° / ▼ 5° until the camera looks straight ahead.
+Fine-tune: "Front a bit left/right", "Mark 2° up/down" (only down if the cable has room). Then test: Look
+left / right / up / straight ahead, Wiggle. A servo that buzzes at the end: make its limit 5–10° smaller
+(Limits and options).
 
-**Test:** Look around page → **Look around now** (or say "Rover, look around"). On the Pi without
-the console: `python3 ~/brightly_scan.py wiggle` (also `turn`, `left`, `right`, `front`, `down`, `level`).
-The 360° servo is timed (it has no position sensor), so it can drift a little: nudge it back.
-
-**Later, more servos:** a PCA9685 servo board on the Pi's I2C pins (3 = SDA, 5 = SCL) with its own
-5–6 V supply drives up to 16 servos without jitter.
+**Test:** Look around page → **Look around now** (or say "Rover, look around"). Dashboard: the camera picture
+shows a box around each person it sees (yellow = the one it pays attention to).
 
 ## 10b. Face recognition (software ready, needs two downloads once)
 **What it does:** remembers people who agree, greets them by name ("Ah, Raj! How good to see you
