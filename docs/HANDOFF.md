@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-01, end of session 9. This file is the single source of truth for continuing the
+Updated 2026-12-01, end of session 9 (part 2: Brightly comes alive). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -84,18 +84,18 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   (KK's motors failed when it was down to 9 V; charged to 12.5 V they work).
 * **Motor pins (real wiring, KK confirmed):** ENA 5, IN1 6, IN2 7, IN3 8, IN4 9, ENB 10.
   All four directions worked with sketch v2 (session 3).
-* **3x HC-SR04 ultrasonic** (sketch v3 flashed, wired, **working**: KK 2026-11-30):
-  FRONT TRIG D2 / ECHO D3, LEFT TRIG D4 / ECHO D11, RIGHT TRIG D12 / ECHO D13, VCC 5 V, GND.
-* **Servos (KK has them, not wired yet): Tower Pro** micro servos: a **360° continuous** one (pan: turns the camera
-  round) and one **180°** servo (tilt). Plan (implemented in software, see §6):
-  360 signal → **GPIO12 (header pin 32)**, 180 signal → **GPIO13 (pin 33)**, both powered from
-  their **own 5–6 V supply** (4xAA or a 5 V buck converter off the 12 V battery), supply minus
-  joined to a Pi GND (pin 34). **Never** from the Pi's 5 V pin. Driven by gpiozero software PWM
-  from the Pi (not the Uno: the Servo library would break PWM on pin 10 = ENB).
-  **Order (KK asked):** the 360° servo is at the bottom, the 180° servo sits on top of it, the camera is on
-  the 180° servo.
-* **OLED face (KK is adding one, session 9):** 128×64 I2C SSD1306 (or SH1106) on the Pi: VCC pin 17
-  (3.3 V), GND pin 9, SDA pin 3 (GPIO2), SCL pin 5 (GPIO3). Needs I2C on + `python3-smbus i2c-tools python3-pil`.
+* **3x HC-SR04 ultrasonic** (working since 2026-11-30). **KK re-wired them (session 9) for tidier wiring:**
+  FRONT (middle) TRIG **D3** / ECHO **D4**, LEFT TRIG **D22** / ECHO **D23**, RIGHT TRIG **D11** / ECHO **D12**,
+  VCC 5 V, GND. Sketch **v4.0** has these pins (Mega only).
+* **Camera servos: 2x Tower Pro SG90 180°** (KK, session 9: "both are SG90, so 180"; there is NO 360° one).
+  Since session 9 on the **Mega**: lower (pan) signal **D30**, upper (tilt, camera) signal **D31**, power from their
+  **own 5–6 V supply** (buck converter / 4xAA), its minus to a Mega GND. KK's rules (built in, enforced by the
+  Arduino): pan **±90° around the front** (centre = where the camera faced when the horn was fitted), tilt **only
+  up from the mark** (the lowest point; lower rips the camera cable), at most 90°. A person beyond ±90°: the body
+  turns. Set-up wizard in Settings → Camera servos. Not wired/tested on the real robot yet.
+  **Order:** the lower servo (pan) at the bottom, the upper servo (tilt) on top of it, the camera on the upper one.
+* **OLED face (session 9): works on the Pi** (KK first had SDA/SCL on the Arduino; moved to the Pi's pins 3/5).
+  128×64 I2C SSD1306 (or SH1106): VCC pin 17 (3.3 V), GND pin 9, SDA pin 3 (GPIO2), SCL pin 5 (GPIO3).
 * **Tablet** (Samsung, Chrome) on the robot = the robot's ears (page `/ears`).
 * **Not present yet:** GPS module (planned on UART GPIO14/15), wheel encoders, battery-voltage
   sensor, a microphone on the Pi.
@@ -156,9 +156,24 @@ Session (short-term) memory: last turns, cleared after `session_timeout_s` quiet
 Long-term memory: facts in brightly_state; pinned ones always in the prompt, others by relevance.
 
 **Arduino link** (`SerialLink` in rover_brain): reader thread, keeps replies, parses `D f l r`
-distance lines, OBSTACLE / BLOCKED messages, reconnects to the same port, sends `?` after opening.
-Sketch v3 commands: `F B L R S`, `1-9` speed, `K` keep-alive, `?` status, `T` wheel test,
-`+`/`-` obstacle guard on/off. Watchdog stops after 0.8 s without commands.
+distance lines, OBSTACLE / BLOCKED messages, `SV pan tilt on` servo reports, reconnects to the same port
+(`ROVER_SERIAL`, KK: /dev/ttyUSB0), sends `?` after opening; after every READY it re-sends the collision
+distances (Z) and the servo set-up (Y). Sketch v4.0 commands: `F B L R S`, `1-9` speed, `K` keep-alive, `?`
+status, `T` wheel test, `+`/`-` guard, `X` servos relax; with numbers ending in `;` (only digits , -; a letter
+cancels a half command): `Z f,s,r` collision, `M l,r` wheel % (-100..100), `Y centre,limit,dir,mark,dir,range,
+speed[,pan,tilt]` servo set-up, `P deg[,spd]` pan, `U deg[,spd]` tilt above the mark. Watchdog 0.8 s.
+
+**Life engine** (session 9, `brightly_life.py`, started by `_start_life()` in rover_brain when the portal runs):
+tick 10x/s, states off/idle/greet/offer/engaged/follow/return/crisis (+guiding/scan). Gets people from
+`brightly_perception` (worker `perception_worker.py` in the Coral python: Coral SSD people + YuNet faces at 480
+px + motion; tracks in ROOM directions = heading + pan + picture offset), moves the head via `brightly_scan.MegaRig`
+(P/U through SerialLink.send_cmd), the wheels via `SerialLink.wheels` (M), goes back via `brightly_nav.go_pose`.
+Hooks: `handle_instruction` → `_LIFE.on_speech` (customer speech = interest); `_run_instruction` → life voice
+commands before memory/nav/quick commands; `execute_movement(by_person)` + portal `ON_MANUAL` (console arrows) →
+`operator_took_over` (no moving by itself for 20 s; the AI's default `[CMD:NORMAL:S:0]` does NOT count); the old
+`_people_loop` / `_crisis_scan_loop` step aside while the life engine runs; Coral photos for the scan / "what do
+you see" go through the worker (`_detect_files`, `capture_and_detect`: the Coral is held by one process). OLED
+status gets `mood` + `gaze`. Settings `life{...}` (Settings → Behaviour); `auto_move` OFF by default.
 
 **Voice** (rover_brain): Piper kept loaded in the background (`_piper_start`, stderr to
 `/dev/shm/brightly_piper.log`); first chunk up to the first comma; cached stock phrases;
@@ -180,6 +195,10 @@ Thinking beep (`thinking_sound`). Volume via amixer.
   `session {action:clear}`, `map`, `nav {action:go|stop|pose|home|set_home|calibrate_run|calibrate_set}`,
   `checks {id,status,note}`, `voice_test`, `people {action:enroll(name,consent)|add_sample(id)|rename(id,name)|delete(id)|identify}`,
   `help {action:answer|done}` (supervisor call). GET also `conversations?day=`, `help`; status has `help`.
+  Session 9: GET `life` (state, target, station, perception: people with boxes, fps), POST `life {action:
+  set_station|go_back|stop|forget_recent}`; `scan {action:test, test: setup_middle|setup_show_right|setup_show_up|
+  setup_flip_pan|setup_flip_tilt|setup_done|setup_cancel|centre_left|centre_right|mark_up|mark_down|level_up|
+  level_down|look_left|look_right|look_up|look_level|front|wiggle|relax}`; status has `life` (summary).
   `instruct` takes `source` (`portal text|portal voice|portal test|tablet|ears`): the brain notes who said it;
   `say` is noted as the operator's exact words.
   `scan {action:run | test, test:wiggle|left|right|turn|front|level|down|up}`.
@@ -187,9 +206,12 @@ Thinking beep (`thinking_sound`). Volume via amixer.
 **Settings** (`~/brightly_data/settings.json`, all changed via POST /api/state, validated in
 `brightly_state.update`): `power, mode, voice_engine (piper|espeak), voice_model, thinking_sound,
 crisis_scan, crisis_scan_s, session_timeout_s, robot_mic (off|usb|esp32), robot_mic_device,
-tablet_listen, tablet_answer_all, greet_people, greet_strangers, scan{pan '360'|'180'|'none',
-pan_pin 12, tilt '180'|'none', tilt_pin 13, turn_s 2.0, speed 0.4, tilt_level 90, tilt_down 60,
-steps 8, flip false, ai true}`, plus `personas{standby,crisis}`.
+tablet_listen, tablet_answer_all, greet_people, greet_strangers, collision{front,side,range},
+scan{driver 'mega'|'pi', pan '180'|'none', tilt '180'|'none', pan_center 90, pan_limit 90, pan_dir 1, tilt_mark 90,
+tilt_range 90, tilt_dir 1, look_level 0, look_floor 0, servo_speed 180, calibrated false, body_turn true, ai true,
++ old pi-driver keys}, life{enabled, look_at_people, greet, auto_move false, interest_s 5, follow_cm 100,
+max_speed 4, max_wander_m 5, look_behind, lively, chatty, hfov 62, vfov 48}`, plus `personas{standby,crisis}`.
+`~/brightly_data/head.json` = where the head was last (start values for Y).
 
 **Environment variables** used by the code: `BRIGHTLY_DATA, BRIGHTLY_LOG_DIR, BRIGHTLY_STATIC,
 BRIGHTLY_FRAME, BRIGHTLY_MODELS, BRIGHTLY_VOICE, BRIGHTLY_ESPEAK_VOICE, FACES_PYTHON, FACE_MATCH,
@@ -222,10 +244,13 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_talks.py` (session 7) | conversation notes (`~/brightly_data/conversations/<day>.jsonl`, 90 days), who = operator/visitor, `wants_supervisor()`; `python3 brightly_talks.py` prints today | fakes |
 | `brightly_people.py` (new) | people store + face worker client, commands, C-3PO greetings | real photos (Lena) via the fake robot |
 | `faces_worker.py` (new) | OpenCV YuNet 2023mar (needs OpenCV ≥ 4.8) + SFace; JSON lines; match ≥ 0.40 | real photos: same person 0.90–1.0, stranger 0.16 |
-| `brightly_scan.py` (new) | servo rig (gpiozero) + look-around scanner + reports | gpiozero mock pins |
+| `brightly_scan.py` | **MegaRig** (session 9: servos via the Mega, limits, set-up wizard, angle estimate) + old ServoRig (Pi GPIO) + look-around (±90 + body turn to see behind) | fake Mega + fake world |
+| `brightly_life.py` (session 9) | the life engine (behaviour state machine, head/body control, crisis, liveliness, voice commands) | fake world: life_scenarios.py 34/34 |
+| `brightly_perception.py` (session 9) | starts perception_worker, tracks people in room directions, distances, names in the background | fake world |
+| `perception_worker.py` (session 9) | Coral people + YuNet faces (480 px) + motion, JSON lines; `detect` command for photo files; `--fake` | YuNet on photos; **Coral path NOT tested** (no Coral here) |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
-| `firmware/rover_motor/rover_motor.ino` (v3.3) | motors + 3 sonars + guard; Uno or Mega 2560 (same pins); `Z front,side,range;` sets the collision distances live | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
+| `firmware/rover_motor/rover_motor.ino` (**v4.0**) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), now `vision()` + `GeminiProvider.see()` (inline_data images) | 16 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
@@ -454,6 +479,26 @@ for that; KK is adding an **OLED face**: emotions that look good.
 
 ---
 
+## 7f. What session 9 built later (Brightly comes alive)
+
+KK's requests: new sonar pins (front 3/4, left 22/23, right 11/12) "for non-wire mess"; where to connect the servos;
+upper (tilt) only 90° up and never below KK's point (cable!), lower (pan) 90° right/left with the current position
+as the centre; see a human → "hi hello there", offer help ("do you require help"), follow them (KK's answer: follow
+~5 s after the hello; no interest → go back to the initial area, look around, next person, same again); "stop
+following"; face contact (camera follows humans, observing them while talking); crisis: look around, calm people,
+"everything is going to be all right", the right steps; "more sense of living"; explain how it works (to learn).
+KK's answers: both servos SG90 180°; the body turns when the person is out of the head's range; OLED is on the Pi;
+Coral normally plugged in.
+* Firmware v4.0, MegaRig + wizard, perception worker + tracks, life engine, nav M dead reckoning + go_pose +
+  turn_by (+ fix: `_turn_to` ended at once for ~180° turns, so go-back drove AWAY; found by the fake world),
+  OLED curious/sleepy/focused/caring + gaze (+ fix: reactions stopped after 20 alerts), portal frame-file race
+  fixed (exposed by 10 Hz frame writes: "the camera gave no picture"), Settings → Camera servos (wizard) and
+  Behaviour cards, Dashboard boxes + state tag, docs/HOW_IT_WORKS.md (learning guide), 93 checks.
+* Tests (fakes only): firmware 40/40, life_scenarios 34/34 (twice in a row), scenarios.js FAILED none, smoke.js
+  ERRORS none. **Nothing of this has run on the real robot.** The Coral person path is untested (no Coral here).
+
+---
+
 ## 8. Known problems / honest limits
 
 * **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
@@ -482,6 +527,11 @@ for that; KK is adding an **OLED face**: emotions that look good.
   `python3 ~/brightly_oled.py doctor` (Pillow, smbus, I2C on, permission, bus scan, then 6 s test pictures as
   SSD1306 and SH1106). Waiting for KK's doctor output + the start line `OLED face: …`. Before that: not tried on a real screen. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
   about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
+* Life engine (session 9): all tuning numbers (head gain 0.7, follow speed 60 %/m, turning 0.6 %/°, pivot 12 %)
+  come from the simulation; expect to tune on the floor. Following someone needs the Coral (faces vanish when they
+  turn round). The camera + perception run all the time while "Alive" is on: more CPU and heat (the Pi already hit
+  its soft temperature limit once): switch "Alive" off to save it. Wheel M speeds: 1 % = the motors' start PWM
+  (90), so small turns are not gentle. Dead reckoning drifts, so "back to its spot" is approximate.
 * Echo: the tablet may hear the robot's own voice; mitigated by pausing while talking + 0.8 s.
 * Console v5: the chat panel polls `/api/busy` every 0.5 s while it is open (2.5 s when closed and not
   on the Dashboard). The CPU temperature line only covers the time the Dashboard is open. On old
@@ -491,19 +541,17 @@ for that; KK is adding an **OLED face**: emotions that look good.
 
 ## 9. Next session: to-do list (in this order)
 
-1. Ask KK: did the update work (console bottom-left shows "console v5.4 · session 9"; new logo; tablet
-   face is the new robot)? Hard refresh the tablet page if the old face shows.
-2. OLED: KK wires it (PARTS_GUIDE §12), runs `i2cdetect -y 1` and `python3 ~/brightly_oled.py demo`;
-   fix what looks wrong (SH1106 offset, flipped, too dim). Ask which emotions KK wants changed/added.
-3. KK uploads sketch **v3.3** to the Mega (port `/dev/ttyUSB0`), then check "collision-set". Then ask: which new part first on the Mega (battery A0, rear sonar,
-   MPU6050, DHT22/MQ-135, encoders, servos on D30/D31)? Each needs sketch + brain + portal code.
-4. KK tests the customer answers + supervisor handover from the tablet (checks "customer", "supervisor",
-   "supervisor-handover", "supervisor-answer") and the rest of the 83-check list; fix what fails.
-5. Servos: KK wires them (PARTS_GUIDE §10: 360 pin 32, 180 pin 33, GND pin 34, own 5 V), calibrates, Look around.
-6. On-floor guard tests with the collision distance KK wants (Drive → Collision distance).
-7. Older list: Coral + crisis scan re-test; battery voltage divider → A0 → portal; map calibration on
-   the real floor; GPS module; USB mic; institutional chat API; supervisor call to a phone (push);
-   handover rule for crisis (§1).
+1. Ask KK: update installed? Sketch **v4.0** uploaded (needs `~/bin/arduino-cli lib install Servo` once; port
+   /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.0 mega` + PINS with the new pins.
+   Check the 3 sensors (front = middle) on the Drive radar.
+2. Servos: wired to D30/D31 with their own 5 V supply + common GND? Run the set-up wizard (PARTS_GUIDE §10),
+   then the checks in group 9 and "life-face-contact". Fix what is wrong (direction, limits, buzzing, jitter).
+3. Behaviour with "Moves by itself" OFF: watch, face contact, greet, 5 s interest, crisis (checks group 15).
+   Then ON with the wheels lifted, then on the floor: follow me / stop following / go back. Tune speeds/gains.
+4. Coral: confirm the perception worker sees whole people ("sees with the Coral (people)" in Settings → Behaviour;
+   if not: `~/Coral/bin/python3 -c "import pycoral, cv2; print(cv2.__version__)"`).
+5. Still open: OLED new emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery
+   divider → A0; map calibration on the floor; GPS; USB mic; institutional chat API; supervisor call to a phone.
 
 ---
 
@@ -522,6 +570,8 @@ for that; KK is adding an **OLED face**: emotions that look good.
 * Session 8: sensors working, sketch v3.1 (10 cm range), docs index + startup procedure, supervisor
   handover (AI quiet during a call), "Type as a visitor".
 * Session 9: new logo + animated logo face on the tablet, customers ([Customer] + front-desk rules),
-  OLED face (brightly_oled.py, 11 emotions), servo order explained, 81 checks.
+  OLED face (on the Pi, 15 emotions), Mega (v3.2/v3.3, collision distance from the console), then sketch v4.0 +
+  the life engine (head on the Mega, sees people, greets, follows, goes back, crisis calming, liveliness),
+  HOW_IT_WORKS.md, 93 checks.
 * Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
   conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).

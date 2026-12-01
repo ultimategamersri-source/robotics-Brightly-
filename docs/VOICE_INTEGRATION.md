@@ -93,7 +93,7 @@ Portal → Settings → Robot's own microphone → **USB microphone** with that 
 
 | Part | Use in the robot | Best place | Why there |
 |---|---|---|---|
-| **HC-SR04** ultrasonic | **done (KK's own 3 sensors, working)**: refuses to drive forward into something closer than 25 cm (15 cm corners) | **Uno**: front TRIG D2 / ECHO D3, left D4 / D11, right D12 / D13, 5 V, GND | the stop happens in the motor board itself, even if the Pi, Wi-Fi or the operator is slow |
+| **HC-SR04** ultrasonic | **done (KK's own 3 sensors, working)**: refuses to drive forward into something closer than 25 cm (15 cm corners) | **Mega** (sketch v4.0): front TRIG D3 / ECHO D4, left D22 / D23, right D11 / D12, 5 V, GND (see PARTS_GUIDE) | the stop happens in the motor board itself, even if the Pi, Wi-Fi or the operator is slow |
 | **MPU6050** tilt sensor | "I have tipped over / been hit" alarm in crisis mode | ESP32-S3 (I2C SDA/SCL) or Uno A4/A5 | report to the portal telemetry |
 | **DHT22** temp/humidity | heat in the room (fire) on the portal | ESP32-S3 | slow sensor, telemetry only |
 | **MQ-135** gas | smoke/air quality **trend** (not real ppm: it is not calibrated) | ESP32-S3 analog pin | telemetry only, show as "relative" |

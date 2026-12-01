@@ -56,8 +56,8 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
-The board is now an **Arduino Mega 2560** (was an Uno; the same sketch works on both). The sketch is
-`firmware/rover_motor/rover_motor.ino` (v3.3).
+The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
+`firmware/rover_motor/rover_motor.ino` (**v4.0**, Mega only: motors, 3 obstacle sensors, the 2 camera servos).
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -68,6 +68,10 @@ cd ~ && curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/
 ```
 ```bash
 ~/bin/arduino-cli core update-index && ~/bin/arduino-cli core install arduino:avr
+```
+Sketch v4 also needs the **Servo** library (once only; the Arduino IDE on a PC already has it):
+```bash
+~/bin/arduino-cli lib install Servo
 ```
 
 **A2. Get the newest sketch** (the update block in section 2).
@@ -105,7 +109,7 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.3 mega range=400cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.0 mega range=400cm`.
 
 ### Way B: from the PC (Arduino IDE)
 
@@ -115,7 +119,7 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.3 mega …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.0 mega …`;
    type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
@@ -144,7 +148,8 @@ By hand in the Arduino IDE Serial Monitor (9600, No line ending): `Z25,15,400;` 
 | Part | Pins |
 |---|---|
 | L298N motors | ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10 (ENA/ENB jumpers off) |
-| HC-SR04 front / left / right | TRIG D2 / ECHO D3, TRIG D4 / ECHO D11, TRIG D12 / ECHO D13 (VCC 5 V, GND) |
+| HC-SR04 front (middle) / left / right | TRIG D3 / ECHO D4, TRIG D22 / ECHO D23, TRIG D11 / ECHO D12 (VCC 5 V, GND) |
+| Camera servos (SG90) | lower (pan) signal D30, upper (tilt) signal D31; power from their own 5 V supply, its minus to a Mega GND |
 
 The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Mega or the Uno.
 

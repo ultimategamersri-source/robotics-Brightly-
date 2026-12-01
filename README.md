@@ -27,6 +27,23 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
 
+## What's new (session 9, later): Brightly comes alive
+
+* **Arduino sketch v4.0 (Mega):** new ultrasonic pins (front D3/D4, left D22/D23, right D11/D12), the two
+  **SG90 camera servos on the Mega** (D30 lower = left/right, D31 upper = up/down) with limits the Arduino
+  enforces (±90°, never below the mark: the camera cable is safe), smooth wheel speeds for following.
+  Upload: [docs/STARTUP_PROCEDURE.md §3](docs/STARTUP_PROCEDURE.md) (needs `arduino-cli lib install Servo` once).
+* **Servo set-up wizard:** Settings → Camera servos (horns off, centre, check directions, horns on at the front
+  and the mark, straight ahead).
+* **It sees people** (Coral: whole people; faces with "is looking at me") many times a second, and the head keeps
+  **face contact**. The Dashboard draws a box around everyone it sees.
+* **Behaviour** (Settings → Behaviour): says "Hi, hello there! Do you require any help?", waits 5 s for interest,
+  helps / follows / goes back to its spot and watches for the next person; **"follow me"**, "stop following",
+  "go back to your spot", "this is your spot", "stay here"; crisis mode: looks around and calms people down.
+  Driving by itself is **off** until you switch it on (test with the wheels lifted).
+* Lively: glances, curious looks, nods, OLED moods (curious, sleepy, focused, caring) and eyes that follow you.
+* Learn how it all works: [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
+
 ## What's new (session 9)
 
 * **New Brightly logo** everywhere (chat picture, tab icon) and a **new animated tablet face** drawn from
@@ -52,7 +69,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
   press Answer and type: the robot says your words. Done closes it.
 * **Voice:** a failed natural voice now says why and what to do, and comes back by itself (tries
   every 2 minutes). Voice doctor in PuTTY: `python3 ~/brightly_voice_test.py --play`.
-* Test list rebuilt for a fresh run: 74 checks in 13 groups (now 81 in 14 groups) ([docs/TEST_SHEET.md](docs/TEST_SHEET.md)).
+* Test list rebuilt for a fresh run: 74 checks in 13 groups (now 93 in 15 groups) ([docs/TEST_SHEET.md](docs/TEST_SHEET.md)).
 
 ## What's new (console v5, session 6)
 
