@@ -37,7 +37,7 @@ v6 notes:
   - Quick commands: added 'come back', 'move back', 'move left', 'move right'
   - Version string fixed to match docstring
 """
-import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib
+import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib, signal
 import urllib.request, urllib.error
 import difflib
 import glob
@@ -1638,6 +1638,16 @@ def build_system_prompt(user_message='', local=False, mode=None):
     return '\n\n'.join(parts)
 
 
+def _first_ai_check():
+    """Right after the start: ask each cloud AI a tiny question so Health shows at once which one works."""
+    time.sleep(3)
+    try:
+        for r in CLOUD_LLM.probe(force=True):
+            print(f"  AI check: {r['provider']} " + (f"OK ({r['latency_s']} s)" if r['ok'] else f"NOT working: {r['detail']}"))
+    except Exception as e:
+        print(f"  AI check failed: {e}")
+
+
 def init_cloud_llm():
     """Use Gemini/NVIDIA when keys are in .env; otherwise stay local-only."""
     global CLOUD_LLM
@@ -1661,6 +1671,9 @@ def init_cloud_llm():
         CLOUD_LLM = from_env(env, timeout_s=float(env.get('LLM_TIMEOUT_S', '8')))
         names = ', '.join(x['provider'] for x in CLOUD_LLM.status())
         print(f"  Cloud LLM: {names} (local llama-server is the backup)")
+        if hasattr(CLOUD_LLM, 'start_watch'):
+            CLOUD_LLM.start_watch()       # a failing AI is skipped and re-checked in the background
+            threading.Thread(target=_first_ai_check, daemon=True, name='llm-first-check').start()
     except RuntimeError:
         print("  Cloud LLM: no NVIDIA_API_KEY / GEMINI_API_KEY in .env — local only.")
 
@@ -1718,8 +1731,17 @@ def _ask_cloud(user_message, history, who='visitor'):
     m = _TAG_END.match(r.text)
     text = (m.group(1) if m else r.text.splitlines()[0]).replace('\n', ' ').strip()
     text = _LABEL_IN_REPLY.sub('', text)
-    print(f"  [LLM: {r.provider}{' after ' + ','.join(r.failed_over_from) if r.failed_over_from else ''}]")
+    print(f"  [LLM: {r.provider} {r.latency_s:.1f} s{' after ' + ','.join(r.failed_over_from) + ' failed' if r.failed_over_from else ''}]")
     return text
+
+
+_LOCAL_LLM = {}                   # the offline brain's last answer / problem (for the console's Health page)
+
+
+def _local_status(ok, detail=None, latency=None):
+    _LOCAL_LLM.update({'provider': 'local', 'model': 'llama-server (offline)', 'state': 'ok' if ok else 'down',
+                       'detail': detail, 'latency_s': None if latency is None else round(latency, 1),
+                       ('last_ok_t' if ok else 'last_fail_t'): time.time()})
 
 
 def ask_llm(user_message, history, who='visitor'):
@@ -1748,17 +1770,21 @@ def ask_llm(user_message, history, who='visitor'):
 
     req = urllib.request.Request(LLM_URL, data=payload,
                                  headers={'Content-Type': 'application/json'})
+    t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
             text = _LABEL_IN_REPLY.sub('', json.loads(resp.read().decode()).get('content', '').strip())
-        print("  [LLM: local]")
+        print(f"  [LLM: local {time.time() - t0:.1f} s]")
+        _local_status(True, latency=time.time() - t0)
         return text
     except urllib.error.HTTPError as e:
         body = e.read().decode(errors='replace')[:200]
         print(f"  [LLM HTTP {e.code}: {body}]")
+        _local_status(False, f'error {e.code}')
         return "Got it. [CMD:NORMAL:S:0]"
     except Exception as e:
         print(f"  [LLM err: local model not answering: {e}]")
+        _local_status(False, 'not running (llama-server on port 8080 does not answer)')
         return "Sorry, I can't think right now: my offline brain is not running. [CMD:NORMAL:S:0]"
 
 
@@ -2633,9 +2659,85 @@ def _start_life(ser):
 _LOCK_FILE = None
 
 
+def _proc_cmd(pid):
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            return f.read().replace(b'\0', b' ').decode('utf-8', 'replace').strip()
+    except OSError:
+        return ''
+
+
+def _proc_ppid(pid):
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            st = f.read()
+        return int(st[st.rfind(')') + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _who_started(pid):
+    """A few words on where another copy came from (a service at boot, cron, another PuTTY window)."""
+    words, by = [], False
+    try:
+        with open(f'/proc/{pid}/cgroup') as f:
+            cg = f.read()
+        svc = re.search(r'([\w@.-]+\.service)', cg)
+        if svc and 'session-' not in cg:
+            by = True
+            words.append(f"started by the service {svc.group(1)} (it starts by itself at boot: "
+                         f"sudo systemctl disable --now {svc.group(1)})")
+        elif 'cron' in cg:
+            by = True
+            words.append('started by cron (crontab -e: remove the line with rover_brain / start_rover)')
+    except OSError:
+        pass
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            start_ticks = int(f.read().rsplit(')', 1)[1].split()[19])
+        with open('/proc/uptime') as f:
+            up = float(f.read().split()[0])
+        started = time.time() - up + start_ticks / os.sysconf('SC_CLK_TCK')
+        words.append('running since ' + time.strftime('%H:%M', time.localtime(started)))
+    except (OSError, ValueError, IndexError):
+        pass
+    parent = _proc_cmd(_proc_ppid(pid) or 0)
+    if parent and not by:
+        words.append(f'started from: {parent[:60]}')
+    return '; '.join(words)
+
+
+# programs the brain starts; left over after a crash or a kill they hold the camera / Coral / memory
+_WORKERS = ('perception_worker.py', 'faces_worker.py', 'vision_worker.py')
+
+
+def _stop_leftovers():
+    """At start (holding the lock, so no other brain runs): stop workers a dead brain left behind."""
+    me, n = os.getpid(), 0
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        cmd = _proc_cmd(pid)
+        if not cmd:
+            continue
+        orphan = _proc_ppid(pid) in (1, None)
+        if any(w in cmd for w in _WORKERS) or (orphan and cmd.split(' ')[0].endswith(('rpicam-vid', 'libcamera-vid'))):
+            try:
+                os.kill(int(pid), signal.SIGTERM)
+                n += 1
+            except OSError:
+                pass
+    if n:
+        print(f"  Stopped {n} left-over helper program(s) from an earlier run (camera / people watcher).")
+        time.sleep(1.0)
+
+
+_LOCK_FILE = None
+
+
 def _only_one_copy():
     """Two copies of the brain fight over the camera, the Arduino port, the Coral and port 8000 (and heat the Pi
-    twice as much). Stop at once if another copy runs, and say how to stop it."""
+    twice as much). Stop at once if another copy runs, and say how to stop it and where it came from."""
     global _LOCK_FILE
     import fcntl
     d = os.path.expanduser('~/.brightly')
@@ -2647,8 +2749,10 @@ def _only_one_copy():
     except OSError:
         f.seek(0)
         other = f.read().strip() or '?'
-        print(f"\n*** Brightly is ALREADY RUNNING (process {other}). Two copies fight over the camera, the Arduino and")
-        print("*** the console port. Stop the old one first, then start again:")
+        where = _who_started(other) if other.isdigit() else ''
+        print(f"\n*** Brightly is ALREADY RUNNING (process {other}{': ' + where if where else ''}).")
+        print("*** Two copies fight over the camera, the Arduino and the console port, and heat the Pi twice.")
+        print("*** Stop the old one first, then start again:")
         print("***   pkill -f rover_brain.py; pkill -f perception_worker; pkill -f rpicam; pkill -f llama-server; sleep 3")
         print("***   ~/start_rover.sh\n")
         sys.exit(3)
@@ -2657,6 +2761,10 @@ def _only_one_copy():
     f.write(str(os.getpid()))
     f.flush()
     _LOCK_FILE = f                     # keep it open: the lock lasts as long as this program runs
+    try:
+        _stop_leftovers()
+    except Exception as e:
+        print(f"  (could not check for left-over helpers: {e})")
 
 
 def main():
@@ -2762,7 +2870,8 @@ def main():
                        'thinking': _brain_lock.locked, 'link': ser,
                        'note_said': note_said, 'help': help_status, 'help_action': help_action,
                        'life': lambda: _LIFE.status() if _LIFE is not None else None,
-                       'life_action': _life_action})
+                       'life_action': _life_action, 'local_llm': lambda: dict(_LOCAL_LLM) or None,
+                       'llm_url': LLM_URL})
             global _PORTAL
             _PORTAL = _portal
             brightly_portal.ON_MANUAL = _manual_drive        # console arrows pause the life engine

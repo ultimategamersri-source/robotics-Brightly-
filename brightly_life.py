@@ -57,6 +57,9 @@ DEFAULTS = {
 GREET_KNOWN = ["Oh, {name}! Hello there. Do you require any help today?",
                "Why, {name}! Hello there. How lovely to see you. Do you require any assistance?",
                "Hello there, {name}! Is there anything I can help you with?"]
+# Pi 4 temperature (°C): fine below ~75, the Pi slows itself down from 80. Watching less from HEAT_WARM,
+# resting the camera from HEAT_HOT, back to normal under HEAT_COOL.
+HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
 GREET_STRANGER = ["Hi, hello there! I am Brightly. Do you require any help?",
                   "Hello there! Do you require any assistance? I would be delighted to help.",
                   "Hi! Hello there. Is there anything I can help you with?"]
@@ -832,8 +835,9 @@ class Life:
             threading.Timer(0.35, lambda: rig.look(tilt=t, speed=60)).start()
 
     def _heat_check(self):
-        """The Pi's temperature, every 5 s: 'ok' < 70 °C, 'warm' 70-78 (half the pictures, fewer head moves),
-        'hot' >= 78 (stop watching) until it is back under 70 (so it doesn't flip on and off)."""
+        """The Pi's temperature, every 5 s. A Pi 4 is fine up to about 75 °C and slows itself down from 80 °C:
+        'ok' < 75 °C; 'warm' 75-79 (half the pictures, fewer head moves) until it is back under 72;
+        'hot' >= 79 (stop watching, camera off) until it is back under 72 (so it doesn't flip on and off)."""
         now = time.time()
         if now - getattr(self, '_heat_t', 0) >= 5:
             self._heat_t = now
@@ -845,14 +849,15 @@ class Life:
             t, old = self.temp_c, getattr(self, 'heat', 'ok')
             if t is None:
                 new = 'ok'
-            elif t >= 78 or (old == 'hot' and t >= 70):
+            elif t >= HEAT_HOT or (old == 'hot' and t >= HEAT_COOL):
                 new = 'hot'
-            elif t >= 70 or (old == 'warm' and t >= 66):
+            elif t >= HEAT_WARM or (old in ('warm', 'hot') and t >= HEAT_COOL):
                 new = 'warm'
             else:
                 new = 'ok'
             if new != old:
-                print(f"\n  [life] Pi temperature {t} °C: {new}" + (' (stopped watching to cool down)' if new == 'hot' else ''))
+                print(f"\n  [life] Pi temperature {t} °C: {new}" + (' (stopped watching to cool down)' if new == 'hot' else
+                      ' (watching less to stay cool)' if new == 'warm' else ''))
                 if new == 'hot':
                     self.alert(f'The Pi is too hot ({t} °C): Brightly stopped watching to cool down. Fit a heatsink + fan.', 'heat')
             self.heat = new

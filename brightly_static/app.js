@@ -402,15 +402,25 @@ function lineChart(box, { xs, series, height = 170, yMin = 0, yMax, yfmt = (v) =
 }
 const seriesColor = (n, onDark) => getComputedStyle(onDark || document.body).getPropertyValue('--s' + n).trim();
 
-// CPU temperature, kept while the page is open (one value every 5 s, last 15 minutes)
-const VIT = []; let vitT = 0;
+// CPU temperature: the robot keeps the last 2 hours (every 15 s); this page adds a value every 5 s. Shows 1 hour.
+const VIT = []; let vitT = 0, vitLoaded = false;
+const tempCls = (c) => (c == null ? '' : c >= 80 ? 'bad' : c >= 75 ? 'warn' : '');
+async function loadVitals() {
+  vitLoaded = true;
+  try {
+    const r = await (await fetch('/api/heat', { cache: 'no-store' })).json();
+    if (Array.isArray(r.samples) && r.samples.length) { VIT.splice(0, VIT.length, ...r.samples.filter((x) => !VIT.length || x[0] < VIT[0][0]), ...VIT); drawVitals(); }
+  } catch {}
+}
 function vitals(s) {
   const p = s.pi || {}, now = Date.now() / 1000;
-  if (p.cpu_temp_c != null && now - vitT >= 5) { vitT = now; VIT.push([now, p.cpu_temp_c]); if (VIT.length > 180) VIT.shift(); if (page === 'home') drawVitals(); }
+  if (!vitLoaded) loadVitals();
+  if (p.cpu_temp_c != null && now - vitT >= 5) { vitT = now; VIT.push([now, p.cpu_temp_c]); while (VIT.length && VIT[0][0] < now - 3600) VIT.shift(); if (page === 'home') drawVitals(); }
   if (page !== 'home') return;
   if (VIT.length < 2) drawVitals();
   $('v-temp').textContent = p.cpu_temp_c != null ? `${p.cpu_temp_c} °C` : '–';
-  $('v-temp').className = 'bignum ' + (p.cpu_temp_c > 75 ? 'bad' : p.cpu_temp_c > 65 ? 'warn' : '');
+  $('v-temp').className = 'bignum ' + tempCls(p.cpu_temp_c);
+  $('v-temp').title = 'Fine below 75 °C · warm 75-79 °C (Brightly watches less) · from 80 °C the Pi slows itself down';
   $('v-load').textContent = p.load_1m ?? '–';
   $('v-ram').textContent = p.mem_used_pct != null ? p.mem_used_pct + '%' : '–';
   $('v-wifi').textContent = p.wifi ? `${p.wifi.signal_dbm} dBm` : '–';
@@ -418,7 +428,7 @@ function vitals(s) {
 }
 function drawVitals() {
   const box = $('v-chart'); if (page !== 'home') return;
-  if (VIT.length < 2) { const t = ST && ST.pi?.cpu_temp_c == null ? 'No temperature reading on this computer.' : 'Collecting… the line fills in while this page is open.';
+  if (VIT.length < 2) { const t = ST && ST.pi?.cpu_temp_c == null ? 'No temperature reading on this computer.' : 'Collecting… (the robot keeps the last 2 hours)';
     if (box.textContent !== t) box.innerHTML = `<p class="hint">${t}</p>`; return; }
   const t1 = VIT[VIT.length - 1][0];
   lineChart(box, { xs: VIT.map((v) => v[0]), series: [{ name: 'CPU °C', color: seriesColor(1, box), values: VIT.map((v) => v[1]) }], height: 96, yMin: null,
@@ -588,9 +598,10 @@ function drawRadar(a) {
 }
 
 // ═════════ talk ═════════
-const TRY = ['what can you do?', 'take me to the library', 'where is the washroom?', 'what do you see?', 'look around', 'who am I?',
-  'remember my face, my name is …', 'tell me a fun fact', 'remember that the canteen opens at 1 pm', 'what do you remember?',
-  'move forward', 'turn left', 'stop', 'crisis mode', 'standby mode', 'go to sleep', 'wake up'];
+// Operator commands only. The customer questions ("where is the washroom?", "who am I?"...) are on the tablet's
+// /ears page, where customers can tap them.
+const TRY = ['look around', 'what do you see?', 'stop', 'go back to your spot', 'what do you remember?',
+  'remember that …', 'crisis mode', 'standby mode', 'go to sleep', 'wake up'];
 $('trychips').innerHTML = TRY.map((t) => `<button class="chip" type="button">${esc(t)}</button>`).join('');
 $('trychips').onclick = (e) => {
   if (!e.target.classList.contains('chip')) return;
@@ -642,7 +653,7 @@ function renderChat() {
   const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
   const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Customer · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
-  let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
+  let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a command below. (Customers get their own suggestions on the tablet.)`, 'hello');
   h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
     : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot)) : '')).join('');
   if (PENDING) h += you(PENDING) + bot('<span class="typing" aria-label="thinking"><i></i><i></i><i></i></span>');
@@ -973,6 +984,15 @@ $('scanrun').onclick = async () => {
 };
 
 // ═════════ health ═════════
+$('aitest').onclick = async () => {
+  $('aitest').disabled = true; $('aitestres').textContent = 'Asking…';
+  const r = await api('llm', { action: 'test' });
+  $('aitest').disabled = false;
+  if (r.ok === false) { $('aitestres').textContent = r.error || 'failed'; return; }
+  const NAME = { gemini: 'Gemini', nvidia: 'NVIDIA', local: 'Offline brain' };
+  $('aitestres').innerHTML = (r.results || []).map((x) => `${esc(NAME[x.provider] || x.provider)}: ${x.ok ? `<b class="ok">OK</b> (${x.latency_s} s)` : `<b class="bad">NOT working</b> (${esc(x.detail || '')})`}`).join(' · ') || 'No AI configured.';
+  poll();
+};
 function renderHealth(s) {
   const a = s.arduino, p = s.pi, c = s.camera, g = s.gps, v = s.voice, t = s.tablet, pe = s.people, sc = s.scan, cards = [];
   const card = (lbl, val, sub, cls, href) => cards.push(`<${href ? `a href="${href}"` : 'div'} class="card hcard ${cls || ''}"${href ? ' style="text-decoration:none;color:inherit"' : ''}><span class="lbl"><i></i>${lbl}</span><span class="val">${val}</span><span class="sub">${sub || ''}</span></${href ? 'a' : 'div'}>`);
@@ -990,12 +1010,47 @@ function renderHealth(s) {
   if (pe) card('Face recognition', pe.ready ? `${pe.known} people` : 'Not ready', pe.ready ? (pe.in_view.length ? 'sees: ' + esc(pe.in_view.join(', ')) : 'nobody known in view') : esc(pe.error || 'starting'), pe.ready ? 'ok' : 'warn', '#teach/people');
   if (sc) card('Camera servos', sc.busy ? 'Scanning…' : /servos off/.test(sc.rig) ? 'Problem' : /no camera servos/.test(sc.rig) ? 'None' : 'Ready', esc(sc.rig), /servos off/.test(sc.rig) ? 'warn' : 'ok', '#scan');
   card('Pi power', p.undervoltage_now ? 'TOO LOW' : p.undervoltage_since_boot ? 'Dipped' : 'OK', p.undervoltage_now || p.undervoltage_since_boot ? 'charger too weak: use the official 5.1 V 3 A supply' : 'no under-voltage', p.undervoltage_now ? 'bad' : p.undervoltage_since_boot ? 'warn' : 'ok');
-  card('CPU temperature', p.cpu_temp_c != null ? `${p.cpu_temp_c} °C` : '–', p.cpu_temp_c > 75 ? 'too hot: add a fan' : '', p.cpu_temp_c > 75 ? 'bad' : p.cpu_temp_c > 65 ? 'warn' : 'ok');
+  const tc = p.cpu_temp_c, h1 = p.heat_1h, slow = p.hot_now || p.throttled_now;
+  card('CPU temperature', tc != null ? `${tc} °C` : '–',
+    (slow || tc >= 80 ? 'the Pi is slowing itself down: needs a heatsink + fan' : tc >= 75 ? 'warm (OK up to ~76 °C; from 80 °C the Pi slows down)' : tc != null ? 'fine (under 75 °C)' : '') +
+    (h1 ? ` · last hour: max ${h1.max_c} °C, ${h1.warm_min} min at 75+${h1.slowed_min ? `, slowed down ${h1.slowed_min} min` : ''}` : '') +
+    (p.hot_since_boot && !slow ? ' · got too hot earlier (since the Pi started)' : ''),
+    slow || tc >= 80 ? 'bad' : tc >= 75 || p.hot_since_boot ? 'warn' : 'ok');
+  const top = p.cpu_top || [];
+  if (top.length || p.cpu_temp_c != null) card('What uses the processor', top.length ? `${Math.round(top.reduce((a, x) => a + x.pct, 0))} % busy` : 'Measuring…',
+    top.length ? top.slice(0, 5).map((x) => `${esc(x.name)} ${x.pct < 1 ? '<1' : Math.round(x.pct)} %`).join(' · ') : 'share of the whole Pi (4 cores = 100 %)', '');
+  const ol = s.oled;
+  if (ol) {
+    const le = ol.last_error, perHour = ol.minutes > 0 ? ol.dropouts / Math.max(ol.minutes / 60, 1 / 6) : 0;
+    card('OLED face', !ol.on ? 'Off' : !ol.answering ? 'Not answering' : ol.dropouts ? `${ol.dropouts} dropout${ol.dropouts > 1 ? 's' : ''}` : 'Working',
+      !ol.on ? esc(ol.why || '') : `${esc(ol.screen || '')} · ${ol.emotion}` +
+        (ol.glitches_fixed ? ` · ${ol.glitches_fixed} glitch${ol.glitches_fixed > 1 ? 'es' : ''} fixed by a 2nd try` : '') +
+        (le ? ` · last problem ${when(le.t)}: ${esc(le.error)}${le.pi ? ' (Pi: ' + esc(le.pi) + ')' : ''}` : '') +
+        (ol.dropouts ? ' · check the 4 wires (Parts guide §12)' : ''),
+      !ol.on ? '' : !ol.answering ? 'bad' : perHour > 2 ? 'warn' : 'ok');
+  }
   card('Internet', s.net ? (s.net.online ? 'Online' : 'Offline') : '?', s.net && !s.net.online ? `for ${dur(s.net.for_s)}: offline brain in use` : 'cloud AI available', s.net ? (s.net.online ? 'ok' : 'bad') : '');
   card('Wi-Fi signal', p.wifi ? `${p.wifi.signal_dbm} dBm` : '–', p.wifi ? (p.wifi.signal_dbm > -60 ? 'strong' : p.wifi.signal_dbm > -75 ? 'okay' : 'weak') : '', p.wifi && p.wifi.signal_dbm < -75 ? 'warn' : 'ok');
   card('GPS', !g ? 'Off' : g.state === 'fix' ? `${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}` : g.state === 'no fix' ? 'No satellites yet' : 'Not connected', g?.state === 'fix' ? `${g.sats} satellites` : 'needs open sky / see Parts guide', g?.state === 'fix' ? 'ok' : '');
-  if (Array.isArray(s.llm)) card('AI brains', s.llm.map((x) => `${esc(x.provider)} ${x.available ? '✓' : '…'}`).join(' · '), s.llm.map((x) => `${x.used_today} today`).join(' · '), s.llm.some((x) => x.available) ? 'ok' : 'warn');
-  if (s.ears) card('Speech-to-text', s.ears.whisper.startsWith('ok') ? 'Ready' : 'Problem', esc(s.ears.whisper), s.ears.whisper.startsWith('ok') ? 'ok' : 'warn');
+  if (Array.isArray(s.llm)) {
+    const NAME = { gemini: 'Gemini', nvidia: 'NVIDIA', local: 'Offline brain' };
+    const using = s.llm.find((x) => x.provider !== 'local' && (x.state === 'ok' || x.state === 'unused') && x.available !== false);
+    for (const x of s.llm) {
+      const st = x.state || (x.available ? 'ok' : 'trouble');
+      const val = { ok: 'Working', unused: 'Not asked yet', trouble: 'Problem', down: 'DOWN', resting: 'Daily limit reached' }[st] || st;
+      const bits = [esc(x.model || '')];
+      if (x.detail && st !== 'ok') bits.push(`<b>${esc(x.detail)}</b>`);
+      if (st === 'down' && x.down_since_t) bits.push(`since ${esc(when(x.down_since_t))} (${x.fails_in_row} failed tries)`);
+      if ((st === 'down' || st === 'trouble') && x.provider !== 'local') bits.push(using ? `skipped: answers come from ${esc(NAME[using.provider] || using.provider)}` : 'answers come from the offline brain');
+      if (st === 'ok' && x.latency_s != null) bits.push(`last answer in ${x.latency_s} s`);
+      if (x.used_today != null) bits.push(`${x.used_today} today`);
+      card(`AI: ${esc(NAME[x.provider] || x.provider)}`, val, bits.join(' · '), st === 'ok' ? 'ok' : st === 'down' ? 'bad' : st === 'unused' ? '' : 'warn');
+    }
+  }
+  if (s.ears) { const ls = s.ears.last_stt;
+    card('Speech-to-text', !s.ears.whisper.startsWith('ok') ? 'Problem' : ls ? `${ls.took_s} s` : 'Ready',
+      esc(s.ears.whisper) + (ls ? ` · last: ${ls.audio_s} s of sound turned into text in ${ls.took_s} s (${ls.fast === 'off' ? 'slow mode' : 'fast mode'})` : ''),
+      !s.ears.whisper.startsWith('ok') ? 'warn' : ls && ls.took_s > 3 ? 'warn' : 'ok'); }
   if (s.state) card('Memory', `${s.state.memory_count} facts`, 'Teach page', 'ok', '#teach');
   card('Load / RAM', `${p.load_1m ?? '–'} / ${p.mem_used_pct ?? '–'}%`, 'load above 4 = very busy', p.load_1m > 4 ? 'warn' : 'ok');
   card('Running for', dur(p.uptime_s), 'since the Pi started', '');

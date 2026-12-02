@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.6">
+<link rel="stylesheet" href="/static/app.css?v=5.7">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -32,7 +32,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.6 · session 9</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.7 · session 10</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -428,6 +428,7 @@
 
 <!-- ═══════════ HEALTH ═══════════ -->
 <section class="page" data-page="health" hidden>
+  <div class="row wrap" style="margin-bottom:10px;gap:10px"><button type="button" id="aitest">Test the AI now</button><span id="aitestres" class="hint">Asks Gemini, NVIDIA and the offline brain a tiny question and shows which one answers.</span></div>
   <div class="healthgrid" id="health"></div>
 </section>
 
@@ -611,7 +612,7 @@
   </div>
   <div id="bubbles" class="bubbles chatlog" aria-live="polite"></div>
   <div class="suggest">
-    <span class="suglabel">Suggested</span>
+    <span class="suglabel">Commands</span>
     <div class="chips" id="trychips"></div>
   </div>
   <form class="talkrow" id="insf">
@@ -623,6 +624,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.6"></script>
+<script type="module" src="/static/app.js?v=5.7"></script>
 </body>
 </html>
