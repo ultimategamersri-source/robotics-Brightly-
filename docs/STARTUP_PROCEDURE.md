@@ -47,7 +47,7 @@ pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
@@ -124,7 +124,7 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 
 ### Way B: from the PC (Arduino IDE)
 
-1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/friendly-ride-uxm4pa.zip
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/youthful-hopper-9ifnry.zip
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
@@ -183,9 +183,39 @@ python3 ~/rover_controller.py
 python3 ~/brightly_voice_test.py --play
 ```
 
-**Pi power and temperature** (`throttled=0x0` = fine; `0x50000` = weak charger; `0x80000` = too hot):
+**Pi power and temperature** (`throttled=0x0` = fine; `0x50000` = weak charger; `0x80000` = got too hot).
+Up to ~75 °C is OK; from 80 °C the Pi slows itself down. Easier: console → Health → CPU temperature + What uses the processor.
 ```bash
 vcgencmd get_throttled; vcgencmd measure_temp
+```
+
+**Something starts Brightly by itself?** (a second copy: "ALREADY RUNNING … started by …"). No output = nothing starts it:
+```bash
+systemctl list-units --type=service --all | grep -i -E "rover|brightly"; crontab -l 2>/dev/null | grep -i -E "start_rover|rover_brain"; grep -i -E "start_rover|rover_brain" /etc/rc.local ~/.profile ~/.config/autostart/* 2>/dev/null
+```
+
+**Driving stops by itself** ("no 'still holding' signal … for 1.3 s"): the console's signal came late. Wi-Fi power saving
+on the Pi is a common cause. Check (`on` = saving):
+```bash
+iw wlan0 get power_save
+```
+Switch it off now (until the next reboot):
+```bash
+sudo iw wlan0 set power_save off
+```
+Keep it off after reboots (changes the saved Wi-Fi connection; takes effect at the next connect):
+```bash
+sudo nmcli connection modify "$(nmcli -t -f NAME,DEVICE connection show --active | grep ':wlan0$' | cut -d: -f1)" 802-11-wireless.powersave 2
+```
+
+**Speech-to-text speed test** (how long whisper takes for the 11 s sample, the old way and the new way):
+```bash
+cd ~/whisper.cpp && B=$(ls build/bin/whisper-cli build/bin/main 2>/dev/null | head -1); M=$(ls models/ggml-base.en.bin models/ggml-tiny.en.bin 2>/dev/null | head -1); echo "$B $M"; for o in "" "--audio-ctx 640 --beam-size 1 --best-of 1 --no-fallback"; do echo "== options: [$o]"; time $B -m $M -f samples/jfk.wav -l en -nt -np -t 4 $o 2>/dev/null; done; cd ~
+```
+
+**OLED check + wire test** (robot stopped; touch each of the 4 OLED wires in turn during the wire test):
+```bash
+pkill -f rover_brain.py; sleep 2; python3 ~/brightly_oled.py doctor 30
 ```
 
 **Camera servos test** (robot program stopped; servos wired, see PARTS_GUIDE section 10):

@@ -5,6 +5,8 @@
 // 6 supervisor call  7 conversations page + who-said-what in the AI prompt  8 chat mic tap/tap
 // 9 Drive -> Speak exactly  10 touch driving (tap to go / hold)  11 natural voice fails, then comes back
 // 12 moves only when asked (stories don't move it)
+// 13 session 10: held arrow goes on after an obstacle, range check, tablet hears fast (words first, answer
+//    later), customer questions on the tablet / commands in the console, Health: heat, processor, OLED, AI
 // (start the fake robot with BRIGHTLY_VOICE_RETRY_S=8 so check 11 doesn't wait 2 minutes)
 // Prints one line per check and "FAILED: none" at the end when everything worked. Screenshots: c_*.png
 const { chromium } = require('playwright');
@@ -219,6 +221,55 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
     check(`only when asked: "${t}" moves`, moves() > n);
   }
   await post('nav', { action: 'stop' });
+
+  // 13 session 10
+  // a held arrow: the Arduino refuses forward (something close); when it is gone the robot goes on by itself
+  fs.writeFileSync(W + '/dist.txt', '18 80 -1\n'); await wait(700);
+  const a0 = fs.readFileSync(W + '/ard.log', 'utf8').length;
+  let cleared = 0;
+  for (let i = 0; i < 20; i++) { if (i === 8) { fs.writeFileSync(W + '/dist.txt', '-1 -1 -1\n'); cleared = fs.readFileSync(W + '/ard.log', 'utf8').length; } await post('drive', { dir: 'F', speed: 5 }); await wait(200); }
+  const after = fs.readFileSync(W + '/ard.log', 'utf8').slice(cleared);
+  await post('drive', { dir: 'S' });
+  check('drive: held arrow goes on after the obstacle is gone (F sent again, not only K)', / F\n/.test(after), after.replace(/\n/g, ' ').slice(0, 90));
+  check('drive: "BLOCKED" printed once, not again and again', (fs.readFileSync(W + '/brain.log', 'utf8').slice(-4000).match(/\[arduino\] BLOCKED/g) || []).length <= 2);
+  const sens = await get('sensors');
+  check('drive: fast sensor feed', sens.distances !== undefined && 'late' in sens, JSON.stringify(sens).slice(0, 90));
+  const coll = (await post('state', { collision: { front: 5, side: 5, range: 1 } })).collision || {};
+  check('collision: a range shorter than the stop distance is refused (raised)', coll.range > 5, JSON.stringify(coll));
+  await post('state', { collision: { front: 25, side: 15, range: 400 } });
+  // tablet: the words come back right after speech-to-text; the answer follows on /api/busy
+  fs.writeFileSync(W + '/say.txt', 'what is your name');
+  const pcm = Buffer.alloc(32000 * 2); for (let i = 0; i < 32000; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 9)), i * 2);
+  const hdr = Buffer.alloc(44); hdr.write('RIFF', 0); hdr.writeUInt32LE(36 + pcm.length, 4); hdr.write('WAVEfmt ', 8); hdr.writeUInt32LE(16, 16); hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(1, 22);
+  hdr.writeUInt32LE(16000, 24); hdr.writeUInt32LE(32000, 28); hdr.writeUInt16LE(2, 32); hdr.writeUInt16LE(16, 34); hdr.write('data', 36); hdr.writeUInt32LE(pcm.length, 40);
+  await until(async () => { const b2 = await get('busy'); return !b2.busy && !b2.thinking; }, 15000);
+  const h = await (await fetch(U + 'api/hear', { method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from('t:pw').toString('base64'), 'Content-Type': 'audio/wav', 'X-Brightly': '1' }, body: Buffer.concat([hdr, pcm]) })).json();
+  check('tablet: heard words come back before the answer', h.answering === true && /your name/.test(h.heard || ''), JSON.stringify(h).slice(0, 120));
+  let rep = null;
+  await until(async () => { const b2 = await (await fetch(U + 'api/busy?ears=1&state=thinking', { headers: { Authorization: 'Basic ' + Buffer.from('t:pw').toString('base64') } })).json(); rep = b2.reply; return rep && rep.for_t === h.for_t; }, 15000);
+  check('tablet: the answer arrives on /api/busy', !!(rep && rep.for_t === h.for_t && rep.text), JSON.stringify(rep || {}).slice(0, 100));
+  check('whisper: fast options used', /--audio-ctx \d+ --beam-size 1 --best-of 1 --no-fallback/.test(fs.readFileSync(W + '/whisper_args.txt', 'utf8')));
+  // suggestions: customers on the tablet, commands in the console
+  await p.goto(U + '#drive'); await p.waitForTimeout(1500);
+  const cmds = await p.$$eval('#trychips .chip', (x) => x.map((e) => e.textContent));
+  check('console chat: operator commands only', cmds.includes('look around') && !cmds.some((t) => /washroom|who am i|fun fact/i.test(t)), cmds.join(', '));
+  const ep = await page('ears');
+  const asks = await ep.$$eval('#asks button', (x) => x.map((e) => e.textContent));
+  check('tablet: customer questions to tap', asks.some((t) => /washroom/i.test(t)) && asks.some((t) => /^Take me to/.test(t)), asks.join(', '));
+  await ep.click('#asks button >> nth=0');
+  check('tablet: tapping a question asks the robot', await until(async () => (await ep.textContent('#reply')).length > 3 && (await ep.textContent('#reply')) !== '…', 10000));
+  await ep.close();
+  // Health: temperature (75/80), what uses the processor, OLED, AI cards
+  fs.writeFileSync(W + '/temp.txt', '77000');
+  await p.goto(U + '#health'); await p.waitForTimeout(3500);
+  const ht = await p.textContent('#health');
+  check('health: temperature card says warm at 77 °C (not "too hot")', /77(\.0)? °C/.test(ht) && /warm/.test(ht) && !/add a fan\b(?! )/.test(ht.split('WHAT USES')[0] || ''), '');
+  check('health: what uses the processor', /What uses the processor/i.test(ht));
+  check('health: OLED face card', /OLED face/i.test(ht));
+  await p.click('#aitest'); await p.waitForTimeout(2500);
+  check('health: Test the AI now answers', /Offline brain/.test(await p.textContent('#aitestres')), await p.textContent('#aitestres'));
+  await p.screenshot({ path: 'c_health.png', fullPage: true });
+  fs.writeFileSync(W + '/temp.txt', '55000');
 
   check('no script errors', !errs.length, errs.join(' | '));
   console.log('FAILED:', failed.length ? failed.join(', ') : 'none');

@@ -100,11 +100,12 @@ prints `throttled=0x0`.
 
 ## 2b. Cooling the Pi (Needed with "Alive" on)
 **Why:** watching people all day (camera + picture analysis) keeps the Pi 4 busy; without cooling it reaches
-80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). Brightly's heat guard then
-stops watching to cool down.
+80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). A Pi 4 is fine up to about
+75 °C. Brightly's heat guard watches less from 75 °C and stops watching from 79 °C until it is under 72 °C.
+Console → Health → **What uses the processor** shows which program makes the heat.
 **Fit:** aluminium heatsinks on the processor (+ RAM / USB chips) and a small 5 V fan (on header pins 4 = 5 V and
 6 = GND, or a fan case like the "Argon"/armour cases). Leave air space round the Pi inside the robot.
-**Test:** `vcgencmd measure_temp` while Brightly watches for 10 minutes: under 65 °C is good.
+**Test:** Health → CPU temperature after Brightly watched for 10 minutes: under 65 °C is good, up to 75 °C is OK.
 
 ## 3. USB microphone (maybe arriving, software ready)
 **What it does:** the robot hears people directly ("Rover, take me to the library").
@@ -221,14 +222,18 @@ when it recognises someone), surprised (obstacle stop), waiting (calling a perso
 * Check the order printed on your OLED: some boards start with VCC, some with GND.
 
 **Switch on (once, on the Pi):** `sudo raspi-config nonint do_i2c 0`, then
-`sudo apt install -y python3-smbus i2c-tools python3-pil`, reboot. The robot finds the OLED by itself
+`sudo apt install -y i2c-tools python3-pil`, reboot. (Since session 10 the robot writes to `/dev/i2c-1` itself;
+`python3-smbus` is no longer needed.) The robot finds the OLED by itself
 (address 0x3C or 0x3D) and prints `OLED face: on (ssd1306 at 0x3c)` at the start.
 * 1.3" SH1106 (picture shifted / a noisy stripe): add `export OLED=sh1106` to `~/.bashrc`.
 * Mounted upside down: `export OLED_FLIP=1`. Switch it off: `export OLED=off`.
 
 **Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
 shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
-**Not working?** `python3 ~/brightly_oled.py doctor` checks every step and shows two test pictures.
+**Not working?** `python3 ~/brightly_oled.py doctor` checks every step, shows two test pictures and runs a 20 s
+**wire test** (`doctor 60` = 60 s): the face moves as fast as it can and it counts bad transfers. Touch each of the 4
+wires in turn while it runs: if the numbers jump, that wire is loose. Console → Health → **OLED face** shows dropouts
+while the robot runs.
 **"[oled] the screen stopped answering ([Errno 5] / [Errno 121])"** = the Pi lost the OLED for a moment (it
 comes back by itself). In this order: only ONE Brightly running (two programs drawing at once corrupt each
 other); the 4 jumper wires firm and short, not running along the motor / servo wires; power the OLED from

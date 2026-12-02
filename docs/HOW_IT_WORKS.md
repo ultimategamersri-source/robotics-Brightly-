@@ -224,9 +224,19 @@ person the head is following (`gaze`). All of it is switchable (Settings → Beh
 Watching costs processor time: the camera makes ~10 JPEG pictures a second, each picture must be unpacked, and
 the face search (YuNet) is the heaviest part. So: few pictures while just watching (2–3 a second), more while
 talking (6) and following (8); the face search only runs when the Coral saw a person. A **heat guard** reads
-the Pi's temperature every 5 s (`_heat_check()`): from 70 °C it looks half as often; from 78 °C it stops
-watching until it is back under 70 °C (two different numbers = hysteresis again, so it doesn't flip on and
-off). Software can only reduce the heat; a Pi 4 doing this all day needs a **heatsink and a fan**.
+the Pi's temperature every 5 s (`_heat_check()`): a Pi 4 is fine up to about 75 °C and slows itself down
+("throttles") from 80 °C. So from **75 °C** it looks half as often; from **79 °C** it stops watching (camera off)
+until it is back under **72 °C** (two different numbers = hysteresis again, so it doesn't flip on and off). The
+numbers are `HEAT_WARM, HEAT_HOT, HEAT_COOL` at the top of `brightly_life.py`. Console → Health → **What uses the
+processor** shows which program makes the heat (read from `/proc`, like `top`). Software can only reduce the heat;
+a Pi 4 doing this all day needs a **heatsink and a fan**.
+
+### Hearing fast (speech to text)
+whisper.cpp normally works on a **30-second window** and tries **5 guesses at once** (beam search), even for a 2-second
+sentence: about 4-5 s on a Pi 4. `brightly_ears.whisper_args()` tells it the clip is short (`--audio-ctx`: 50 steps per
+second of sound, at least 10 s), to take one guess (`--beam-size 1 --best-of 1`) and not to retry noise
+(`--no-fallback`): about 3x less work. The tablet gets the words back as soon as they are ready; the robot's answer
+follows (the tablet asks `/api/busy` for it).
 
 ---
 

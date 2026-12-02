@@ -142,6 +142,11 @@ def _clean_collision(v, old):
             except (TypeError, ValueError):
                 raise ValueError(f'collision {k} must be a number of cm')
             out[k] = max(1, min(400, n))
+    # The range is how far the sensors look: anything farther counts as "clear". A range shorter than the stop
+    # distances would switch the stopping off without saying so (KK had range 1 cm: nothing was ever "close").
+    need = max(out['front'], out['side'])
+    if out['range'] <= need:
+        out['range'] = min(400, max(need + 20, 100))
     return out
 
 

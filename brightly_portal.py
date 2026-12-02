@@ -66,7 +66,8 @@ CAM_QUALITY = int(os.environ.get('PORTAL_JPEG_QUALITY', '70'))
 FRAME_FILE = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
 SERIAL_PORT = os.environ.get('PORTAL_SERIAL', '/dev/ttyACM0')
 BAUD_RATE = 9600
-HOLD_TIMEOUT_S = 0.6        # no repeat from the browser for this long -> stop
+HOLD_TIMEOUT_S = 1.0        # no repeat from the browser for this long -> stop (0.6 stopped on every Wi-Fi hiccup)
+REASSERT_S = 1.0            # a held direction is sent again (not just K) at least this often
 KEEPALIVE_S = 0.25
 
 ON_MANUAL = None            # fn(why): the brain's life engine pauses when a person drives (set by rover_brain)
@@ -285,6 +286,11 @@ class Drive:
         self.last_cmd_at = 0.0
         self.last_hold = 0.0
         self.error = None
+        self.dir_t = 0.0                   # when the direction letter itself was last sent
+        self.arduino_stop_t = None         # callable -> time the Arduino last stopped by itself (OBSTACLE/BLOCKED/WATCHDOG)
+        self.late = 0                      # "still holding" signals that came too late (Wi-Fi / busy Pi)
+        self.late_last = None
+        self._late_said = 0.0
         self._lock = threading.Lock()
         threading.Thread(target=self._supervise, daemon=True).start()
 
@@ -333,10 +339,18 @@ class Drive:
             if speed is not None and speed != self.speed:
                 out += str(speed)
                 self.speed = speed
+            now = time.time()
+            stopped_itself = self.arduino_stop_t is not None and (self.arduino_stop_t() or 0) > self.dir_t
             if direction != self.dir or out:
                 out += direction
+            elif (stopped_itself and now - self.dir_t >= 0.5) or now - self.dir_t >= REASSERT_S:
+                # The Arduino stopped by itself (something close / no signal) but the button is still held:
+                # send the direction again, so it goes on as soon as the way is clear (K alone never restarts it).
+                out = direction
             else:
                 out = 'K'                   # same command held: just keep it alive
+            if out != 'K':
+                self.dir_t = now
             ok = self._send(out)
             if ok and out != 'K':
                 _note_motor(direction, self.speed)
@@ -369,9 +383,16 @@ class Drive:
                     if self.dir != 'S':
                         self._send('K')
                 continue
-            if time.time() - self.last_hold > HOLD_TIMEOUT_S:
+            gap = time.time() - self.last_hold
+            if gap > HOLD_TIMEOUT_S:
                 self.stop('released / link lost')
-                log("drive: no hold signal from the browser -> stopped")
+                self.late += 1
+                self.late_last = time.time()
+                if time.time() - self._late_said > 10:
+                    self._late_said = time.time()
+                    log(f"drive: no 'still holding' signal from the browser for {gap:.1f} s -> stopped for safety "
+                        f"({self.late} time(s) so far; it drives on when the next one arrives). Often: weak Wi-Fi / "
+                        f"Wi-Fi power saving on the Pi, or the Pi is too busy / hot.")
             else:
                 with self._lock:
                     if self.dir != 'S':
@@ -654,6 +675,7 @@ class Portal:
             llm = llm + [loc or {'provider': 'local', 'model': 'llama-server (offline)', 'state': 'unused'}]
         link = self.extra.get('link')
         ard = {'connected': d.connected, 'moving': d.dir, 'speed': d.speed, 'last_cmd': d.last_cmd,
+               'late_holds': d.late, 'late_last': d.late_last,
                'last_cmd_age_s': round(time.time() - d.last_cmd_at, 1) if d.last_cmd else None,
                'error': d.error}
         if link is not None and hasattr(link, 'status'):
@@ -1015,6 +1037,14 @@ class PortalHandler(BaseHTTPRequestHandler):
                         'help': (self.portal.extra['help']() or {}).get('state') if self.portal.extra.get('help') else None})
         elif path == '/api/status':
             self._json(self.portal.status())
+        elif path == '/api/sensors':             # light and fast: the Drive page asks 4 times a second
+            link, d = self.portal.extra.get('link'), self.portal.drive
+            ls = link.status() if link is not None and hasattr(link, 'status') else {}
+            self._json({'t': time.time(), 'distances': ls.get('distances'), 'limits': ls.get('limits'),
+                        'collision': ls.get('collision'), 'limits_on_arduino': ls.get('limits_on_arduino'),
+                        'last_stop': ls.get('last_stop'), 'firmware': ls.get('firmware'),
+                        'connected': ls.get('connected', d.connected), 'moving': d.dir, 'late': d.late,
+                        'dist_age_s': ls.get('dist_age_s')})
         elif path == '/api/heat':
             self._json({'samples': HEAT.history(), 'summary': HEAT.summary(), 'cpu_top': cpu_by_program(),
                         'every_s': HEAT.every})
@@ -1599,6 +1629,8 @@ def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=Non
         with ser_lock:
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
+    if ser is not None and hasattr(ser, 'self_stop_t'):
+        drive.arduino_stop_t = lambda: ser.self_stop_t
     portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal', instruct=instruct,
                     is_busy=is_busy, preview=preview, extra=extra)
     portal.start_background()
