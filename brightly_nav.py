@@ -39,6 +39,18 @@ def _pwm(level):
     return MIN_PWM + (MAX_PWM - MIN_PWM) * (level - 1) / 8
 
 
+def _pwm_pct(p):
+    """Wheel speed in % (the M command of sketch v4) -> signed PWM, same formula as the firmware."""
+    p = max(-100, min(100, int(p)))
+    if p == 0:
+        return 0.0
+    pwm = MIN_PWM + (MAX_PWM - MIN_PWM) * (abs(p) - 1) / 99
+    return pwm if p > 0 else -pwm
+
+
+TURN_PERCENT = 0.85         # firmware: a pivot (L/R) drives both sides at 85 % of the level's PWM
+
+
 def _norm_angle(a):
     """-180 < a <= 180"""
     a = (a + 180.0) % 360.0 - 180.0
@@ -148,6 +160,7 @@ class Tracker:
         p = saved if saved else home
         self.x, self.y, self.h = float(p['x']), float(p['y']), float(p.get('heading', 0)) % 360
         self.dir, self.level = 'S', 0
+        self.wheels = (0, 0)                        # % left/right while dir == 'M' (smooth curves)
         self.t = time.time()
         self.odo = 0.0                              # metres driven (commanded), ever
         self.odo_hist = deque(maxlen=600)           # (t, odo) every 0.5 s, for the GPS check
@@ -180,6 +193,21 @@ class Tracker:
         elif self.dir in ('L', 'R') and dt:
             self.h = (self.h + self.turn_dps(self.level) * dt * (1 if self.dir == 'R' else -1)) % 360
             self.last_motion = now
+        elif self.dir == 'M' and dt:
+            c = self.nav.cal
+            ref = _pwm(c['level'])
+            ul, ur = _pwm_pct(self.wheels[0]) / ref, _pwm_pct(self.wheels[1]) / ref
+            v = c['mps'] * (ul + ur) / 2                      # forward m/s
+            w = c['dps'] / TURN_PERCENT * (ul - ur) / 2       # degrees/s, + = turning right
+            r = math.radians(self.h + w * dt / 2)
+            m = self.nav.map
+            self.x = min(max(self.x + v * dt * math.cos(r), 0.0), m['width'])
+            self.y = min(max(self.y + v * dt * math.sin(r), 0.0), m['height'])
+            self.h = (self.h + w * dt) % 360
+            self.odo += abs(v) * dt
+            self.last_motion = now
+            if not self.trail or math.hypot(self.x - self.trail[-1][0], self.y - self.trail[-1][1]) > 0.15:
+                self.trail.append((round(self.x, 2), round(self.y, 2)))
         if not self.odo_hist or now - self.odo_hist[-1][0] >= 0.5:
             self.odo_hist.append((now, self.odo))
 
@@ -188,8 +216,16 @@ class Tracker:
             self._integrate()
             d = (direction or 'S').upper()[:1]
             self.dir = d if d in 'FBLR' else 'S'
+            self.wheels = (0, 0)
             if level is not None:
                 self.level = max(1, min(9, int(level)))
+
+    def note_wheels(self, left, right):
+        """The M command (wheel speeds in %, sketch v4) was sent."""
+        with self._lock:
+            self._integrate()
+            self.wheels = (int(left), int(right))
+            self.dir = 'M' if (left or right) else 'S'
 
     def tick(self):
         with self._lock:
@@ -284,6 +320,9 @@ class Nav:
 
     def note_motor(self, direction, level=None):
         self.tracker.note_motor(direction, level)
+
+    def note_wheels(self, left, right):
+        self.tracker.note_wheels(left, right)
 
     def _drive(self, direction, level):
         if self.driver:
@@ -483,6 +522,46 @@ class Nav:
         self._thread.start()
         return True, f"Follow me to the {place['name']}.", place
 
+    def go_pose(self, x, y, heading=None, level=None, label='my place'):
+        """Drive straight back to a spot (no map planning: used to go back where it started after
+        following someone). Turns to `heading` at the end. Quiet (no 'arrived' speech). Returns (ok, msg)."""
+        self.cancel('new destination', quiet=True)
+        pose = self.tracker.pose()
+        path = [(pose['x'], pose['y']), (float(x), float(y))]
+        lvl = level or self.cal['level']
+        place = {'name': label, 'x': float(x), 'y': float(y), 'quiet': True, 'heading': heading}
+        self._cancel.clear()
+        self.state = {'status': 'starting', 'target': label, 'path': [list(p) for p in path], 'index': 0,
+                      'message': f'Going back to {label}', 'started': time.time(), 'eta_s': None}
+        self._thread = threading.Thread(target=self._run, args=(place, path, lvl), daemon=True)
+        self._thread.start()
+        return True, f'Going back to {label}.'
+
+    def turn_by(self, degrees, level=None, timeout=None):
+        """Pivot on the spot by `degrees` (+ = right, may be more than 180), blocking, using the
+        dead-reckoning heading. Not while guiding. True when done."""
+        if self.active or abs(degrees) < 2:
+            return abs(degrees) < 2
+        lvl = level or self.cal['level']
+        dps = max(1.0, self.tracker.turn_dps(lvl))
+        d, sign = ('R', 1) if degrees > 0 else ('L', -1)
+        turned, last = 0.0, self.tracker.pose()['heading']
+        limit = time.time() + (timeout or abs(degrees) / dps * 2 + 2)
+        self._drive(d, lvl)
+        try:
+            while time.time() < limit:
+                h = self.tracker.pose()['heading']
+                turned += sign * _norm_angle(h - last)
+                last = h
+                left = abs(degrees) - turned
+                if left <= 1.0:
+                    break
+                time.sleep(min(0.02, left / dps))
+        finally:
+            self._drive('S', lvl)
+        time.sleep(0.3)
+        return abs(degrees) - turned <= 3.0
+
     def cancel(self, reason='stopped', quiet=False):
         if self.active:
             self._cancel.set()
@@ -497,22 +576,28 @@ class Nav:
 
     def _turn_to(self, bearing, lvl):
         """Pivot until the tracked heading reaches `bearing` (stops on the estimate, so any delay
-        in sending the commands doesn't make it overshoot)."""
+        in sending the commands doesn't make it overshoot). Counts the degrees turned, so a
+        half turn (180°) works too."""
         pose = self.tracker.pose()
         turn = _norm_angle(bearing - pose['heading'])
         if abs(turn) <= 4:
             return True
         d = 'R' if turn > 0 else 'L'
         sign = 1 if turn > 0 else -1
+        dps = max(1.0, self.tracker.turn_dps(lvl))
         self.state.update(status='turning', message=f"Turning {'right' if turn > 0 else 'left'} {abs(turn):.0f}°")
-        limit = time.time() + abs(turn) / max(1.0, self.tracker.turn_dps(lvl)) * 2 + 2
+        limit = time.time() + abs(turn) / dps * 2 + 2
+        turned, last = 0.0, pose['heading']
         self._drive(d, lvl)
         try:
             while not self._cancel.is_set() and time.time() < limit:
-                left = sign * _norm_angle(bearing - self.tracker.pose()['heading'])
-                if left <= 1.0 or left > 170:
+                h = self.tracker.pose()['heading']
+                turned += sign * _norm_angle(h - last)
+                last = h
+                left = abs(turn) - turned
+                if left <= 1.0:
                     break
-                self._cancel.wait(min(0.02, left / max(1.0, self.tracker.turn_dps(lvl))))
+                self._cancel.wait(min(0.02, left / dps))
         finally:
             self._drive('S', lvl)
         return not self._cancel.is_set() and self._wait(0.35)
@@ -596,13 +681,15 @@ class Nav:
                 self.on_event('error', str(e))
         finally:
             self._drive('S', lvl)
+        if ok and place.get('heading') is not None:
+            ok = self._turn_to(float(place['heading']), lvl)
         if ok:
             self.state.update(status='arrived', message=f"Arrived at the {place['name']}", index=len(path) - 1)
-            if self.on_event:
+            if self.on_event and not place.get('quiet'):
                 self.on_event('arrived', place['name'])
         elif self._fail and not self._cancel.is_set():
             self.state.update(status='error', message=f"Stopped: {self._fail}")
-            if self.on_event:
+            if self.on_event and not place.get('quiet'):
                 self.on_event('error', self._fail)
 
     # ---- calibration ----

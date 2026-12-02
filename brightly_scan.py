@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
 """
-BRIGHTLY LOOK-AROUND SCAN: the camera turns on its servos, takes a photo in every direction,
-works out what is where (Coral objects, known faces, distance sensors), then asks a vision AI
-(Gemini, when online) to describe the surroundings, and says a short summary.
+BRIGHTLY LOOK-AROUND SCAN + CAMERA SERVOS ("the head").
 
-Say "Rover, look around" (or press "Look around" in the portal). Results are kept in
-~/brightly_data/scans/<time>/ (photos + report.json, the last 10 scans).
+The camera sits on two Tower Pro SG90 servos (both 180°): the LOWER one turns it left/right (pan),
+the UPPER one tips it up/down (tilt). Since session 9 they are driven by the Arduino Mega (sketch v4:
+pins D30 = pan, D31 = tilt). The Mega checks the limits itself, so the camera cable is safe even if a
+command from here is wrong:
+    pan : at most `pan_limit` (90) degrees left or right of the front
+    tilt: never below the MARK (the lowest point KK chose), at most `tilt_range` (90) degrees above it
+Set-up once in the console (Settings > Camera servos > Set up): horns off, centre both, check the
+directions, horns back on (camera to the front / at the mark). See docs/PARTS_GUIDE.md §10.
 
-Wiring (the servos need their OWN 5-6 V supply; the Pi's 5 V pin can't feed them):
-    360 servo (pan, turns the camera round)  signal (orange/yellow) -> GPIO12 = header pin 32
-    180 servo (tilt, camera up/down)         signal (orange/yellow) -> GPIO13 = header pin 33
-    both servos  red   -> + of the 5-6 V servo supply (4xAA, or a 5 V buck converter off the 12 V battery)
-    both servos  brown -> - of that supply AND a Pi GND (header pin 34), so they share ground
+Look around: say "Rover, look around" (or press "Look around" in the portal). The head looks
+left .. right (5 photos), and the robot turns on the spot to look behind too (setting body_turn),
+works out what is where (Coral objects, known faces, distance sensors), asks a vision AI (Gemini,
+when online) to describe the surroundings and says a short summary.
+Results: ~/brightly_data/scans/<time>/ (photos + report.json, the last 10 scans).
 
-How the servos are driven: gpiozero (already on Raspberry Pi OS), software PWM. After every move
-the signal is switched off ("detached") so the servos don't buzz or jitter and a 360 servo stops.
-A 360 servo has no position sensor, so turns are TIMED: set "turn_s" (seconds for one full turn)
-in the portal (Settings > Camera servos > Turn once, then adjust until it makes exactly one turn).
-The camera always turns back to the front after a scan, so its cable never winds up.
-Settings: brightly_state 'scan' (pan '360'|'180'|'none', pins, turn_s, speed, tilt_level, steps, flip, ai).
+The older way (driver 'pi': servos on the Pi's GPIO12/13 with gpiozero, also a 360° pan servo) is
+still here (ServoRig) but not used unless Settings > Camera servos > driver = Pi.
+Settings: brightly_state 'scan'.
 """
 import json
 import os
@@ -32,8 +33,19 @@ SCANS = os.path.join(DATA, 'scans')
 KEEP = 10
 SETTLE_S = 0.5            # wait after a move so the photo isn't blurred
 
-DEFAULTS = {'pan': '360', 'pan_pin': 12, 'tilt': '180', 'tilt_pin': 13, 'turn_s': 2.0, 'speed': 0.4,
+DEFAULTS = {'driver': 'mega', 'pan': '180', 'tilt': '180',
+            # Mega (sketch v4): servo angle at the front / at the mark, how far they may go, which way
+            'pan_center': 90, 'pan_limit': 90, 'pan_dir': 1,
+            'tilt_mark': 90, 'tilt_range': 90, 'tilt_dir': 1,
+            'look_level': 0,      # degrees above the mark where the camera looks straight ahead
+            'look_floor': 0,      # degrees above the mark for the floor photo (0 = the mark itself)
+            'servo_speed': 180,   # degrees per second
+            'calibrated': False,  # set-up done: until then the servos stay off (no surprise moves)
+            'body_turn': True,    # look around: also turn the robot on the spot to see behind
+            # Pi GPIO driver (old)
+            'pan_pin': 12, 'tilt_pin': 13, 'turn_s': 2.0, 'speed': 0.4,
             'tilt_level': 90, 'tilt_down': 60, 'steps': 8, 'flip': False, 'ai': True}
+HEAD_FILE = os.path.join(DATA, 'head.json')      # where the head was last (so switching on doesn't jump)
 
 DIR_NAMES = [(0, 'front'), (45, 'front right'), (90, 'right'), (135, 'back right'), (180, 'behind'),
              (225, 'back left'), (270, 'left'), (315, 'front left'), (360, 'front')]
@@ -201,6 +213,31 @@ class ServoRig:
             self._angle(self.tilt, angle)
             return True
 
+    # ---------- what the scan and the life engine ask every rig ----------
+    kind = 'pi'
+    tracking_ok = False            # software PWM + detach after every move: too jumpy to follow faces
+
+    def view_plan(self):
+        with self.lock:
+            self._open()
+            if self.pan is None:
+                return [0]
+            if self.cfg['pan'] == '360':
+                n = max(1, int(self.cfg['steps']))
+                return [round(i * 360 / n, 1) for i in range(n)]
+            return [-90, -45, 0, 45, 90]
+
+    def floor_ok(self):
+        with self.lock:
+            self._open()
+            return self.tilt is not None
+
+    def relax(self):
+        pass                       # this driver always switches the signal off after a move
+
+    def head(self):
+        return {'pan': round(self.pos), 'tilt': None, 'on': False, 'moving': False}
+
     # ---------- portal test buttons ----------
     def test(self, action):
         """'left' / 'right' (nudge 1/16 turn, sets that as the new front), 'turn' (one full turn,
@@ -248,10 +285,370 @@ class ServoRig:
             return False, f'unknown test: {action}'
 
 
+# ───────────────────────── the servos on the Arduino Mega (sketch v4) ─────────────────────────
+class MegaRig:
+    """Both SG90 servos on the Arduino Mega: D30 = pan (lower), D31 = tilt (upper, the camera).
+    Commands over the robot's USB link (rover_brain.SerialLink.send_cmd):
+        Y<centre>,<limit>,<dir>,<mark>,<dir>,<range>,<speed>,<start pan>,<start tilt>;   set-up
+        P<deg>[,<speed>];  pan, degrees from the front (+ = right)
+        U<deg>[,<speed>];  tilt, degrees above the mark (0 = the mark = lowest allowed)
+        X                  relax (no pulses)
+    The Mega clamps every move to the limits (pan ±limit, tilt 0..range), so the cable is safe.
+    Angles here: pan = degrees right of the robot's front (negative = left), tilt = degrees above the mark."""
+
+    kind = 'mega'
+    tracking_ok = True
+
+    def __init__(self):
+        self.cfg = settings()
+        self.link = None                   # rover_brain.SerialLink, set by the brain
+        self.lock = threading.RLock()
+        self.error = None
+        self.configured = False            # Y sent since the Mega last started
+        self.setup_mode = False            # the set-up wizard is running (servos centred, horns off)
+        self.on = False                    # pulses running (as far as we know)
+        self.pos = 0.0                     # pan (the name the old scan code uses)
+        saved = _load_json(HEAD_FILE, {})
+        self._now = {'pan': float(saved.get('pan', 0)), 'tilt': float(saved.get('tilt', 0))}
+        self._move = {a: (0.0, self._now[a], self._now[a], 0.0) for a in ('pan', 'tilt')}   # (t0, from, to, deg/s)
+        self._saved = dict(self._now)
+        self._saved_t = 0.0
+        self.last_report = None
+
+    # ---------- limits (the same rules as the Mega) ----------
+    def limits(self):
+        c = self.cfg
+        pl = int(c['pan_limit']) if c.get('pan') != 'none' else 0
+        tr = int(c['tilt_range']) if c.get('tilt') != 'none' else 0
+        return pl, tr
+
+    def clamp(self, axis, deg):
+        pl, tr = self.limits()
+        if axis == 'pan':
+            return max(-pl, min(pl, float(deg)))
+        return max(0.0, min(float(tr), float(deg)))
+
+    # ---------- link ----------
+    def _ok_link(self):
+        link = self.link
+        if link is None or not getattr(link, 'connected', False):
+            return 'the Arduino is not connected'
+        if not link.is_v4():
+            return f"the Arduino sketch is older than v4.0 ({link.firmware or '?'}): upload sketch v4 (STARTUP_PROCEDURE §3)"
+        return None
+
+    def ready(self, need_setup=True):
+        """None if the head can move, else why not (a sentence for the console)."""
+        self.cfg = settings()
+        if self.cfg.get('pan') == 'none' and self.cfg.get('tilt') == 'none':
+            return 'no camera servos chosen (Settings > Camera servos)'
+        why = self._ok_link()
+        if why:
+            return why
+        if need_setup and not self.cfg.get('calibrated') and not self.setup_mode:
+            return 'the camera servos are not set up yet: Settings > Camera servos > Set up'
+        return None
+
+    def _send(self, cmd):
+        link = self.link
+        if link is None:
+            return False
+        return link.send_cmd(cmd)
+
+    def configure(self, centre=None, mark=None):
+        """Send Y with the settings (or the set-up wizard's middle position). Start = where we think they are."""
+        with self.lock:
+            self.cfg = c = settings()
+            pl, tr = self.limits()
+            pc = int(centre if centre is not None else c['pan_center'])
+            tm = int(mark if mark is not None else c['tilt_mark'])
+            start_p, start_t = round(self.angle('pan')), round(self.angle('tilt'))
+            cmd = (f"Y{pc},{pl},{1 if int(c['pan_dir']) >= 0 else -1},{tm},{1 if int(c['tilt_dir']) >= 0 else -1},"
+                   f"{tr},{int(c['servo_speed'])},{max(-90, min(90, start_p))},{max(0, min(90, start_t))}")
+            ok = self._send(cmd)
+            self.configured = ok
+            self.on = ok
+            self.error = None if ok else 'could not send the servo set-up to the Arduino'
+            return ok
+
+    def resync(self):
+        """The Mega restarted (READY): its servos are off again. Send the set-up if we had one."""
+        self.configured = False
+        self.on = False
+        if self.ready() is None:
+            self.configure()
+
+    def on_report(self, pan, tilt, on):
+        """'SV pan=.. tilt=.. on=..' from the Mega: a move finished there."""
+        self.last_report = {'pan': pan, 'tilt': tilt, 'on': on, 't': time.time()}
+        with self.lock:
+            now = time.time()
+            for axis, v in (('pan', pan), ('tilt', tilt)):
+                t0, a0, a1, spd = self._move[axis]
+                dur = abs(a1 - a0) / spd if spd else 0
+                if now - t0 >= dur - 0.05:         # no newer command on its way: take the Mega's number
+                    self._move[axis] = (now, float(v), float(v), 0.0)
+            self.on = bool(on)
+            self.pos = self.angle('pan')
+
+    # ---------- where the head is ----------
+    def angle(self, axis, t=None):
+        """Estimated angle at time t (default now): moves run at a known speed on the Mega."""
+        t0, a0, a1, spd = self._move[axis]
+        if not spd or a0 == a1:
+            return a1
+        dur = abs(a1 - a0) / spd
+        k = (( (t or time.time()) - t0) / dur) if dur > 0 else 1.0
+        return a0 + (a1 - a0) * max(0.0, min(1.0, k))
+
+    def head(self, t=None):
+        return {'pan': round(self.angle('pan', t), 1), 'tilt': round(self.angle('tilt', t), 1), 'on': self.on,
+                'moving': any(self.angle(a) != self._move[a][2] for a in ('pan', 'tilt'))}
+
+    def busy_until(self):
+        return max(self._move[a][0] + (abs(self._move[a][2] - self._move[a][1]) / self._move[a][3]
+                                        if self._move[a][3] else 0) for a in ('pan', 'tilt'))
+
+    def _remember(self):
+        now = time.time()
+        cur = {a: round(self._move[a][2], 1) for a in ('pan', 'tilt')}
+        if cur != self._saved and now - self._saved_t > 3:
+            self._saved, self._saved_t = cur, now
+            try:
+                _save_json(HEAD_FILE, cur)
+            except OSError:
+                pass
+
+    # ---------- moving ----------
+    def look(self, pan=None, tilt=None, speed=None):
+        """Point the head (non-blocking). Returns False (and sets error) if it can't move now."""
+        with self.lock:
+            why = self.ready()
+            if why:
+                self.error = why
+                return False
+            if not self.configured:
+                self.configure()
+            spd = max(10, min(600, int(speed or self.cfg['servo_speed'])))
+            now = time.time()
+            ok = True
+            for axis, val, letter in (('pan', pan, 'P'), ('tilt', tilt, 'U')):
+                if val is None:
+                    continue
+                goal = round(self.clamp(axis, val))
+                cur = self.angle(axis, now)
+                if goal == round(self._move[axis][2]) and self.on:
+                    continue                       # already going there
+                if self._send(f"{letter}{goal},{spd}"):
+                    self._move[axis] = (now, cur, float(goal), float(spd))
+                else:
+                    ok = False
+            self.on = self.on or ok
+            self.error = None if ok else 'could not send to the Arduino'
+            self.pos = self._move['pan'][2]
+            self._remember()
+            return ok
+
+    def wait(self, extra=0.0, limit=4.0):
+        end = min(time.time() + limit, self.busy_until() + extra)
+        while time.time() < end:
+            time.sleep(0.02)
+
+    def relax(self):
+        with self.lock:
+            if self._ok_link() is None and self.on:
+                self._send('X')
+            self.on = False
+            self._saved_t = 0
+            self._remember()
+
+    # ---------- what the scan uses ----------
+    @property
+    def can_pan(self):
+        return self.ready() is None and self.limits()[0] > 0
+
+    def level(self):
+        return self.clamp('tilt', self.cfg.get('look_level', 0))
+
+    def view_plan(self):
+        pl = self.limits()[0] if self.ready() is None else 0
+        if pl <= 0:
+            return [0]
+        return [-pl, round(-pl / 2), 0, round(pl / 2), pl]
+
+    def floor_ok(self):
+        return (self.ready() is None and self.limits()[1] > 0
+                and self.clamp('tilt', self.cfg.get('look_floor', 0)) + 5 <= self.level())
+
+    def pan_to(self, deg):
+        ok = self.look(pan=deg)
+        if ok:
+            self.wait(extra=0.15)
+        return ok
+
+    def front(self):
+        return self.pan_to(0)
+
+    def tilt_to(self, which):
+        """'level' (straight ahead), 'down' (the floor photo; never below the mark), 'up', or degrees above the mark."""
+        lvl = self.level()
+        deg = {'level': lvl, 'down': self.cfg.get('look_floor', 0), 'up': lvl + 30}.get(which, which)
+        ok = self.look(tilt=float(deg))
+        if ok:
+            self.wait(extra=0.15)
+        return ok
+
+    def describe(self):
+        why = self.ready(need_setup=False)
+        if why:
+            return f'camera servos off ({why})'
+        pl, tr = self.limits()
+        state = 'set up' if self.cfg.get('calibrated') else 'NOT set up yet'
+        return (f"SG90 servos on the Arduino Mega (pan D30 ±{pl}°, tilt D31 0..{tr}° above the mark), {state}")
+
+    def status(self):
+        self.cfg = settings()
+        pl, tr = self.limits()
+        why = self.ready()
+        return {'ok': why is None, 'error': why or self.error, 'text': self.describe(), 'driver': 'mega',
+                'pan': self.cfg['pan'] if pl else 'none', 'tilt': self.cfg['tilt'] if tr else 'none',
+                'pos': round(self.angle('pan')), 'head': self.head(), 'limits': {'pan': pl, 'tilt': tr},
+                'setup_mode': self.setup_mode, 'calibrated': bool(self.cfg.get('calibrated')),
+                'last_report': self.last_report, 'settings': self.cfg}
+
+    # ---------- console buttons and the set-up wizard ----------
+    def _save(self, **changes):
+        import brightly_state
+        st = brightly_state.get_state()
+        st.update(source='servo set-up', scan=dict(st.s.get('scan', {}), **changes))
+        self.cfg = settings()
+
+    def test(self, action):
+        """Console buttons. Set-up wizard: setup_middle, setup_show_right, setup_show_up, setup_flip_pan,
+        setup_flip_tilt, setup_done, setup_cancel. Fine-tuning: centre_left/right, mark_up/down, level_up/down,
+        save_level. Tests: look_left/right/up/level, front, wiggle, relax."""
+        with self.lock:
+            self.cfg = c = settings()
+            why = self._ok_link()
+            if why:
+                return False, why
+            if action == 'setup_middle':
+                self.setup_mode = True
+                self._move = {a: (time.time(), 0.0, 0.0, 0.0) for a in ('pan', 'tilt')}
+                if not self.configure(centre=90, mark=90):
+                    return False, 'could not talk to the Arduino'
+                self.look(pan=0, tilt=0, speed=60)
+                return True, ('Both servos are now in their middle (90°). With the horns OFF, put a small piece of tape '
+                              'on each shaft as a pointer, then press the two "show" buttons.')
+            if action in ('setup_show_right', 'setup_show_up'):
+                if not self.setup_mode:
+                    return False, 'press "Centre both" first (step 2)'
+                axis = 'pan' if action == 'setup_show_right' else 'tilt'
+                self.look(**{axis: 30}, speed=60)
+                self.wait(extra=1.0)
+                self.look(**{axis: 0}, speed=60)
+                self.wait(extra=0.2)
+                return True, ('Did the shaft turn the way the camera should turn RIGHT (seen from behind the robot)? '
+                              'If not, press "Other way".' if axis == 'pan' else
+                              'Did the shaft turn the way that LIFTS the camera? If not, press "Other way".')
+            if action in ('setup_flip_pan', 'setup_flip_tilt'):
+                key = 'pan_dir' if action == 'setup_flip_pan' else 'tilt_dir'
+                self._save(**{key: -int(c[key])})
+                if self.setup_mode:
+                    self.configure(centre=90, mark=90)
+                return True, f"Changed: {'right' if key == 'pan_dir' else 'up'} is now the other way. Press show again to check."
+            if action == 'setup_done':
+                if not self.setup_mode:
+                    return False, 'press "Centre both" first (step 2)'
+                self._save(pan_center=90, tilt_mark=90, calibrated=True,
+                           look_level=min(int(c.get('look_level', 0)), int(c['tilt_range'])))
+                self.setup_mode = False
+                self._move = {a: (time.time(), 0.0, 0.0, 0.0) for a in ('pan', 'tilt')}
+                self.configure()
+                return True, ('Saved: front = where the camera looks now, mark = its lowest point. It can only go up '
+                              'from here. Next: set "looks straight ahead" with ▲ / ▼, then try the test buttons.')
+            if action == 'setup_cancel':
+                self.setup_mode = False
+                self.relax()
+                return True, 'Set-up stopped, servos relaxed.'
+            if action in ('centre_left', 'centre_right', 'mark_up', 'mark_down'):
+                if not c.get('calibrated'):
+                    return False, 'do the set-up first'
+                if action.startswith('centre'):
+                    step = 2 * int(c['pan_dir']) * (1 if action == 'centre_right' else -1)
+                    self._save(pan_center=max(0, min(180, int(c['pan_center']) + step)))
+                    self.configure()
+                    self.look(pan=0, speed=60)
+                    return True, f"Front moved a little {'right' if action == 'centre_right' else 'left'} (centre angle {settings()['pan_center']}°)."
+                step = 2 * int(c['tilt_dir']) * (1 if action == 'mark_up' else -1)
+                self._save(tilt_mark=max(0, min(180, int(c['tilt_mark']) + step)))
+                self.configure()
+                self.look(tilt=0, speed=40)
+                return True, (f"Mark moved {'up' if action == 'mark_up' else 'DOWN'} 2° (mark angle {settings()['tilt_mark']}°)."
+                              + ('' if action == 'mark_up' else ' Careful: only if the cable is not pulled.'))
+            if action in ('level_up', 'level_down', 'save_level'):
+                if not c.get('calibrated'):
+                    return False, 'do the set-up first'
+                lvl = self.level()
+                if action != 'save_level':
+                    lvl = self.clamp('tilt', lvl + (5 if action == 'level_up' else -5))
+                    self._save(look_level=int(lvl))
+                self.look(tilt=lvl, speed=60)
+                return True, f'"Straight ahead" = {int(lvl)}° above the mark.' + (' (the mark itself)' if lvl == 0 else '')
+            why = self.ready()
+            if why:
+                return False, why
+            pl, tr = self.limits()
+            moves = {'look_left': {'pan': -pl}, 'look_right': {'pan': pl}, 'front': {'pan': 0},
+                     'left': {'pan': -min(pl, 45)}, 'right': {'pan': min(pl, 45)},
+                     'look_up': {'tilt': min(tr, self.level() + 30)}, 'up': {'tilt': min(tr, self.level() + 30)},
+                     'look_level': {'tilt': self.level()}, 'level': {'tilt': self.level()},
+                     'down': {'tilt': self.clamp('tilt', c.get('look_floor', 0))}}
+            if action in moves:
+                self.look(**moves[action], speed=120)
+                self.wait(extra=0.1)
+                return True, f"{action.replace('_', ' ').capitalize()}: done (pan {round(self.angle('pan'))}°, tilt {round(self.angle('tilt'))}° above the mark)."
+            if action == 'wiggle':
+                self.look(pan=-20, speed=120); self.wait(0.1)
+                self.look(pan=20, speed=120); self.wait(0.1)
+                self.look(pan=0, tilt=self.level() + 15, speed=120); self.wait(0.1)
+                self.look(tilt=self.level(), speed=120); self.wait(0.1)
+                return True, 'Wiggled both servos (pan ±20°, tilt 15° up and back).'
+            if action == 'relax':
+                self.relax()
+                return True, 'Servos relaxed (no power to them until the next move).'
+            if action == 'turn':
+                return False, 'not needed for 180° servos'
+            return False, f'unknown test: {action}'
+
+    def close(self):
+        pass
+
+
+def _load_json(path, default):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+
 # ───────────────────────── the scan ─────────────────────────
 class Scanner:
     def __init__(self):
-        self.rig = ServoRig()
+        self._rigs = {}
+        self.link = None               # the Arduino link (MegaRig sends its commands through it)
+        self.turn_body = None          # fn(degrees) -> True when the robot turned on the spot (+ = right)
+        self.can_turn_body = None      # fn() -> True when it may turn by itself now
         self.capture = None            # fn() -> path of a fresh JPEG (may reuse one path)
         self.detect = None             # fn([paths]) -> [[(label, score)], ...]
         self.identify = None           # fn(image_path) -> [{'name', 'similarity', ...}]
@@ -268,6 +665,18 @@ class Scanner:
             if not hasattr(self, k):
                 raise AttributeError(k)
             setattr(self, k, v)
+        if 'link' in kw and 'mega' in self._rigs:
+            self._rigs['mega'].link = kw['link']
+
+    @property
+    def rig(self):
+        """The servo driver chosen in the settings: 'mega' (Arduino, sketch v4) or 'pi' (GPIO, old)."""
+        kind = 'pi' if settings().get('driver') == 'pi' else 'mega'
+        if kind not in self._rigs:
+            self._rigs[kind] = MegaRig() if kind == 'mega' else ServoRig()
+            if kind == 'mega':
+                self._rigs[kind].link = self.link
+        return self._rigs[kind]
 
     def status(self):
         return {'busy': self.busy, 'progress': self.progress, 'rig': self.rig.status(),
@@ -322,26 +731,37 @@ class Scanner:
         os.makedirs(folder, exist_ok=True)
         rig = self.rig
         cfg = settings()
-        views, error = [], None
+        views, error, floor = [], None, None
+        plan = rig.view_plan()
+        # the head only turns ±90°: to see behind, the robot turns on the spot (if allowed now)
+        body = bool(cfg.get('body_turn', True) and self.turn_body and self.can_turn_body and self.can_turn_body()
+                    and (rig.kind == 'mega' or cfg['pan'] != '360'))
+        offsets = [0] if not body else ([0, 180] if len(plan) > 1 else [0, 90, 180, 270])
+        turned = 0
         with rig.lock:
-            rig._open()
-            if rig.pan is None:
-                plan = [0]
-            elif cfg['pan'] == '360':
-                n = max(1, int(cfg['steps']))
-                plan = [round(i * 360 / n, 1) for i in range(n)]
-            else:
-                plan = [-90, -45, 0, 45, 90]
             try:
                 rig.tilt_to('level')
-                for i, deg in enumerate(plan):
-                    self.progress = f'photo {i + 1} of {len(plan)}'
-                    rig.pan_to(deg)
-                    time.sleep(SETTLE_S if rig.pan is not None else 0)
-                    views.append({'i': i, 'deg': deg, 'dir': direction_name(deg),
-                                  'image': os.path.basename(self._photo(folder, f'view{i}.jpg'))})
-                floor = None
-                if rig.tilt is not None:
+                n_total, i = len(plan) * len(offsets), 0
+                for off in offsets:
+                    if off != turned:
+                        self.progress = 'turning round to look behind'
+                        if not self.turn_body(off - turned):
+                            break                          # not allowed / failed: keep what we have
+                        turned = off
+                    for deg in (plan if off == 0 else list(reversed(plan))):
+                        self.progress = f'photo {i + 1} of {n_total}'
+                        rig.pan_to(deg)
+                        time.sleep(SETTLE_S if len(plan) > 1 else 0)
+                        where = off + deg
+                        views.append({'i': i, 'deg': where, 'dir': direction_name(where),
+                                      'image': os.path.basename(self._photo(folder, f'view{i}.jpg'))})
+                        i += 1
+                if turned:
+                    self.progress = 'turning back'
+                    rig.pan_to(0)
+                    self.turn_body(-turned)            # back the way it came (to where it started)
+                    turned = 0
+                if rig.floor_ok():
                     self.progress = 'checking the floor'
                     rig.pan_to(0)
                     rig.tilt_to('down')
@@ -352,7 +772,9 @@ class Scanner:
                 floor = None
             finally:
                 try:
-                    rig.front()                        # always turn back (unwinds the cable)
+                    if turned and self.turn_body:
+                        self.turn_body(-turned)
+                    rig.front()                        # always back to the front (and level)
                     rig.tilt_to('level')
                 except Exception as e:
                     print(f'  [scan] could not turn back to the front: {e}')
@@ -530,8 +952,14 @@ def get_scanner():
 
 
 if __name__ == '__main__':
-    # Quick servo check on the Pi:  python3 ~/brightly_scan.py wiggle | turn | left | right | front | down | level
+    # Quick servo check on the Pi (old Pi-GPIO driver only):  python3 ~/brightly_scan.py wiggle | front | level
+    # With the servos on the Arduino Mega (normal since session 9) use the console: Settings > Camera servos,
+    # because the robot program holds the Arduino's USB port.
     import sys
+    if settings().get('driver') != 'pi':
+        print('The camera servos are on the Arduino Mega: use the console, Settings > Camera servos '
+              '(set-up wizard and test buttons).')
+        sys.exit(0)
     rig = get_scanner().rig
     print(rig.describe())
     if len(sys.argv) > 1:

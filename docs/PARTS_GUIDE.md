@@ -1,33 +1,46 @@
 # Parts guide: where to plug what, when it arrives
 
-Updated 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
+Updated 2026-12-01 (later): **sketch v4.0**: new ultrasonic pins (front D3/D4, left D22/D23, right D11/D12), the camera servos on the Mega (D30 / D31) with a set-up wizard (§10). Earlier: **moving to an Arduino Mega 2560** (same pin numbers, Mega pin map below), no ESP32; OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
 **This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
 exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Uno (sketch `firmware/rover_motor` v3)
+### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.0**)
+
+Sketch v4.0 is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
 
 | Pin | Used for |
 |---|---|
 | D0, D1 | USB serial to the Pi (never use) |
-| D2 | Front ultrasonic TRIG |
-| D3 | Front ultrasonic ECHO |
-| D4 | Left ultrasonic TRIG |
+| D3 | Front (middle) ultrasonic TRIG |
+| D4 | Front (middle) ultrasonic ECHO |
 | D5 | L298N ENA (left speed, PWM) |
 | D6 | L298N IN1 |
 | D7 | L298N IN2 |
 | D8 | L298N IN3 |
 | D9 | L298N IN4 |
 | D10 | L298N ENB (right speed, PWM) |
-| D11 | Left ultrasonic ECHO |
-| D12 | Right ultrasonic TRIG |
-| D13 | Right ultrasonic ECHO |
-| A0 | free, planned: battery voltage divider |
-| A1, A2, A3 | free |
-| A4 (SDA), A5 (SCL) | free, planned: I2C (MPU6050 tilt sensor, PCA9685 servo board) |
-| 5V, GND | the three ultrasonic sensors |
+| D11 | Right ultrasonic TRIG |
+| D12 | Right ultrasonic ECHO |
+| D22 | Left ultrasonic TRIG |
+| D23 | Left ultrasonic ECHO |
+| **D30** | **Lower camera servo (pan, left/right)** signal (orange wire) |
+| **D31** | **Upper camera servo (tilt, up/down, the camera)** signal (orange wire) |
+| 5V, GND | the three ultrasonic sensors (VCC / GND). A GND also for the servo supply's minus |
+| D2, D13 | free |
+| A0 | planned: battery voltage divider (§6) |
+| A1 | planned: MQ-135 smoke/gas analog out (§8) |
+| D18, D19 | planned: left / right wheel encoders (interrupt pins, §9) |
+| D20 (SDA), D21 (SCL) | planned: MPU6050 tilt / crash sensor (§7). **Not A4/A5 on the Mega.** (The OLED is on the Pi.) |
+| D24 (TRIG), D25 (ECHO) | planned: rear ultrasonic (protects reversing) |
+| D26 | planned: DHT22 temperature / humidity data (§8) |
+
+Tip: the Mega's double header (D22–D53) has two **5V** pins at the D22 end and two **GND** pins at the D52 end.
+
+**Old board (Uno, sketch v3.3):** sensors were on D2/D3 (front), D4/D11 (left), D12/D13 (right); the
+camera servos can't go on an Uno (its Servo library breaks PWM on D10 = ENB).
 
 ### Raspberry Pi 4
 
@@ -41,9 +54,11 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 | Header pin 6 (GND) | GPS GND |
 | Header pin 8 (GPIO14 TXD) | GPS RX (optional) |
 | Header pin 10 (GPIO15 RXD) | GPS TX |
-| Header pin 32 (GPIO12) | 360° pan servo signal (camera servos) |
-| Header pin 33 (GPIO13) | 180° tilt servo signal (camera servos) |
-| Header pin 34 (GND) | servo supply minus (common ground) |
+| Header pins 32 / 33 (GPIO12/13) | free (the camera servos used to go here; now they are on the Mega D30/D31) |
+| Header pin 3 (GPIO2 SDA) | OLED face SDA (I2C) |
+| Header pin 5 (GPIO3 SCL) | OLED face SCL (I2C) |
+| Header pin 17 (3.3 V) | OLED face VCC |
+| Header pin 9 (GND) | OLED face GND |
 | USB-C power | **official 5.1 V 3 A supply** (the tablet charger is too weak) |
 
 Never connect a 5 V signal (like an ultrasonic ECHO) to a Pi header pin: Pi pins are 3.3 V only.
@@ -52,20 +67,19 @@ That's why the ultrasonic sensors go on the Arduino.
 ---
 
 ## 1. Three HC-SR04 ultrasonic sensors (Have, **working** since 2026-11-30)
-> **Troubleshooting setting now (sketch v3.1):** `RANGE_CM = 10` at the top of the sketch: the sensors
-> only count things within **10 cm** (farther = "clear"), so it stops / refuses forward only within 10 cm.
-> Normal value: `RANGE_CM = 400` (about 4 m; then it stops at 25 cm in front, 15 cm on the corners).
-**What it does:** the Arduino stops driving forward when something is closer than 25 cm in front
-(15 cm on the corners), refuses to drive into it, and sends distances to the Pi 4 times a second.
+> **Collision distance is set in the console** (sketch v3.3): Drive → Collision distance, 1 cm to 4 m for
+> the front and the corners, no upload. Normal: front 25 cm, corners 15 cm, range 400 cm.
+**What it does:** the Arduino stops driving forward when something is closer than the collision distance
+(normal 25 cm in front, 15 cm on the corners; change it on Drive), refuses to drive into it, and sends distances to the Pi 4 times a second.
 Guiding waits ("Excuse me, please let me pass") and continues when the way is clear.
 
-**Connect** (each sensor: VCC → Arduino 5V, GND → GND):
-* FRONT, in the middle, facing straight ahead: TRIG → D2, ECHO → D3
-* LEFT, on the front-left corner, turned about 30° outward: TRIG → D4, ECHO → D11
-* RIGHT, on the front-right corner, turned about 30° outward: TRIG → D12, ECHO → D13
+**Connect** (each sensor: VCC → Arduino 5V, GND → GND; Mega, sketch v4.0):
+* FRONT, in the middle, facing straight ahead: TRIG → **D3**, ECHO → **D4**
+* LEFT, on the front-left corner, turned about 30° outward: TRIG → **D22**, ECHO → **D23**
+* RIGHT, on the front-right corner, turned about 30° outward: TRIG → **D11**, ECHO → **D12**
 * Mount them about 10-20 cm above the floor, not pointing at the floor or the robot's own wheels.
 
-**Switch on:** flash `firmware/rover_motor/rover_motor.ino` (v3) with the Arduino IDE (Board: Uno).
+**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.0) to the Mega (STARTUP_PROCEDURE §3).
 
 **Test:**
 1. Serial Monitor (9600, "No line ending"): you see `D -1 -1 -1` lines (-1 = nothing within 4 m).
@@ -83,6 +97,14 @@ If one sensor always shows -1: swap its TRIG/ECHO wires, check 5V/GND.
 battery later: a 12 V → 5 V **5 A** buck converter with a USB-C output (never the L298N's 5V pin).
 **Test:** Portal → Health → "Pi power: OK" while driving and talking; `vcgencmd get_throttled`
 prints `throttled=0x0`.
+
+## 2b. Cooling the Pi (Needed with "Alive" on)
+**Why:** watching people all day (camera + picture analysis) keeps the Pi 4 busy; without cooling it reaches
+80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). Brightly's heat guard then
+stops watching to cool down.
+**Fit:** aluminium heatsinks on the processor (+ RAM / USB chips) and a small 5 V fan (on header pins 4 = 5 V and
+6 = GND, or a fan case like the "Argon"/armour cases). Leave air space round the Pi inside the robot.
+**Test:** `vcgencmd measure_temp` while Brightly watches for 10 minutes: under 65 °C is good.
 
 ## 3. USB microphone (maybe arriving, software ready)
 **What it does:** the robot hears people directly ("Rover, take me to the library").
@@ -104,8 +126,8 @@ serial: **No** → serial port hardware: **Yes** → reboot.
 **Test:** `python3 ~/brightly_gps.py` (outside, wait a few minutes for satellites), then Portal →
 Map → GPS. Unplugged = "not connected", the map keeps working, no warnings.
 
-## 5. ESP32-S3 + INMP441 microphone (Sriram's, software ready)
-The robot's ears over Wi-Fi instead of USB. Wiring and steps: `docs/VOICE_INTEGRATION.md`
+## 5. ESP32-S3 + INMP441 microphone (not planned: KK decided no ESP32, 2026-12-01)
+Use a USB microphone (§3) for the robot's own ears. Kept only for reference: the robot's ears over Wi-Fi instead of USB. Wiring and steps: `docs/VOICE_INTEGRATION.md`
 part 2 (sketch `firmware/esp32_ears`). Switch on: Settings → Robot's own microphone → ESP32.
 
 ## 6. Battery voltage sensor (not yet bought, software not yet)
@@ -116,54 +138,56 @@ Arduino GND joined). 13 V on the battery gives about 3.2 V on A0 (safe).
 
 ## 7. MPU6050 tilt / crash sensor (Sriram's, software not yet)
 **What it does:** "I have tipped over / been hit" alerts in crisis mode.
-**Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND, SDA → A4, SCL → A5.
+**Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND. **Mega: SDA → D20, SCL → D21** (Uno: A4 / A5).
 
 ## 8. DHT22 temperature/humidity, MQ-135 smoke/gas (Sriram's, software not yet)
-Telemetry for crisis mode (a hot room, smoke). DHT22 data → A1 (10 kΩ pull-up to 5V if it's a bare
-sensor). MQ-135 analog out → A2, VCC 5V (it needs 1-2 days of first power-on to settle and gives
-only relative values, not real ppm). Better on the ESP32 later if the Uno runs out of pins.
+Telemetry for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D26** (10 kΩ pull-up to 5V if
+it's a bare sensor), MQ-135 analog out → **A1**, VCC 5V (it needs 1-2 days of first power-on to settle and
+gives only relative values, not real ppm).
 
 ## 9. Wheel encoders (future)
-They need the Uno's interrupt pins D2/D3, which the front ultrasonic uses now. When encoders come:
-move the front sensor to A1 (TRIG) / A2 (ECHO), put the encoders on D2/D3, and update the sketch.
-Or move everything to the Mega (more pins and interrupts).
+**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins).
+Needs a sketch update when they arrive.
 
-## 10. Camera servos: look around (Have: Tower Pro SG90 + Tower Pro 360°, software ready, not wired yet)
-**What it does:** a **360° continuous** servo turns the camera round (pan), a **180°** servo tilts
-it (straight ahead / floor). "Look around" takes 8 photos round the robot + one of the floor,
-finds things and people in them, and the vision AI describes the place out loud.
+## 10. Camera servos: the head (Have: 2x Tower Pro SG90 180°, software ready)
+**What it does:** the **lower** servo turns the camera left/right (pan), the **upper** servo tips it
+up/down (tilt). The camera sits on the upper one. Brightly uses them to look around, to look at people
+(face contact) and to follow them with its eyes; "look around" takes photos left → right (and behind, by
+turning on the spot) and describes the place.
 
-**KK's servos:** Tower Pro micro servos: **SG90 (180°)** for the camera angle (tilt) and the **Tower Pro
-360° micro servo** (SG90-360 / MG90S-360) for turning. The software is set up for them (180°: 0.5–2.4 ms;
-360°: 1.5 ms = stop). Micro servos are light: keep the camera + mount small, about 20–30 g at most.
-Each pulls up to ~0.7 A when it starts or is blocked, so 4×AA (or a 5 V 2 A buck) is enough for both.
+**Limits (to protect the camera cable), checked by the Arduino itself:**
+* pan: at most **90° left or right** of the front (the front = where the camera looked when you fitted the horn)
+* tilt: **never below the mark** (the lowest safe point you chose), at most **90° up** from it
+* A person beyond 90° to the side: the whole robot turns (only when "Moves by itself" is on).
 
 **Connect** (Tower Pro wires: **brown** = minus, **red** = +5 V, **orange** = signal):
-* 360° servo signal → Pi **header pin 32 (GPIO12)**
-* 180° servo signal → Pi **header pin 33 (GPIO13)**
-* Both servos' red + black → their **own 5–6 V supply**: 4×AA batteries, or a 5 V buck converter
-  from the 12 V battery. **Never** from the Pi's 5 V pins (a servo pulls up to 1 A when it starts:
-  the Pi would reset).
-* Join the supply's **minus** to a Pi GND, **header pin 34** (common ground, or the signal doesn't work).
-* Not on the Arduino: its Servo library breaks PWM on pin 10, which is ENB (right wheels).
+* lower servo (pan) orange → Mega **D30**
+* upper servo (tilt) orange → Mega **D31**
+* both red + brown → their **own 5–6 V supply**: a 5 V buck converter from the 12 V battery (e.g. LM2596 /
+  XL4015 set to 5.0–5.5 V) or a 4×AA box. **Never** from the Mega's or the Pi's 5V pin (an SG90 pulls up to
+  ~0.7 A when it starts: the board would reset).
+* that supply's **minus** also → a Mega **GND** (common ground, or the signal doesn't work)
+* Keep the camera + bracket light (20–30 g): SG90s are small.
 
-**Switch on (once, on the Pi):** `sudo apt install -y python3-gpiozero python3-lgpio`, restart the
-robot. Settings → Camera servos: types 360° / 180°, pins GPIO12 / GPIO13 (the defaults), Save.
+**Software:** upload sketch v4.0 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
+**off** after every start until the set-up is done, so nothing moves by surprise.
 
-**Calibrate (once):**
-1. Settings → Camera servos → **Wiggle both**: both move a little, then stop.
-2. **Turn once (calibrate)**: the camera should turn exactly one full turn. Stops short → make
-   "Seconds for one full turn" bigger; goes past → smaller. Save, try again until it ends at the front.
-3. **◀ Nudge left / Nudge right ▶** until the camera looks straight ahead: that is now the front.
-4. **Tilt: ahead / Tilt: floor**: change the two tilt angles until "ahead" is level and "floor"
-   sees the floor in front of the wheels. Turns the wrong way → tick "Turns the wrong way".
+**Set up once** (console → Settings → Camera servos):
+1. **Horns off**: unscrew the plastic arm of both servos and pull it off the shaft (the camera is loose, its
+   cable can't be pulled).
+2. **Centre both**: both shafts go to their middle (90°).
+3. Tape a little pointer on each shaft. **Show RIGHT**: the lower shaft turns 30° and back. Is that the way the
+   camera should turn right (seen from behind the robot)? If not, **Other way**. **Show UP** for the upper one
+   (the way that lifts the camera), **Other way** if not.
+4. **Centre again**, push the horns back on: the lower one with the camera looking straight to the **front**,
+   the upper one with the camera at its **lowest safe point** (the mark). Screw them in. **Done: save front + mark**.
+5. **Straight ahead**: ▲ 5° / ▼ 5° until the camera looks straight ahead.
+Fine-tune: "Front a bit left/right", "Mark 2° up/down" (only down if the cable has room). Then test: Look
+left / right / up / straight ahead, Wiggle. A servo that buzzes at the end: make its limit 5–10° smaller
+(Limits and options).
 
-**Test:** Look around page → **Look around now** (or say "Rover, look around"). On the Pi without
-the console: `python3 ~/brightly_scan.py wiggle` (also `turn`, `left`, `right`, `front`, `down`, `level`).
-The 360° servo is timed (it has no position sensor), so it can drift a little: nudge it back.
-
-**Later, more servos:** a PCA9685 servo board on the Pi's I2C pins (3 = SDA, 5 = SCL) with its own
-5–6 V supply drives up to 16 servos without jitter.
+**Test:** Look around page → **Look around now** (or say "Rover, look around"). Dashboard: the camera picture
+shows a box around each person it sees (yellow = the one it pays attention to).
 
 ## 10b. Face recognition (software ready, needs two downloads once)
 **What it does:** remembers people who agree, greets them by name ("Ah, Raj! How good to see you
@@ -183,6 +207,33 @@ remember my face, my name is Raj". More photos (different light) = better recogn
 **Test:** "Rover, who am I?" → their name. "Who do you know?" → the list. "Forget my face" → deleted.
 Settings → People: greet people it knows (once per 10 min each), say hello to new faces (standby
 only). Greeting uses the camera every 4 s: switch it off if the Pi is too busy.
+
+## 12. OLED face: eyes with emotions (Have, software ready)
+**What it does:** a small 128×64 OLED shows Brightly's eyes, following the robot: happy (looks around,
+blinks, now and then a ^^ smile), talking (^^ eyes + moving mouth), listening, hearing (sound bars),
+thinking (eyes up + dots), sleeping (OFF, "z Z"), sad (no internet), alert (crisis), love (heart eyes
+when it recognises someone), surprised (obstacle stop), waiting (calling a person).
+
+**Which OLED:** 0.96" **SSD1306** (most common) or 1.3" **SH1106**, I2C, 4 pins (GND VCC SCL SDA).
+
+**Connect to the Pi** (not the Arduino: its memory is too small and the brain is on the Pi):
+* VCC → **pin 17** (3.3 V)   * GND → **pin 9**   * SDA → **pin 3** (GPIO2)   * SCL → **pin 5** (GPIO3)
+* Check the order printed on your OLED: some boards start with VCC, some with GND.
+
+**Switch on (once, on the Pi):** `sudo raspi-config nonint do_i2c 0`, then
+`sudo apt install -y python3-smbus i2c-tools python3-pil`, reboot. The robot finds the OLED by itself
+(address 0x3C or 0x3D) and prints `OLED face: on (ssd1306 at 0x3c)` at the start.
+* 1.3" SH1106 (picture shifted / a noisy stripe): add `export OLED=sh1106` to `~/.bashrc`.
+* Mounted upside down: `export OLED_FLIP=1`. Switch it off: `export OLED=off`.
+
+**Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
+shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
+**Not working?** `python3 ~/brightly_oled.py doctor` checks every step and shows two test pictures.
+**"[oled] the screen stopped answering ([Errno 5] / [Errno 121])"** = the Pi lost the OLED for a moment (it
+comes back by itself). In this order: only ONE Brightly running (two programs drawing at once corrupt each
+other); the 4 jumper wires firm and short, not running along the motor / servo wires; power the OLED from
+**pin 1 or 17 (3.3 V)**, or from **pin 2 / 4 (5 V)** if the board has a regulator (most 4-pin boards do: a small
+3-leg chip marked 662K); slower I2C: add `dtparam=i2c_arm_baudrate=50000` to `/boot/firmware/config.txt`, reboot.
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.

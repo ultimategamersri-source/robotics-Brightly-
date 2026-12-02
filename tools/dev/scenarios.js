@@ -113,7 +113,7 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   check('supervisor: robot says the operator is listening', await until(async () => (await turns()).some((t) => /listening now/.test(t.bot))));
   await p.fill('#ins', 'Hello, I am the supervisor. How can I help?'); await p.press('#ins', 'Enter');
   check('supervisor: your words are spoken and noted', await until(async () => (await turns()).some((t) => t.kind === 'say' && /I am the supervisor/.test(t.bot))));
-  check('supervisor: chat shows the visitor', (await p.textContent('#bubbles')).includes('Visitor'));
+  check('supervisor: chat shows the visitor', (await p.textContent('#bubbles')).includes('Customer'));
   await p.click('[data-act=helpdone]');
   check('supervisor: Done closes it', await until(async () => !(await get('help')).open));
 
@@ -146,10 +146,10 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   await post('instruct', { text: 'tell me a joke', source: 'tablet' });
   const prompt = fs.existsSync(W + '/last_prompt.txt') ? fs.readFileSync(W + '/last_prompt.txt', 'utf8') : '';
   check('AI context: rules about who is talking', prompt.includes('Who is talking'));
-  check('AI context: operator and visitor labelled', prompt.includes('[Operator] please greet the visitor') && prompt.includes('[Visitor] tell me a joke'));
+  check('AI context: operator and visitor labelled', prompt.includes('[Operator] please greet the visitor') && prompt.includes('[Customer] tell me a joke'));
   await p.goto(U + '#conversations'); await p.waitForTimeout(2500);
   const ct = await p.textContent('#convlist');
-  check('conversations: visitor, operator and robot lines', ct.includes('Visitor') && ct.includes('Operator') && ct.includes('Brightly') && ct.includes('I want to see the supervisor'));
+  check('conversations: visitor, operator and robot lines', ct.includes('Customer') && ct.includes('Operator') && ct.includes('Brightly') && ct.includes('I want to see the supervisor'));
   check('conversations: exact words noted', ct.includes('exact words from the operator'));
   await p.check('#chelp'); await p.waitForTimeout(300);
   check('conversations: "asked for the supervisor" filter', (await p.locator('#convlist details').count()) >= 1 && (await p.textContent('#convlist')).includes('supervisor'));

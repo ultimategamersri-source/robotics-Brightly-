@@ -32,11 +32,22 @@ sudo shutdown -h now
 
 ---
 
+### Stop EVERYTHING (if things fight: "Address already in use", "failed to acquire camera", "multiple access on port")
+Those errors mean an old copy of Brightly is still running. Since session 9 a second copy refuses to start and
+says so. Stop all parts, wait, start once:
+```bash
+pkill -f rover_brain.py; pkill -f perception_worker; pkill -f rpicam; pkill -f llama-server; sleep 3
+```
+Check nothing is left (no output = all stopped):
+```bash
+pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
+```
+
 ## 2. Update the robot's programs (after Claude changes something)
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
@@ -56,7 +67,8 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
-The board is an **Arduino Uno**. The sketch is `firmware/rover_motor/rover_motor.ino` (v3.1).
+The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
+`firmware/rover_motor/rover_motor.ino` (**v4.0**, Mega only: motors, 3 obstacle sensors, the 2 camera servos).
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -67,6 +79,10 @@ cd ~ && curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/
 ```
 ```bash
 ~/bin/arduino-cli core update-index && ~/bin/arduino-cli core install arduino:avr
+```
+Sketch v4 also needs the **Servo** library (once only; the Arduino IDE on a PC already has it):
+```bash
+~/bin/arduino-cli lib install Servo
 ```
 
 **A2. Get the newest sketch** (the update block in section 2).
@@ -85,30 +101,36 @@ sudo fuser -v /dev/ttyACM0
 ```bash
 ls /dev/ttyACM* /dev/ttyUSB* 2>/dev/null
 ```
-Usually `/dev/ttyACM0` (sometimes `/dev/ttyACM1` after a USB drop, `/dev/ttyUSB0` for some clones).
-Use that name in A5.
-
-**A5. Compile and upload (Uno):**
+Usually `/dev/ttyACM0` (sometimes `/dev/ttyACM1` after a USB drop). A **Mega clone with a CH340 chip**
+shows as `/dev/ttyUSB0`: use that name in A3 and A5, and tell the robot program once:
 ```bash
-~/bin/arduino-cli compile --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor && ~/bin/arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:uno ~/robotics-Brightly-/firmware/rover_motor
+echo 'export ROVER_SERIAL=/dev/ttyUSB0' >> ~/.bashrc && source ~/.bashrc
 ```
+(Only if it really is `/dev/ttyUSB0`. Genuine Megas are `/dev/ttyACM0`, then do nothing.)
+**KK's Mega is `/dev/ttyUSB0`** (set 2026-12-01): in A3 and A5 use `/dev/ttyUSB0` instead of `/dev/ttyACM0`.
+
+**A5. Compile and upload (Mega 2560):**
+```bash
+~/bin/arduino-cli compile --fqbn arduino:avr:mega:cpu=atmega2560 ~/robotics-Brightly-/firmware/rover_motor && ~/bin/arduino-cli upload -p /dev/ttyACM0 --fqbn arduino:avr:mega:cpu=atmega2560 ~/robotics-Brightly-/firmware/rover_motor
+```
+(Still on the Uno: use `arduino:avr:uno` in both places.)
 Good: `Sketch uses … bytes` and then no `Error` lines.
 
 **A6. Start the robot again:**
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v3.1 range=…cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.0 mega range=400cm`.
 
 ### Way B: from the PC (Arduino IDE)
 
-1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/gallant-knuth-l20x3a.zip
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/friendly-ride-uxm4pa.zip
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
-4. Tools → Board → **Arduino Uno**. Tools → Port → the Arduino's COM port.
+4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v3.1 …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.0 mega …`;
    type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
@@ -121,29 +143,26 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 | `Permission denied` | your user may not use the port | `sudo usermod -aG dialout pixel`, then log out and in |
 | still failing | — | Way B (PC), or send the output to Claude |
 
-### Changing the sensor distance
+### Changing the collision distance (no upload needed, sketch v3.3)
 
-At the top of `rover_motor.ino`:
-```
-const int RANGE_CM = 10;        // now (troubleshooting): only things within 10 cm count
-```
-Set it to `400` for normal use (then it stops 25 cm before something in front, 15 cm at the corners:
-`STOP_CM_FRONT`, `STOP_CM_SIDE`). Upload again after changing it.
+Console → **Drive → Collision distance**: type the front / corners distance in cm (1 to 400 = 4 m) or tap
+a quick choice (5 cm … 4 m), **Save**. The line under it says `✓ The Arduino uses: front …` when the
+Arduino has it. It's kept on the robot and sent again every time the Arduino starts.
+"Sensor range" (normal 400): anything farther counts as clear. The old way (editing `RANGE_CM` in the
+sketch) is no longer needed; the numbers in the sketch are only the start values.
 
-To edit on the Pi:
-```bash
-nano ~/robotics-Brightly-/firmware/rover_motor/rover_motor.ino
-```
-(`Ctrl + O`, Enter = save, `Ctrl + X` = close.) Note: the next update (section 2) puts GitHub's version back.
+By hand in the Arduino IDE Serial Monitor (9600, No line ending): `Z25,15,400;` = front 25 cm, corners
+15 cm, range 400 cm; the Arduino answers `OK limits front=25 side=15 range=400`. `?` shows them too.
 
 ### The Arduino pins (must match the sketch)
 
 | Part | Pins |
 |---|---|
 | L298N motors | ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10 (ENA/ENB jumpers off) |
-| HC-SR04 front / left / right | TRIG D2 / ECHO D3, TRIG D4 / ECHO D11, TRIG D12 / ECHO D13 (VCC 5 V, GND) |
+| HC-SR04 front (middle) / left / right | TRIG D3 / ECHO D4, TRIG D22 / ECHO D23, TRIG D11 / ECHO D12 (VCC 5 V, GND) |
+| Camera servos (SG90) | lower (pan) signal D30, upper (tilt) signal D31; power from their own 5 V supply, its minus to a Mega GND |
 
-The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Uno.
+The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Mega or the Uno.
 
 ---
 
