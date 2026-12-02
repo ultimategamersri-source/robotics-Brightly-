@@ -203,6 +203,16 @@ def run():
     api('state', {'power': True})
     on = wait_for(lambda: life()['state'] == 'idle' and life()['perception']['running'] and life(), 12)
     check('power on -> watching again', bool(on), life()['state'])
+    # ---------- 11. heat guard (session 10): warm from 75 °C, rests from 79 °C until under 72 °C ----------
+    tf = os.path.join(W, 'temp.txt')
+    for c, want in ((76500, 'warm'), (79500, 'hot'), (74000, 'hot'), (71000, 'ok')):
+        open(tf, 'w').write(str(c))
+        got = wait_for(lambda: life().get('heat') == want, 12)
+        check(f'heat: {c / 1000:g} °C -> {want}', bool(got), str(life().get('heat')))
+        if want == 'hot' and c == 79500:
+            check('heat: hot -> stopped watching (perception off)', bool(wait_for(lambda: not life()['perception']['running'], 6)))
+    check('heat: cooled down -> watching again', bool(wait_for(lambda: life()['perception']['running'], 12)))
+    open(tf, 'w').write('55000')
     # ---------- limits were never broken ----------
     sv = jread('servos.json') or {}
     check('servo log: pan never beyond ±90, tilt never below the mark',

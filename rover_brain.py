@@ -1244,6 +1244,8 @@ class SerialLink:
         self.dist = {'front': None, 'left': None, 'right': None}
         self.dist_t = 0.0
         self.last_stop = None
+        self.self_stop_t = 0.0            # last OBSTACLE / BLOCKED / WATCHDOG (the console re-sends a held direction)
+        self._stop_said = ('', 0.0)
         self.on_stop = None             # fn(line) when the Arduino stopped by itself
         self.on_ready = None            # fn() when the Arduino (re)started: its servos are off again (sketch v4)
         self.on_servo = None            # fn(pan, tilt, on) when the camera servos finished a move ("SV ...")
@@ -1360,15 +1362,19 @@ class SerialLink:
             threading.Thread(target=self.send_limits, daemon=True).start()
         elif line.startswith(('OBSTACLE', 'BLOCKED')):
             self.last_stop = {'t': time.time(), 'text': line}
+            self.self_stop_t = time.time()
             _moving.clear()
             _nav_note('S', 6)
-            print(f"\n  [arduino] {line}")
+            if line != self._stop_said[0] or time.time() - self._stop_said[1] > 5:   # not again and again while held
+                self._stop_said = (line, time.time())
+                print(f"\n  [arduino] {line}")
             if self.on_stop:
                 try:
                     self.on_stop(line)
                 except Exception:
                     pass
         elif line.startswith('WATCHDOG'):
+            self.self_stop_t = time.time()
             _nav_note('S', 6)
 
     def _after_ready(self):
@@ -1451,6 +1457,7 @@ class SerialLink:
     def status(self):
         return {'connected': self.connected, 'port': self.port, 'firmware': self.firmware,
                 'error': self.error, 'distances': self.dist if self.has_distances() else None,
+                'dist_age_s': round(time.time() - self.dist_t, 2) if self.dist_t else None,
                 'limits': self.LIMITS, 'collision': self.collision,
                 'limits_on_arduino': self.limits_on_arduino, 'sets_limits': self.can_set_limits(),
                 'last_stop': self.last_stop,

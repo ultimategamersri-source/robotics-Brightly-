@@ -10,5 +10,36 @@ def fake_vision(prompt, jpegs):            # stands in for Gemini vision in the 
     return ("Front: a person looking at the camera.\nLeft: an open doorway.\nNo hazards seen. Most open: left.\n"
             "SAY: How delightful, I can see someone in front of me. The doorway to the left is clear.", 'gemini (fake)')
 rb._vision_ai = fake_vision
+if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.txt: "gemini=ok|busy|down|404 nvidia=ok|down"
+    def fake_cloud():
+        sys.path.insert(0, os.path.join(REPO, 'software', 'llm'))
+        from brightly_llm import FailoverLLM, providers as P
+        import time as _t
+        def transport(url, headers, body, timeout):
+            try:
+                mode = dict(x.split('=') for x in open(os.path.join(W, 'cloud.txt')).read().split())
+            except Exception:
+                mode = {}
+            who = 'gemini' if 'googleapis' in url else 'nvidia'
+            m = mode.get(who, 'ok')
+            with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
+                f.write(f"{who} {m}\n")
+            if m == 'busy':
+                return P.HttpResponse(503, {}, {"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}})
+            if m == '404':
+                return P.HttpResponse(404, {}, {"error": {"message": "models/x is not found"}})
+            if m == 'down':
+                _t.sleep(min(timeout, 2))
+                raise P.ProviderError(P.NETWORK, 'network error: timed out')
+            text = f"Certainly, this is {who} speaking. [CMD:NORMAL:S:0]"
+            if who == 'gemini':
+                return P.HttpResponse(200, {}, {"candidates": [{"content": {"parts": [{"text": text}]}}]})
+            return P.HttpResponse(200, {}, {"choices": [{"message": {"content": text}}]})
+        rb.CLOUD_LLM = FailoverLLM([P.GeminiProvider('fake', 'gemini-fake'), P.nvidia_provider('fake', 'nvidia-fake')],
+                                   transport=transport, timeout_s=3)
+        print("  Cloud LLM: FAKE gemini + nvidia ($W/cloud.txt)")
+        rb.CLOUD_LLM.start_watch(every_s=2)
+        rb.threading.Thread(target=rb._first_ai_check, daemon=True).start()
+    rb.init_cloud_llm = fake_cloud
 sys.argv = ['rover_brain.py', '--portal']
 rb.main()

@@ -82,6 +82,7 @@ function route() {
   if (prev === 'map' && p !== 'map' && mapApi) mapApi.hide();
   if (p === 'map') { if (!mapApi) mapApi = initMap({ api, toast, esc, $, dur }); mapApi.show(); }
   if (p === 'home') { loadProfile(); renderActivity(true); setTimeout(pollLife, 60); }   // later: pollLife's timer is declared below
+  if (p === 'drive') setTimeout(pollSensors, 60);                                       // fast radar (declared below)
   setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
@@ -549,8 +550,26 @@ function renderDrive(s) {
   if (a.last_stop && Date.now() / 1000 - a.last_stop.t < 6) $('driveres').textContent = a.last_stop.text.replace('OBSTACLE stopped:', 'Stopped for an obstacle:').replace('BLOCKED forward:', "Won't go forward, something is close:");
   if (a.error && held) $('driveres').textContent = '✗ ' + a.error;
   renderCollision(a);
-  drawRadar(a);
+  if (!SENS) drawRadar(a);
 }
+// Fast sensor feed for the Drive page (4 times a second, light): the radar shows what the Arduino measures now
+let SENS = null, sensTimer = null;
+async function pollSensors() {
+  clearTimeout(sensTimer);
+  if (page !== 'drive' || document.hidden) { SENS = null; return; }
+  try {
+    const r = await fetch('/api/sensors', { cache: 'no-store' });
+    if (r.ok) {
+      SENS = await r.json();
+      drawRadar(SENS);
+      const age = SENS.dist_age_s;
+      if (SENS.connected && age != null && age > 2) $('sonartext').textContent = `No new distances for ${Math.round(age)} s: the Arduino stopped sending (sketch / USB?).`;
+      if (SENS.last_stop && Date.now() / 1000 - SENS.last_stop.t < 3 && held) $('driveres').textContent = SENS.last_stop.text.replace('OBSTACLE stopped:', 'Stopped for an obstacle:').replace('BLOCKED forward:', "Won't go forward, something is close:") + ' It goes on by itself when the way is clear.';
+    }
+  } catch {}
+  sensTimer = setTimeout(pollSensors, 250);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && page === 'drive') pollSensors(); });
 // collision distances (settings 'collision', sent to the Arduino as "Z front,side,range;")
 let collDirty = false;
 ['collfront', 'collside', 'collrange'].forEach((id) => $(id).addEventListener('input', () => { collDirty = true; }));
@@ -566,6 +585,7 @@ function renderCollision(a) {
     : !a.sets_limits ? `Saved, but the Arduino sketch is older than v3.3 (${a.firmware || '?'}): upload v3.3 to use it.`
     : on && on.front === c.front && on.side === c.side && on.range === c.range ? `✓ The Arduino uses: front ${cm(on.front)}, corners ${cm(on.side)}, range ${cm(on.range)}`
     : 'Sending to the Arduino…';
+  if (c.range < 30) $('collres').textContent += ` · Careful: with a range of ${cm(c.range)} the sensors see almost nothing, so it hardly ever stops.`;
 }
 async function saveCollision(front, side, range) {
   const r = await api('state', { collision: { front, side, range } });
@@ -1037,8 +1057,9 @@ function renderHealth(s) {
     const using = s.llm.find((x) => x.provider !== 'local' && (x.state === 'ok' || x.state === 'unused') && x.available !== false);
     for (const x of s.llm) {
       const st = x.state || (x.available ? 'ok' : 'trouble');
-      const val = { ok: 'Working', unused: 'Not asked yet', trouble: 'Problem', down: 'DOWN', resting: 'Daily limit reached' }[st] || st;
+      const val = x.provider === 'local' && st === 'unused' ? 'Standing by' : { ok: 'Working', unused: 'Not asked yet', trouble: 'Problem', down: 'DOWN', resting: 'Daily limit reached' }[st] || st;
       const bits = [esc(x.model || '')];
+      if (x.provider === 'local' && st === 'unused') bits.push('answers when there is no internet or the cloud AIs fail');
       if (x.detail && st !== 'ok') bits.push(`<b>${esc(x.detail)}</b>`);
       if (st === 'down' && x.down_since_t) bits.push(`since ${esc(when(x.down_since_t))} (${x.fails_in_row} failed tries)`);
       if ((st === 'down' || st === 'trouble') && x.provider !== 'local') bits.push(using ? `skipped: answers come from ${esc(NAME[using.provider] || using.provider)}` : 'answers come from the offline brain');

@@ -32,7 +32,18 @@ names, so start it from a command of its own.)
 Python needs `pyserial` and `pillow`. Without `VENV` the faces and servos are simply off.
 
 Portal: http://localhost:8830 (any user name, password `pw`). Work folder `W=/tmp/brightly_fake`
-(`brain.log`, `data/`, `logs/`). Stop everything: `pkill -f tools/dev/harness.py; pkill -f fake_`
+(`brain.log`, `data/`, `logs/`). Stop everything: `pkill -f harness.py; pkill -f fake_; pkill -f perception_worker; pkill -f faces_worker`
+(the script only stops a harness started from **its own** folder: a copy of the repo elsewhere leaves a second
+brain running, which fights over the fake Arduino exactly like two brains on the Pi).
+
+Session 10 extras:
+* `FAKE_CLOUD=1 … run_fake_robot.sh`: a fake Gemini + NVIDIA instead of "no keys"; `$W/cloud.txt` sets them, e.g.
+  `echo "gemini=busy nvidia=ok" > $W/cloud.txt` (busy = 503 high demand, down = times out, 404 = model not found);
+  calls go to `$W/cloud_calls.txt`. Health shows the AI cards. Leave it off for scenarios.js (it reads the local
+  fake llama's prompt).
+* `echo 77000 > $W/temp.txt`: the Pi temperature in millidegrees (heat guard + Health).
+* The fake whisper answers `--help` like a current whisper.cpp; the options of the last run are in `$W/whisper_args.txt`.
+* GET `/api/sensors` is what the Drive radar polls 4x a second.
 
 ## Browser check
 
@@ -44,7 +55,8 @@ look-around, opens `/ears` with Chromium's fake microphone, checks the phone lay
 drawers) and prints `ERRORS: none` when the pages have no script errors. Screenshots: `s_home.png`,
 `s_settings.png`, `s_scan.png`, `s_ears.png`, `s_phone.png`.
 
-`scenarios.js` checks whole stories (56 checks, prints `FAILED: none`; screenshots `c_*.png`):
+`scenarios.js` checks whole stories (about 90 checks incl. 17 from session 10: driving on after an obstacle, range
+check, tablet hears fast, suggestions on the tablet, Health cards; prints `FAILED: none`; screenshots `c_*.png`):
 crisis colours in both looks, adding a person in the browser (needs a photo with one face), "who am
 I?", forget, tablet ears Stop ↔ Settings ↔ reload, power OFF on the chat + ears page, the offline
 banner (it stops and restarts `fake_llama.py`), the supervisor call (banner, Answer, Done), the
@@ -65,10 +77,13 @@ Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
 ```bash
 cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py /path/face.jpg
 ```
-34 checks, prints `FAILED: none`: servo set-up wizard + limits, greets a person at +20°, the head turns to them,
+40 checks, prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
+of it as "the face". Session 10 used scikit-image's astronaut photo with the face moved there (any face photo: find the
+face with YuNet, paste it at that spot on a grey canvas). The greet / follow checks depend on timing: run 2-3 times
+before trusting a FAIL (old and new code both missed one now and then). Checks: servo set-up wizard + limits, greets a person at +20°, the head turns to them,
 5 s without interest → watching again, the head follows them, talking = interest, "follow me" (refused while
 moving by itself is off), catches up to ~1 m, turns the body when they go behind, "stop following",
-"go back to your spot" (back within 0.5 m), crisis calming + operator alert, power off/on.
+"go back to your spot" (back within 0.5 m), crisis calming + operator alert, power off/on, heat guard (75 / 79 / 72 °C).
 `fake_world.py` writes `$W/world_state.json` (robot pose, person, where the camera points) for debugging.
 
 ## Arduino sketch on the PC
