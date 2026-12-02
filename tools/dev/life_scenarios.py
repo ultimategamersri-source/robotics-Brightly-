@@ -122,6 +122,27 @@ def run():
     api('scan', {'action': 'test', 'test': 'level_up'})
     api('scan', {'action': 'test', 'test': 'level_down'})
     check('level up/down keeps 0..range', 0 <= api('state')['scan']['look_level'] <= 90)
+    # ---------- 1b. the easy Head position card (session 10b) ----------
+    api('scan', {'action': 'test', 'test': 'front'}); time.sleep(0.8)
+    c0 = api('state')['scan']['pan_center']
+    api('scan', {'action': 'test', 'test': 'jog_pan:10'})
+    p1 = (jread('servos.json') or {}).get('pan')
+    check('head card: jog 10° right moves the head 10° (Alive holds still meanwhile)', p1 is not None and abs(p1 - 10) <= 1.5, str(p1))
+    time.sleep(1.5)
+    check('head card: Alive leaves the head alone while you adjust it', abs((jread('servos.json') or {}).get('pan', 99) - 10) <= 1.5,
+          str((jread('servos.json') or {}).get('pan')))
+    r = api('scan', {'action': 'test', 'test': 'set_front'})
+    c1 = api('state')['scan']['pan_center']
+    check('head card: "This is the FRONT" moves the centre by 10°', c1 == c0 + 10, f'{c0} -> {c1} | {r.get("message")}')
+    api('scan', {'action': 'test', 'test': 'jog_pan:-10'}); api('scan', {'action': 'test', 'test': 'set_front'})
+    check('head card: and back', api('state')['scan']['pan_center'] == c0)
+    api('state', {'scan': {'pan_travel': 120}})
+    tv = wait_for(lambda: ((jread('servos.json') or {}).get('travel') or [0])[0] == 2280 and jread('servos.json'), 4)
+    check('turn range 120 % -> W2280 sent to the Arduino', bool(tv), str((jread('servos.json') or {}).get('travel')))
+    api('state', {'scan': {'pan_travel': 100}})
+    wait_for(lambda: ((jread('servos.json') or {}).get('travel') or [0])[0] == 1900, 4)
+    check('turn range back to 100 % keeps the front', api('state')['scan']['pan_center'] == c0, str(api('state')['scan']['pan_center']))
+    api('scan', {'action': 'test', 'test': 'done'})
     # ---------- 2. someone appears: turns to them, says hello, offers help ----------
     t0 = time.time()
     person(20, 2.0)

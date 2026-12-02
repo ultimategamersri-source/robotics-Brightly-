@@ -60,6 +60,9 @@ GREET_KNOWN = ["Oh, {name}! Hello there. Do you require any help today?",
 # Pi 4 temperature (°C): fine below ~75, the Pi slows itself down from 80. Watching less from HEAT_WARM,
 # resting the camera from HEAT_HOT, back to normal under HEAT_COOL.
 HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
+# Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
+# this much above the middle of the picture (0.08 x the picture height).
+HEAD_GAIN, FACE_HIGH = 0.6, 0.08
 GREET_STRANGER = ["Hi, hello there! I am Brightly. Do you require any help?",
                   "Hello there! Do you require any assistance? I would be delighted to help.",
                   "Hi! Hello there. Is there anything I can help you with?"]
@@ -813,10 +816,11 @@ class Life:
         if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None or not c.get('look_at_people'):
             return
         want_pan = b
-        want_tilt = rig.level() + tr.elev
+        # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it
+        want_tilt = rig.level() + tr.elev - FACE_HIGH * float(c.get('vfov', 48))
         cur_pan, cur_tilt = rig.angle('pan'), rig.angle('tilt')
-        new_pan = cur_pan + 0.7 * (want_pan - cur_pan) if abs(want_pan - cur_pan) > 2.5 else None
-        new_tilt = cur_tilt + 0.7 * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > 3 else None
+        new_pan = cur_pan + HEAD_GAIN * (want_pan - cur_pan) if abs(want_pan - cur_pan) > 2.0 else None
+        new_tilt = cur_tilt + HEAD_GAIN * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > 2.0 else None
         if new_pan is not None or new_tilt is not None:
             rig.look(pan=new_pan, tilt=new_tilt, speed=speed)
 
@@ -831,8 +835,8 @@ class Life:
         if self.is_talking() and now - self._nod_t > 1.3:
             self._nod_t = now
             t = rig.angle('tilt')
-            rig.look(tilt=t + 4, speed=60)
-            threading.Timer(0.35, lambda: rig.look(tilt=t, speed=60)).start()
+            rig.look(tilt=t + 6, speed=60)
+            threading.Timer(0.4, lambda: rig.look(tilt=t, speed=60)).start()
 
     def _heat_check(self):
         """The Pi's temperature, every 5 s. A Pi 4 is fine up to about 75 °C and slows itself down from 80 °C:
@@ -930,9 +934,17 @@ class Life:
             rig.look(pan=pan, speed=160)
             idle['next'] = now + random.uniform(0.8, 1.5)
             return
-        pan = 0 if random.random() < 0.35 else random.choice([-1, 1]) * random.uniform(15, pl * 0.75)
-        tilt = _clamp(lvl + random.uniform(12, 26), 0, tr)       # a small robot: faces are above it
-        rig.look(pan=pan, tilt=tilt, speed=random.uniform(45, 75))
+        # calm looks over the WHOLE allowed range (it used only 3/4 of it), and up and down too: mostly up where
+        # standing people's faces are (a small robot), sometimes straight ahead, now and then down at the floor
+        pan = 0 if random.random() < 0.25 else random.choice([-1, 1]) * random.uniform(15, max(15, pl))
+        r = random.random()
+        if r < 0.6:
+            tilt = lvl + random.uniform(15, 40)
+        elif r < 0.9:
+            tilt = lvl + random.uniform(0, 12)
+        else:
+            tilt = random.uniform(0, max(0.0, lvl - 3)) if lvl > 5 else 0
+        rig.look(pan=pan, tilt=_clamp(tilt, 0, tr), speed=random.uniform(40, 70))
         idle['next'] = now + random.uniform(2.5, 6.0)
 
     def _search(self, c):

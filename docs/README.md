@@ -14,7 +14,7 @@
 
 | File | Board | Use it? |
 |---|---|---|
-| `firmware/rover_motor/rover_motor.ino` (v4.0) | **Arduino Mega 2560** (motors, obstacle sensors, camera servos; Mega only) | **yes**: motors + 3 obstacle sensors |
+| `firmware/rover_motor/rover_motor.ino` (v4.1) | **Arduino Mega 2560** (motors, obstacle sensors, camera servos; Mega only) | **yes**: motors + 3 obstacle sensors |
 | `firmware/esp32_ears/esp32_ears.ino` | ESP32-S3 + INMP441 mic | **no** (KK: no ESP32; use a USB mic) |
 | `Interplanetary_Rover_Steering_Fixed (1)sriramcode.ino`, `jarvissriramcode.ino` (repo root) | Sriram's ESP32-S3 projects | **no**, never on the Mega / Uno (their pin numbers are ESP32 pins) |
 

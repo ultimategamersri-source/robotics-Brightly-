@@ -47,7 +47,7 @@ The Pi and the Arduino talk over USB serial at 9600 baud (about 960 letters per 
 | `D 87 -1 140` | distances: front 87 cm, left nothing, right 140 cm (4 times a second) |
 | `OBSTACLE stopped: front 20cm` | it stopped by itself |
 | `SV pan=-30 tilt=20 on=1` | the camera servos got where they were sent |
-| `READY rover_motor v4.0 mega …` | it (re)started |
+| `READY rover_motor v4.1 mega …` | it (re)started |
 
 **Two safety tricks in the sketch** (`handleChar()` in `rover_motor.ino`):
 1. **Watchdog:** every received letter resets a timer. If nothing arrives for 0.8 s while moving, it stops.
@@ -70,8 +70,11 @@ servo's own electronics turn the motor until the knob matches. That's why we can
 listens.
 
 ```
-pulse (µs) = 500 + angle × (2400 − 500) / 180          servoUs() in rover_motor.ino
+pulse (µs) = 1450 + (angle − 90) × travel / 180          servoUs() in rover_motor.ino (travel normally 1900)
 ```
+Not every SG90 is the same: some turn only ~120° for 0.5–2.4 ms. **Turn range** in Settings changes `travel`
+(sketch v4.1, command `W<pan>,<tilt>;`): the middle (1.45 ms = 90°) never moves, so the front and the mark stay put,
+only the far ends get wider. Pulses are always kept between 0.4 and 2.7 ms.
 
 ### The front, the mark and the limits
 After the set-up wizard:
@@ -140,10 +143,11 @@ last seen. Names come from face recognition (`brightly_people.py`), asked in the
 ## 5. Looking at people and following them (control)
 
 ### Face contact: "proportional control"
-Every 0.1 s: `new pan = current pan + 0.7 × (where the person is − current pan)` (`_look_at()` in
-`brightly_life.py`). Moving 70 % of the way each time is smooth and doesn't overshoot, even though the picture
-is ~0.15 s old. Tiny differences (< 2.5°) are ignored so the head doesn't twitch. Tilt the same way, aiming at
-the face.
+Every 0.1 s: `new pan = current pan + 0.6 × (where the person is − current pan)` (`_look_at()` in
+`brightly_life.py`, `HEAD_GAIN`). Moving 60 % of the way each time is smooth and doesn't overshoot, even though the
+picture is ~0.15 s old. Tiny differences (< 2°) are ignored so the head doesn't twitch. Tilt the same way, with the
+face a little above the middle of the picture (`FACE_HIGH`, like a portrait photo), so the whole head stays in it.
+No move is ever faster than **Head speed** (Settings, normal 90°/s).
 
 ### Following (`_follow()`)
 ```

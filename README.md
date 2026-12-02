@@ -27,6 +27,18 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
 
+## What's new (session 10, later): the head
+
+* **Sketch v4.1** (upload once more, STARTUP_PROCEDURE §3): **Turn range** per servo, for SG90s that turn only ~60°
+  each way. The front and the lowest point stay where they are.
+* **Settings → Camera servos → Head position:** move the head with arrows, then "This is the FRONT / STRAIGHT AHEAD /
+  LOWEST point"; sliders for how far, **head speed** (slower, normal 90°/s) and turn range; Full left / right / up tests.
+  Brightly's own head moves pause while you adjust it.
+* **Alive:** looks over the whole range and up / down (the upper servo moves much more), keeps a face a little above
+  the middle of the picture, smoother.
+* **Look around:** photos one picture-width apart and no side photographed twice; someone seen in two photos is
+  counted once (and the vision AI is told so).
+
 ## What's new (session 10): cooler, faster hearing, honest health
 
 * **Heat:** Brightly watches less from 75 °C and rests the camera from 79 °C (the Pi slows itself down at 80 °C).

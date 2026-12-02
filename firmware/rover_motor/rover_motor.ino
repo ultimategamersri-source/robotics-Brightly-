@@ -1,5 +1,6 @@
 /*
- * BRIGHTLY / ROVER-1 controller  v4.0  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * BRIGHTLY / ROVER-1 controller  v4.1  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * v4.1: servo travel (W): if a servo turns less (or more) than it is told, the console scales its pulses.
  * v4.0: Mega only. New ultrasonic pins (KK's tidy wiring), the two camera servos run here (steady pulses,
  *       limits that protect the camera cable), wheel-speed command M for smooth following.
  * v3.3: collision distances changeable from the console (Z). v3.2: Mega or Uno. v3: 3 ultrasonic sensors.
@@ -17,6 +18,8 @@
  *   Y90,90,1,90,1,90,180,0,0;   camera servo set-up (see SERVOS). The servos stay OFF until this arrives.
  *   P-30;  P20,90;  pan: degrees from the front (+ = right, - = left), optional speed in degrees/s
  *   U15;   U40,60;  tilt: degrees ABOVE the mark (0 = the mark, the lowest allowed), optional speed
+ *   W1900,1900;   servo travel: microseconds of pulse for 180 degrees, pan,tilt (1000-3000, normal 1900 =
+ *                 0.5-2.4 ms). The middle (90 deg = 1.45 ms) never moves, so the front and the mark stay put.
  * Sent to the Pi:
  *   D <front> <left> <right>          distances in cm every 0.25 s (-1 = nothing in range / no sensor)
  *   SV pan=<deg> tilt=<deg> on=<0|1>  the camera servos got where they were sent
@@ -60,7 +63,7 @@
 
 #include <Servo.h>
 
-#define VERSION "v4.0"
+#define VERSION "v4.1"
 
 // ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
@@ -93,8 +96,10 @@ const unsigned long REPORT_MS = 250;
 // ---------------- camera servos ----------------
 const uint8_t PIN_PAN  = 30;                // lower servo: left / right
 const uint8_t PIN_TILT = 31;                // upper servo: up / down (the camera sits on it)
-const int SERVO_MIN_US = 500;               // SG90: 0.5 ms = 0 deg ... 2.4 ms = 180 deg
-const int SERVO_MAX_US = 2400;              // (not 2.5 ms: an SG90 must never push on its end stop)
+const int SERVO_MID_US = 1450;              // SG90: 1.45 ms = 90 deg (the middle)
+const int SERVO_LO_US = 400;                // the widest pulses ever sent (an SG90 must never push hard on its end stop)
+const int SERVO_HI_US = 2700;
+int panSpanUs = 1900, tiltSpanUs = 1900;    // pulse change for 180 deg (W command): normal 1900 = 0.5 .. 2.4 ms
 const unsigned long SERVO_STEP_MS = 10;
 
 Servo panServo, tiltServo;
@@ -262,30 +267,35 @@ void updateSensors() {
 float clampPan(float d)  { if (d > panLimit) d = panLimit; if (d < -panLimit) d = -panLimit; return d; }
 float clampTilt(float d) { if (d > tiltRange) d = tiltRange; if (d < 0) d = 0; return d; }
 
-int servoUs(int base, int dir, float deg) {   // degrees from the centre/mark -> pulse in microseconds
+int servoUs(int base, int dir, float deg, int span) {   // degrees from the centre/mark -> pulse in microseconds
   float a = base + dir * deg;                  // the servo's own angle, 0..180
   if (a < 0) a = 0;
   if (a > 180) a = 180;
-  return SERVO_MIN_US + (int)(a * (SERVO_MAX_US - SERVO_MIN_US) / 180.0 + 0.5);
+  float us = SERVO_MID_US + (a - 90) * span / 180.0;   // the middle stays at 1.45 ms whatever the travel
+  if (us < SERVO_LO_US) us = SERVO_LO_US;
+  if (us > SERVO_HI_US) us = SERVO_HI_US;
+  return (int)(us + 0.5);
 }
+int panUs()  { return servoUs(panCentre, panDir, panNow, panSpanUs); }
+int tiltUs() { return servoUs(tiltMark, tiltDir, tiltNow, tiltSpanUs); }
 
 void servoWrite() {
   if (!servoOn) return;
-  if (panLimit > 0)  panServo.writeMicroseconds(servoUs(panCentre, panDir, panNow));
-  if (tiltRange > 0) tiltServo.writeMicroseconds(servoUs(tiltMark, tiltDir, tiltNow));
+  if (panLimit > 0)  panServo.writeMicroseconds(panUs());
+  if (tiltRange > 0) tiltServo.writeMicroseconds(tiltUs());
 }
 
 void attachOne(Servo &sv, uint8_t pin, int us) {
   // Write the position before AND after attach: the very first pulse is already the right one (no jump).
   sv.writeMicroseconds(us);
-  sv.attach(pin, SERVO_MIN_US, SERVO_MAX_US);
+  sv.attach(pin, SERVO_LO_US, SERVO_HI_US);
   sv.writeMicroseconds(us);
 }
 
 void servosAttach() {
   if (servoOn || !servoCfg) return;
-  if (panLimit > 0)  attachOne(panServo, PIN_PAN, servoUs(panCentre, panDir, panNow));
-  if (tiltRange > 0) attachOne(tiltServo, PIN_TILT, servoUs(tiltMark, tiltDir, tiltNow));
+  if (panLimit > 0)  attachOne(panServo, PIN_PAN, panUs());
+  if (tiltRange > 0) attachOne(tiltServo, PIN_TILT, tiltUs());
   servoOn = true;
   lastServoMs = millis();
 }
@@ -332,6 +342,7 @@ void printServos() {
   Serial.print(servoOn ? F("on") : F("relaxed"));
   Serial.print(F(" pan=")); Serial.print((int)panNow); Serial.print(F("/+-")); Serial.print(panLimit);
   Serial.print(F(" tilt=")); Serial.print((int)tiltNow); Serial.print(F("/0..")); Serial.print(tiltRange);
+  Serial.print(F(" travel=")); Serial.print(panSpanUs); Serial.print('/'); Serial.print(tiltSpanUs);
 }
 
 // ---------------- status ----------------
@@ -452,8 +463,8 @@ void runCommand() {
         panGoal = clampPan(panNow);
         tiltGoal = clampTilt(tiltNow);
         servoMoving = true;
-        if (panLimit > 0 && !panServo.attached()) attachOne(panServo, PIN_PAN, servoUs(panCentre, panDir, panNow));
-        if (tiltRange > 0 && !tiltServo.attached()) attachOne(tiltServo, PIN_TILT, servoUs(tiltMark, tiltDir, tiltNow));
+        if (panLimit > 0 && !panServo.attached()) attachOne(panServo, PIN_PAN, panUs());
+        if (tiltRange > 0 && !tiltServo.attached()) attachOne(tiltServo, PIN_TILT, tiltUs());
       } else {
         panNow = panGoal = clampPan(n == 9 ? v[7] : 0);
         tiltNow = tiltGoal = clampTilt(n == 9 ? v[8] : 0);
@@ -467,6 +478,14 @@ void runCommand() {
       if (!servoMoving) reportServos();
       return;
     }
+    case 'W':
+      if (n != 2 || v[0] < 1000 || v[0] > 3000 || v[1] < 1000 || v[1] > 3000) {
+        cmdError(F("needs 2 numbers 1000-3000 (pulse for 180 deg, pan,tilt), e.g. W1900,1900;")); return;
+      }
+      panSpanUs = v[0]; tiltSpanUs = v[1];
+      servoWrite();                             // running: the same angles with the new travel
+      Serial.print(F("OK travel pan=")); Serial.print(panSpanUs); Serial.print(F(" tilt=")); Serial.println(tiltSpanUs);
+      return;
     case 'P':
     case 'U': {
       if ((n != 1 && n != 2) || (n == 2 && (v[1] < 10 || v[1] > 600))) {
@@ -489,11 +508,11 @@ void runCommand() {
   }
 }
 
-bool takesNumbers(char c) { return c == 'Z' || c == 'M' || c == 'Y' || c == 'P' || c == 'U'; }
+bool takesNumbers(char c) { return c == 'Z' || c == 'M' || c == 'Y' || c == 'P' || c == 'U' || c == 'W'; }
 bool isNumberChar(char c) { return (c >= '0' && c <= '9') || c == ',' || c == '-'; }
 
 void handleChar(char c) {
-  if (cmdKind) {                            // collecting Z/M/Y/P/U numbers
+  if (cmdKind) {                            // collecting Z/M/Y/P/U/W numbers
     if (c == ';' || c == '\n' || c == '\r') {
       if (cmdOverflow) cmdError(F("too long"));
       else runCommand();

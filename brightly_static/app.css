@@ -568,3 +568,14 @@ details.more{margin-top:12px}
 details.more summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .lifegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:4px 22px}
 .formgrid.one{grid-template-columns:1fr}
+
+/* Settings > Camera servos: the easy head position pad */
+.headset{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;margin:6px 0 10px}
+.headpad{display:grid;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,46px);gap:6px}
+.headpad button{font-size:20px;padding:0}
+.headpad .hp-up{grid-column:2;grid-row:1}.headpad .hp-left{grid-column:1;grid-row:2}.headpad .hp-mid{grid-column:2;grid-row:2}
+.headpad .hp-right{grid-column:3;grid-row:2}.headpad .hp-down{grid-column:2;grid-row:3}
+.headside{flex:1;min-width:240px;display:flex;flex-direction:column;gap:6px}
+.headsliders label{display:flex;flex-direction:column;gap:4px}
+.headsliders label b{font-weight:600;color:var(--accent)}
+.headsliders input[type=range]{width:100%}

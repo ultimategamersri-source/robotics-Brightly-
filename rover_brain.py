@@ -386,7 +386,11 @@ def capture_and_detect():
             frame = _frame_provider()
             got = _PERCEPTION.detect_files([frame]) if frame else None
             if got is not None:
-                return got[0]
+                out = []                         # (label, score), each label once (people come with a position)
+                for o in got[0]:
+                    if not any(x[0] == o[0] for x in out):
+                        out.append((o[0], o[1]))
+                return out
         except Exception:
             pass
     if not VISION_ENABLED:
@@ -1350,7 +1354,7 @@ class SerialLink:
                 threading.Thread(target=self._after_ready, daemon=True).start()
         elif line.startswith('STATUS') and not self.firmware:
             self.firmware = 'rover_motor ' + (line.split()[1] if len(line.split()) > 1 and line.split()[1].startswith('v') else 'v2 or older')
-        elif line.startswith(('OK servos', 'ERR Y', 'ERR P', 'ERR U')):
+        elif line.startswith(('OK servos', 'OK travel', 'ERR Y', 'ERR P', 'ERR U', 'ERR W')):
             self.servo_reply = {'t': time.time(), 'text': line}
             if line.startswith('ERR'):
                 print(f"\n  [arduino] {line}")
@@ -2463,6 +2467,16 @@ def _people_loop():
 
 
 def _on_state_change(changes, source):
+    if 'scan' in changes and source != 'servo set-up':     # limits / speed / travel changed in the console:
+        def _resend():                                   # send them to the Mega at once (W + Y)
+            try:
+                import brightly_scan
+                rig = brightly_scan.get_scanner().rig
+                if getattr(rig, 'kind', '') == 'mega' and rig.ready() is None:
+                    rig.configure()
+            except Exception as e:
+                print(f"  [scan] could not send the new servo settings: {e}")
+        threading.Thread(target=_resend, daemon=True).start()
     if 'collision' in changes and isinstance(_SER, SerialLink):
         _SER.set_collision(changes['collision'])
         print(f"\n  [arduino] collision distances: front {changes['collision']['front']} cm, corners "

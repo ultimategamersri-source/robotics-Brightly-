@@ -256,7 +256,7 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `perception_worker.py` (session 9) | Coral people + YuNet faces (480 px) + motion, JSON lines; `detect` command for photo files; `--fake` | YuNet on photos; **Coral path NOT tested** (no Coral here) |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
-| `firmware/rover_motor/rover_motor.ino` (**v4.0**) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
+| `firmware/rover_motor/rover_motor.ino` (**v4.1**, session 10: W = servo turn range) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), `vision()` + `GeminiProvider.see()`; session 10: per-provider state (ok / trouble / down + plain reason, `plain_reason()`), longer rests while failing (15→30→…→300 s, 404 = 10 min), `probe()`, `start_watch()` (failing provider skipped, re-checked in the background) | 22 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
@@ -553,6 +553,47 @@ impossible even after the obstacle is gone" with a log: `collision distances: fr
 
 ---
 
+## 7h. Session 10, later: KK's real-robot results + the head
+
+**KK's results on the real Pi (session 10):** `brightly_oled.py doctor 30`: I2C at 50 kHz (KK had set it), OLED at 0x3c,
+**wire test 322 transfers, 0 glitches, 0 failures** (so the session-9 dropouts were most likely two brains / the old
+driver; which test picture looked right is still unanswered). Whisper on KK's Pi, 11 s jfk sample: base.en **20.1 s → 6.5 s**
+with the new options; **tiny.en 4.5 s** with every word right (user 9.5 s: part of it was loading). KK set
+`WHISPER_MODEL=~/whisper.cpp/models/ggml-tiny.en.bin` in `~/.bashrc`. Note: `build/bin/main` on KK's Pi is a deprecated
+stub (prints a warning, does nothing); the robot uses `whisper-cli` (found first). The doctor's bus scan used read_byte
+(an OLED doesn't answer reads → "NONE"): now write_quick like i2cdetect.
+
+**KK (servos):** "they move ~60° each side, not 90"; "the bot never uses the upper servo in most of Alive"; "face
+tracking / keeping their face in the frame still needs work"; "changing the servo settings at the start is still a haze:
+let me set the centre etc. easily in Settings"; "a bigger range must not be a threat to the camera"; "move a little
+slower"; "look around recognises the same person twice".
+* **Sketch v4.1** (`W<pan travel>,<tilt travel>;`, µs of pulse for 180°, 1000–3000, normal 1900; pulse = 1450 + (a − 90) ×
+  travel / 180, clamped 400–2700 µs; the middle never moves). Identical pulses to v4.0 at 1900. firmware_test 50 checks.
+  `SerialLink` notes `OK travel` / `ERR W`. **KK must upload v4.1** for Turn range (all else works with v4.0).
+* Settings `scan.head_speed` (20–240, default 90: every head move is capped in `MegaRig.look`), `scan.pan_travel` /
+  `tilt_travel` (60–150 %, sent as W before every Y; changing a travel rescales `pan_center` / `tilt_mark` so the front
+  and the mark stay physically put). Saving any scan setting re-sends W + Y (`_on_state_change`).
+* `MegaRig.test`: `jog_pan:<deg>`, `jog_tilt:<deg>`, `set_front`, `set_mark`, `set_level`, `full_left/right/up/down`,
+  `done`. Every non-wizard button holds the head for 60 s (`hold_until`; `look(force=True)` and the look-around still move
+  it; `done` releases). Status: `travel_ok`, `max_speed`, `held_s`.
+* Console v5.8: Settings → Camera servos starts with **Head position** (pad, 1° steps, "This is the FRONT / STRAIGHT
+  AHEAD / LOWEST point", tests, sliders); the wizard is folded away once calibrated; "Limits and options" keeps driver,
+  servo types, floor photo, body turn, AI.
+* Life: idle looks use the full pan limit (was 75 %) and the tilt far more (60 %: 15–40° above straight ahead, 30 %: 0–12°,
+  10 %: below straight ahead); face framing `FACE_HIGH` 0.08 (face slightly above the picture's middle), `HEAD_GAIN` 0.6
+  (was 0.7), dead band 2° both axes; nods ±6°.
+* Look-around: `spread()` = as few photos as possible with no blind strip (±90°: −90/−30/30/90, was 5 at 45° steps =
+  17° overlap each); behind the robot `behind_plan()` only the unseen part (±90°: 2 photos at ±28°; before, both sides
+  were photographed twice). `merge_people()`: each face / body gets a room direction (photo direction + position across
+  the photo × hfov); within 12° = one person; different names never merge. perception_worker's `detect` now returns every
+  person with its x; `capture_and_detect` still returns (label, score) pairs. Report has `persons`; the vision AI gets
+  "people, each counted once: N" and "never count the same person twice". `tools/dev/test_scan.py` (20 checks).
+* Fake rig: fake Arduino v4.1 (W, `travel` in servos.json) and Y-while-on keeps the real angle like the sketch.
+* **Tests (fakes only):** firmware 50/50, test_scan ALL OK, life_scenarios 46/46 (6 new head-card checks), scenarios.js
+  `FAILED: none`, smoke.js `ERRORS: none`, LLM 22/22. **Not on the real robot yet** (needs the update + sketch v4.1).
+
+---
+
 ## 8. Known problems / honest limits
 
 * **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
@@ -622,14 +663,18 @@ impossible even after the obstacle is gone" with a log: `collision distances: fr
 
 ## 9. Next session: to-do list (in this order)
 
-0. Ask KK for the results of the session-10 blocks (STARTUP_PROCEDURE): update installed + clean start output; Health →
+0. Session 10 later: KK uploads **sketch v4.1**, then Settings → Camera servos → Head position: Full left / right / up,
+   raise Turn range until ±90° is real (no buzzing); set the front / straight ahead / lowest point there; Head speed to
+   taste. Then: does Alive use the tilt now, does face contact keep the face in the picture, does Look around count
+   each person once? Also: which OLED test picture looked right, Health → Speech-to-text times with tiny.en.
+   Then the rest of this item: ask KK for the results of the session-10 blocks (STARTUP_PROCEDURE): update installed + clean start output; Health →
    "CPU temperature" + "What uses the processor" after 10 min with Alive on (and whether a heatsink/fan is fitted);
    `python3 ~/brightly_oled.py doctor 30` output (robot stopped; touch each wire during the wire test); the
    speech-to-text speed test (old vs new options) and the Health "Speech-to-text" time; whether driving still stops
    ("no 'still holding' signal … X s" lines) and `iw wlan0 get power_save`; Health → AI cards (is Gemini DOWN with 503
    "high demand"? then maybe another Gemini model, checked live). Fix what they show.
-1. (from session 9, still open) Update installed? Sketch **v4.0** uploaded (needs `~/bin/arduino-cli lib install Servo`
-   once; port /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.0 mega`. Check the 3 sensors on the
+1. (from session 9, still open) Update installed? Sketch **v4.1** uploaded (needs `~/bin/arduino-cli lib install Servo`
+   once; port /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.1 mega`. Check the 3 sensors on the
    Drive radar (now 4 updates a second).
 2. Servos: wired to D30/D31 with their own 5 V supply + common GND? Run the set-up wizard (PARTS_GUIDE §10), then the
    checks in group 9 and "life-face-contact".

@@ -14,7 +14,7 @@ int main() {
   for (int i = 0; i < 80; i++) g_echo_us[i] = 0;   // all clear
   setup(); run(50);
   std::string o = take();
-  CHECK(has(o, "READY rover_motor v4.0 mega range=400cm"), "READY v4.0 mega");
+  CHECK(has(o, "READY rover_motor v4.1 mega range=400cm"), "READY v4.1 mega");
   CHECK(has(o, "US front=3/4 left=22/23 right=11/12 SERVO pan=30 tilt=31"), "new pins reported");
   // servos stay off until set up
   send("P30;"); run(20); o = take();
@@ -102,7 +102,27 @@ int main() {
   CHECK(tiltServo.attached() && tiltServo.attaches == before + 1, "U after X re-attaches");
   // status
   send("?"); run(10); o = take();
-  CHECK(has(o, "STATUS v4.0 mega") && has(o, "servos=on"), "status shows servos");
+  CHECK(has(o, "STATUS v4.1 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
+  // W: servo travel (v4.1). The middle (1450 us) never moves; wider travel = bigger real angles; pulses clamped 400..2700
+  send("Y90,90,1,90,1,90,600,0,0;"); run(400); take();
+  send("P0;"); run(800); take();
+  CHECK(panServo.us == 1450, "front = 1450 us with the normal travel");
+  send("W2300,1500;"); run(10); o = take();
+  CHECK(has(o, "OK travel pan=2300 tilt=1500"), "W accepted");
+  CHECK(panServo.us == 1450, "W: the front stays at 1450 us");
+  send("P45;"); run(800); take();
+  CHECK(panServo.us == 1450 + (int)(45 * 2300 / 180.0 + 0.5), "W: pan 45 uses the wider travel");
+  send("P-90;"); run(800); take();
+  CHECK(panServo.us == 400, "W: pan -90 with very wide travel is clamped to 400 us");
+  send("U30;"); run(800); take();
+  CHECK(tiltServo.us == 1450 + (int)(30 * 1500 / 180.0 + 0.5), "W: tilt 30 uses its own travel");
+  send("U-20;"); run(800); take();
+  CHECK(tiltServo.us == 1450, "W: tilt still never below the mark");
+  send("W900,1900;"); run(10); o = take(); CHECK(has(o, "ERR W"), "W below 1000 refused");
+  send("W1900;"); run(10); o = take(); CHECK(has(o, "ERR W"), "W with one number refused");
+  send("W1900,1900;"); run(10); take();
+  send("P30;"); run(800); take();
+  CHECK(panServo.us == usFor(120), "back to normal travel = the v4.0 pulses");
   // half command timeout
   send("P1"); run(400); send("2"); run(10); o = take();
   CHECK(has(o, "OK speed 2"), "half command times out, digit is a speed again");
