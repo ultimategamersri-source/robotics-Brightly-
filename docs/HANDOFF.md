@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-01, end of session 9 (part 2: Brightly comes alive). This file is the single source of truth for continuing the
+Updated 2026-12-02, end of session 9 (Brightly comes alive + heat / two copies / OLED dropout fixes). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -10,7 +10,7 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
 > branch `claude/friendly-ride-uxm4pa`). First read `docs/HANDOFF.md` completely, then
-> `docs/PARTS_GUIDE.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
+> `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Also read `docs/STARTUP_PROCEDURE.md` (the commands
 > I use). Then do the "Next session: to-do list" in section 9 of HANDOFF.md, in order. Keep messages
 > short and practical; give me copy-paste blocks for PuTTY.
@@ -556,6 +556,14 @@ Coral normally plugged in.
 
 ## 9. Next session: to-do list (in this order)
 
+0. Open at the end of session 9 (KK's last messages): (a) **Pi overheating**; (b) a log with "Address already in
+   use", "failed to acquire camera", Arduino "multiple access on port" = two brains running (now refused by the
+   lock); (c) "[oled] the screen stopped answering ([Errno 5]/[121])" again and again. Ask KK for: a clean start
+   (STARTUP_PROCEDURE §1 "Stop EVERYTHING", then `~/start_rover.sh`) and its output; `vcgencmd measure_temp;
+   vcgencmd get_throttled` after 10 min with "Alive" on; `top -bn1 | head -20`; whether the OLED errors stay
+   (after one brain only, firm wires, VCC on 5 V if the board has a regulator, `dtparam=i2c_arm_baudrate=50000`).
+   Heatsink + fan advised (PARTS_GUIDE §2b). Also: "Initialising vision... worker timed out" in that log (Coral
+   held by the second copy? recheck after a clean start).
 1. Ask KK: update installed? Sketch **v4.0** uploaded (needs `~/bin/arduino-cli lib install Servo` once; port
    /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.0 mega` + PINS with the new pins.
    Check the 3 sensors (front = middle) on the Drive radar.
