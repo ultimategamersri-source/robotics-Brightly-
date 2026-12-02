@@ -681,8 +681,16 @@ class MegaRig:
                     return False, why
                 pl, tr = self.limits()
                 mv = {'full_left': {'pan': -pl}, 'full_right': {'pan': pl}, 'full_up': {'tilt': tr}, 'full_down': {'tilt': 0}}[action]
-                self.look(**mv, speed=60)
+                if not self.look(**mv, speed=60):
+                    return False, f"could not move: {self.error or 'no answer from the Arduino'}"
                 self.wait(extra=0.1, limit=5)
+                # the servo itself only turns 0..180°: a front that is not in its middle leaves less room on one side
+                cen, d = int(c['pan_center']), int(c['pan_dir'])
+                room = {'full_right': (180 - cen) if d > 0 else cen, 'full_left': cen if d > 0 else (180 - cen)}.get(action)
+                if room is not None and room < pl:
+                    return True, (self._where() + f' NOTE: the servo can only turn {room}° to that side: the front is at servo angle '
+                                  f'{cen}°, not in the servo\'s middle (90°). Fix: First-time set-up (horns off) and fit the horn '
+                                  f'with the camera to the front while the servo is centred; or accept {room}°.')
                 return True, (self._where() + ' If the camera turned less than you expected (e.g. 60° instead of 90°), raise '
                               '"Turn range" for that servo and try again. Lower it if the servo buzzes at the end.')
             if action in ('centre_left', 'centre_right', 'mark_up', 'mark_down'):
