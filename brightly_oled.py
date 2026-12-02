@@ -668,7 +668,7 @@ def doctor(stress_s=20):
         b = SMBus(bus)
         for a in range(0x03, 0x78):
             try:
-                b.read_byte(a)
+                b.write_quick(a)             # like i2cdetect (an OLED doesn't answer reads)
                 found.append(a)
             except OSError:
                 pass
