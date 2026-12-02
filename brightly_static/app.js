@@ -1184,6 +1184,8 @@ async function loadSettings() {
   const cfg = sc.rig?.settings || s.scan || {};
   for (const k of SV_FIELDS) if (cfg[k] !== undefined) $('sv-' + k).value = cfg[k];
   $('sv-body_turn').checked = cfg.body_turn !== false; $('sv-ai').checked = cfg.ai !== false;
+  for (const k of HS_FIELDS) if (cfg[k] !== undefined) { $('hs-' + k).value = cfg[k]; showHs(k); }
+  $('svwizard').open = !cfg.calibrated;
   renderServoStatus(sc);
   // behaviour
   const L = s.life || {};
@@ -1191,7 +1193,18 @@ async function loadSettings() {
   for (const k of LF_NUMS) if (L[k] !== undefined) $('lf-' + k).value = L[k];
   renderLifeStatus(lf);
 }
-const SV_FIELDS = ['driver', 'pan', 'tilt', 'pan_limit', 'tilt_range', 'servo_speed', 'look_floor'];
+const SV_FIELDS = ['driver', 'pan', 'tilt', 'look_floor'];
+// the easy Head position sliders: saved as soon as you let go
+const HS_FIELDS = ['pan_limit', 'tilt_range', 'head_speed', 'pan_travel', 'tilt_travel'];
+const HS_UNIT = { pan_limit: (v) => `${v}° each way`, tilt_range: (v) => `${v}°`, head_speed: (v) => `${v}° per second`, pan_travel: (v) => `${v} %`, tilt_travel: (v) => `${v} %` };
+function showHs(k) { $('hv-' + k).textContent = HS_UNIT[k]($('hs-' + k).value); }
+for (const k of HS_FIELDS) {
+  $('hs-' + k).addEventListener('input', () => showHs(k));
+  $('hs-' + k).addEventListener('change', async () => {
+    const r = await saveSetting({ scan: { [k]: +$('hs-' + k).value } }, 'Saved: sent to the Arduino');
+    if (r) { renderServoStatus(await api('scan')); }
+  });
+}
 const LF_CHECKS = ['enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'];
 const LF_NUMS = ['interest_s', 'follow_cm', 'max_speed', 'max_wander_m', 'hfov'];
 const LIFE_WORDS = { off: 'Switched off', idle: 'Watching for people', greet: 'Saying hello', offer: 'Offering help', engaged: 'Helping someone',
@@ -1222,8 +1235,9 @@ function renderServoStatus(sc) {
   const h = rig.head;
   $('servostatus').className = 'statusbox ' + (rig.ok === false ? 'warn' : 'ok');
   $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.ok === false ? (rig.error || rig.text || 'not ready') : rig.text || 'ready')}</b>` +
-    (h ? ` · now: ${h.pan > 0 ? 'right' : h.pan < 0 ? 'left' : 'front'} ${Math.abs(h.pan)}°, up ${h.tilt}° above the mark${h.on ? '' : ' (relaxed)'}` : '') +
-    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
+    (h ? ` · now: ${h.pan > 0 ? 'right' : h.pan < 0 ? 'left' : 'front'} ${Math.abs(h.pan)}°, up ${h.tilt}° above the lowest point${h.on ? '' : ' (relaxed)'}` : '') +
+    (rig.travel_ok === false && rig.ok !== false ? ' · <span class="warn">Turn range needs sketch v4.1 on the Arduino</span>' : '') +
+    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (rig.held_s ? ` · Alive leaves the head alone for ${rig.held_s} s while you adjust it` : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
 }
 $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
@@ -1247,7 +1261,7 @@ $('cscansave').onclick = async () => { const r = await saveSetting({ crisis_scan
 $('sesssave').onclick = async () => { const r = await saveSetting({ session_timeout_s: Math.round(+$('sesstimeout').value * 60) }); if (r) $('sesstimeout').value = Math.round(r.session_timeout_s / 60); };
 function servoForm() {
   const o = {}; for (const k of ['driver', 'pan', 'tilt']) o[k] = $('sv-' + k).value;
-  for (const k of ['pan_limit', 'tilt_range', 'servo_speed', 'look_floor']) o[k] = +$('sv-' + k).value;
+  for (const k of ['look_floor']) o[k] = +$('sv-' + k).value;
   o.body_turn = $('sv-body_turn').checked; o.ai = $('sv-ai').checked; return o;
 }
 $('svsave').onclick = async () => { const r = await saveSetting({ scan: servoForm() }, 'Servo settings saved'); if (r) renderServoStatus(await api('scan')); };

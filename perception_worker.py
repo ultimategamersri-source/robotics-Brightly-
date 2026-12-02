@@ -190,14 +190,15 @@ def detect_files(coral, paths):
         if img is None or coral is None:
             out[p] = []
             continue
-        seen, res = set(), []
-        for label, score, *_ in coral.objects(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)):
-            if label not in seen:
+        seen, res, persons = set(), [], []
+        for label, score, x, y, w, h in coral.objects(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)):
+            if label == 'person':                       # every person, with where it is across the photo (0..1):
+                persons.append([label, score, round(x + w / 2, 3)])   # the look-around merges people seen twice
+                continue
+            if label not in seen and len(res) < 5:
                 seen.add(label)
                 res.append([label, score])
-            if len(res) >= 5:
-                break
-        out[p] = res
+        out[p] = persons + res
     return out
 
 

@@ -5,7 +5,7 @@ whole console can be tested in a browser:
 
 | Fake | File | Notes |
 |---|---|---|
-| Arduino Mega with sketch v4.0 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog, Z/M commands, camera servos (Y/P/U/X, same limits) written to `$W/servos.json`; commands logged to `$W/ard.log` |
+| Arduino Mega with sketch v4.1 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog, Z/M commands, camera servos (Y/P/U/X, same limits) written to `$W/servos.json`; commands logged to `$W/ard.log` |
 | Camera (rpicam-vid MJPEG) | `fake_camera.py` | moving test picture; streams a photo when `$W/camsrc` holds a JPEG path (use a face photo to test people) |
 | Piper / aplay / eSpeak | `bin/piper`, `bin/aplay`, `bin/espeak-ng` | write/play short WAVs; plays logged to `$W/aplay.log`; `FAKE_MODE=broken` makes Piper fail |
 | whisper.cpp | `bin/whisper-cli` | "hears" the text in `$W/say.txt` |
@@ -77,7 +77,7 @@ Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
 ```bash
 cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py /path/face.jpg
 ```
-40 checks, prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
+46 checks (incl. the Head position card), prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
 of it as "the face". Session 10 used scikit-image's astronaut photo with the face moved there (any face photo: find the
 face with YuNet, paste it at that spot on a grey canvas). The greet / follow checks depend on timing: run 2-3 times
 before trusting a FAIL (old and new code both missed one now and then). Checks: servo set-up wizard + limits, greets a person at +20°, the head turns to them,
@@ -86,10 +86,18 @@ moving by itself is off), catches up to ~1 m, turns the body when they go behind
 "go back to your spot" (back within 0.5 m), crisis calming + operator alert, power off/on, heat guard (75 / 79 / 72 °C).
 `fake_world.py` writes `$W/world_state.json` (robot pose, person, where the camera points) for debugging.
 
+## Look-around without a robot
+
+```bash
+python3 ~/robotics-Brightly-/tools/dev/test_scan.py
+```
+Photo plan (no blind strip, no side photographed twice) and people merged by direction (someone in two photos counts
+once). Prints `ALL OK`.
+
 ## Arduino sketch on the PC
 
 ```bash
 bash ~/robotics-Brightly-/tools/dev/firmware_test/run.sh
 ```
 Compiles the real `firmware/rover_motor/rover_motor.ino` with a fake Arduino layer (`Arduino.h`, `Servo.h`) and
-checks 40 rules (servo limits, no jump on attach, a lost `;` can't swallow `S`, watchdog, M, new pins). `ALL OK`.
+checks 50 rules (servo limits, no jump on attach, a lost `;` can't swallow `S`, watchdog, M, new pins, W travel). `ALL OK`.

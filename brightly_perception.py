@@ -249,7 +249,8 @@ class Perception:
             if not self._detect[i][0].wait(timeout):
                 return None
             res = self._detect[i][1] or {}
-            return [[(l, s) for l, s in res.get(p, [])] for p in paths]
+            # (label, score) or, for people, (label, score, x across the photo 0..1)
+            return [[tuple(o[:3]) if o[0] == 'person' and len(o) > 2 else (o[0], o[1]) for o in res.get(p, [])] for p in paths]
         finally:
             self._detect.pop(i, None)
 
