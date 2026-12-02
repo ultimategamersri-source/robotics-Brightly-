@@ -547,7 +547,8 @@ impossible even after the obstacle is gone" with a log: `collision distances: fr
 * **Tests (fakes only):** scenarios.js `FAILED: none` (with 17 new session-10 checks), smoke.js `ERRORS: none`, LLM unit
   tests 22/22, firmware 40/40, life_scenarios 40 checks (6 new heat checks pass every time). life_scenarios needs a
   photo laid out like Lena's (fake_world crops x 35-74 %, y 31-80 %); with the scikit-image astronaut photo fitted that
-  way, old and new code both pass 33-34 of 34 old checks, with timing-dependent misses in greet / follow (see §8).
+  way: old code 33, 34, 34 of 34; new code (40 checks) 33/34 + 34/34 back-to-back, then fresh runs 37, 40, 39, 40 of 40;
+  every miss was greet / follow / "back within 0.5 m" timing in the closed-loop simulation (see §8).
   **Nothing of session 10 has run on the real robot.**
 
 ---
@@ -605,8 +606,8 @@ impossible even after the obstacle is gone" with a log: `collision distances: fr
   (STARTUP_PROCEDURE §4 "Speech-to-text speed test"). If still slow: tiny.en (`WHISPER_MODEL`), or the AI part is slow
   (the brain prints `[LLM: gemini 1.2 s]`).
 * **life_scenarios timing:** greet / follow checks are timing-dependent in the closed-loop simulation: misses happened in
-  some runs with both the old and the new code (old 33/34, 34, 34; new 33, 34 and misses in follow). Not caused by a
-  session-10 change (the follow path is unchanged), but not proven either way; rerun 2-3 times before trusting a FAIL.
+  some runs with both the old and the new code (old 33, 34, 34 of 34; new fresh runs 37, 40, 39, 40 of 40). The follow
+  path has no session-10 change; rerun 2-3 times before trusting a FAIL there.
 * Life engine (session 9): all tuning numbers (head gain 0.7, follow speed 60 %/m, turning 0.6 %/°, pivot 12 %)
   come from the simulation; expect to tune on the floor. Following someone needs the Coral (faces vanish when they
   turn round). The camera + perception run all the time while "Alive" is on: more CPU and heat (the Pi already hit
