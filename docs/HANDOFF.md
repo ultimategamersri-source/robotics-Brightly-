@@ -31,7 +31,7 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
+* **Git:** PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) was opened at the end of session 9 and holds all of session 9; merge it, then start the next branch from `main`. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
   PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
   handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
   `claude/friendly-ride-uxm4pa`, whichever is newer; develop on the branch your session is given.
