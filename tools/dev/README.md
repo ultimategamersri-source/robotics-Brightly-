@@ -5,13 +5,15 @@ whole console can be tested in a browser:
 
 | Fake | File | Notes |
 |---|---|---|
-| Arduino Uno with sketch v3 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog; commands logged to `$W/ard.log` |
+| Arduino Mega with sketch v4.0 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog, Z/M commands, camera servos (Y/P/U/X, same limits) written to `$W/servos.json`; commands logged to `$W/ard.log` |
 | Camera (rpicam-vid MJPEG) | `fake_camera.py` | moving test picture; streams a photo when `$W/camsrc` holds a JPEG path (use a face photo to test people) |
 | Piper / aplay / eSpeak | `bin/piper`, `bin/aplay`, `bin/espeak-ng` | write/play short WAVs; plays logged to `$W/aplay.log`; `FAKE_MODE=broken` makes Piper fail |
 | whisper.cpp | `bin/whisper-cli` | "hears" the text in `$W/say.txt` |
 | llama-server (offline brain) | `fake_llama.py` | port 8080, also used as the "internet" check host |
 | Gemini vision | in `harness.py` | fixed description with a `SAY:` line |
-| Servos | gpiozero `MockFactory` + `mockpwmpin` | needs gpiozero in `VENV` |
+| Servos | the fake Arduino (driver 'mega'); old Pi driver: gpiozero `MockFactory` | |
+| Seeing people | the real `perception_worker.py` (YuNet faces, no Coral) on the fake camera; `PERCEPTION_FAKE=file.json` reports fixed detections instead | needs OpenCV + face models in `VENV` / `MODELS` |
+| The world | `fake_world.py` (started by `life_scenarios.py`) | a person (face photo) drawn into the camera picture from where the head and body point: closed loop |
 
 ## Run
 
@@ -57,3 +59,22 @@ cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/scenarios.js . && FAC
 Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
 `echo /path/face.jpg > /tmp/brightly_fake/camsrc` (a face in view),
 `curl -s -u a:pw -H X-Brightly:1 -H Content-Type:application/json -d '{"text":"who am I?"}' localhost:8830/api/instruct`.
+
+## Life engine (head, greeting, following): whole stories in the fake world
+
+```bash
+cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py /path/face.jpg
+```
+34 checks, prints `FAILED: none`: servo set-up wizard + limits, greets a person at +20°, the head turns to them,
+5 s without interest → watching again, the head follows them, talking = interest, "follow me" (refused while
+moving by itself is off), catches up to ~1 m, turns the body when they go behind, "stop following",
+"go back to your spot" (back within 0.5 m), crisis calming + operator alert, power off/on.
+`fake_world.py` writes `$W/world_state.json` (robot pose, person, where the camera points) for debugging.
+
+## Arduino sketch on the PC
+
+```bash
+bash ~/robotics-Brightly-/tools/dev/firmware_test/run.sh
+```
+Compiles the real `firmware/rover_motor/rover_motor.ino` with a fake Arduino layer (`Arduino.h`, `Servo.h`) and
+checks 40 rules (servo limits, no jump on attach, a lost `;` can't swallow `S`, watchdog, M, new pins). `ALL OK`.

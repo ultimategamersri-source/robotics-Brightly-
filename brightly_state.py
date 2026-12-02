@@ -58,15 +58,45 @@ DEFAULT_SETTINGS = {
     'tablet_answer_all': True,        # True = answer everything it hears; False = only "Rover, ..."
     'greet_people': True,             # recognise known faces and greet them by name (needs the face models)
     'greet_strangers': True,          # say hello to someone new (standby mode, at most every 3 minutes)
-    'scan': {                         # look-around with camera servos (brightly_scan.py)
-        'pan': '360', 'pan_pin': 12,      # pan servo: '360' (continuous), '180' (angle) or 'none'
-        'tilt': '180', 'tilt_pin': 13,    # tilt servo: '180' or 'none'
-        'turn_s': 2.0,                    # 360 servo: seconds for one full turn at scan speed
-        'speed': 0.4,                     # 360 servo: scan speed (0.1 - 1)
-        'tilt_level': 90,                 # tilt angle that looks straight ahead
-        'tilt_down': 60,                  # tilt angle that looks at the floor in front
-        'steps': 8,                       # photos per full turn (360 servo)
-        'flip': False,                    # True if the camera turns the wrong way (left/right swapped)
+    'collision': {                    # obstacle sensors (sketch v3.3+): stop driving forward when closer than
+        'front': 25, 'side': 15,          # front / corner sensors, cm (1-400)
+        'range': 400,                     # anything farther than this counts as clear, cm (1-400)
+    },
+    'life': {                         # what it does by itself (brightly_life.py)
+        'enabled': True,                  # head looks around / at people, greets people it sees
+        'look_at_people': True,           # face contact: the head follows the person it talks to
+        'greet': True,                    # hello + "do you require any help?" (also greet_people / greet_strangers)
+        'auto_move': False,               # drives by itself: comes closer, follows, goes back to its spot
+        'interest_s': 5,                  # after the hello: seconds to wait for interest
+        'follow_cm': 100,                 # distance kept from the person it follows
+        'max_speed': 4,                   # 1-9
+        'max_wander_m': 5.0,              # never further than this from its spot
+        'look_behind': True,              # turns on the spot now and then to look behind (auto_move only)
+        'lively': True,                   # glances, curious looks, nods while talking
+        'chatty': True,                   # a remark when nothing happens for a long time (max every 30 min)
+        'hfov': 62, 'vfov': 48,           # camera view in degrees (Pi camera v2)
+    },
+    'scan': {                         # camera servos + look-around (brightly_scan.py)
+        'driver': 'mega',                 # 'mega' = SG90s on the Arduino Mega D30/D31 (sketch v4), 'pi' = GPIO12/13 (old)
+        'pan': '180', 'tilt': '180',      # servo types ('none' = not fitted; 'pi' driver: pan may be '360')
+        'pan_center': 90,                 # servo angle at which the camera looks to the front
+        'pan_limit': 90,                  # degrees it may turn each way from the front (camera cable!)
+        'pan_dir': 1,                     # 1 or -1: which way the servo turns for "right"
+        'tilt_mark': 90,                  # servo angle at the MARK = the lowest the camera may go
+        'tilt_range': 90,                 # degrees it may go up from the mark
+        'tilt_dir': 1,                    # 1 or -1: which way the servo turns for "up"
+        'look_level': 0,                  # degrees above the mark where the camera looks straight ahead
+        'look_floor': 0,                  # degrees above the mark for the floor photo
+        'servo_speed': 180,               # degrees per second
+        'calibrated': False,              # set-up wizard done (until then the servos stay off)
+        'body_turn': True,                # look around: turn the robot on the spot to see behind
+        'pan_pin': 12, 'tilt_pin': 13,    # 'pi' driver only
+        'turn_s': 2.0,                    # 'pi' driver, 360 servo: seconds for one full turn at scan speed
+        'speed': 0.4,                     # 'pi' driver, 360 servo: scan speed (0.1 - 1)
+        'tilt_level': 90,                 # 'pi' driver: tilt angle that looks straight ahead
+        'tilt_down': 60,                  # 'pi' driver: tilt angle that looks at the floor in front
+        'steps': 8,                       # 'pi' driver, 360 servo: photos per full turn
+        'flip': False,                    # 'pi' driver: True if the camera turns the wrong way
         'ai': True,                       # describe the photos with the vision AI when online
     },
     'personas': dict(DEFAULT_PERSONAS),
@@ -84,23 +114,69 @@ EXAMPLE_MEMORY = [
 ]
 
 
+def _clean_life(v, old):
+    """Validate the behaviour settings (Settings > Behaviour)."""
+    out = dict(DEFAULT_SETTINGS['life'])
+    out.update(old or {})
+    v = v if isinstance(v, dict) else {}
+    for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'):
+        if k in v:
+            out[k] = bool(v[k])
+    for k, lo, hi, cast in (('interest_s', 2, 60, int), ('follow_cm', 50, 300, int), ('max_speed', 1, 9, int),
+                            ('max_wander_m', 0.5, 30, float), ('hfov', 30, 160, int), ('vfov', 20, 120, int)):
+        if k in v and v[k] not in (None, ''):
+            try:
+                out[k] = max(lo, min(hi, cast(float(v[k]))))
+            except (TypeError, ValueError):
+                raise ValueError(f'{k} must be a number')
+    return out
+
+
+def _clean_collision(v, old):
+    """Collision distances in whole cm, each 1-400 (what the HC-SR04 + sketch can use)."""
+    out = dict(old or DEFAULT_SETTINGS['collision'])
+    for k in ('front', 'side', 'range'):
+        if isinstance(v, dict) and v.get(k) not in (None, ''):
+            try:
+                n = int(round(float(v[k])))
+            except (TypeError, ValueError):
+                raise ValueError(f'collision {k} must be a number of cm')
+            out[k] = max(1, min(400, n))
+    return out
+
+
 def _clean_scan(v, old):
     """Validate the servo settings coming from the portal."""
-    out = dict(old or DEFAULT_SETTINGS['scan'])
+    out = dict(DEFAULT_SETTINGS['scan'])
+    out.update(old or {})
+    if 'driver' not in (old or {}):          # settings from before session 9: KK's servos are now 2x SG90 on the Mega
+        out.update(driver='mega', pan='180')
     v = v or {}
+    if v.get('driver') in ('mega', 'pi'):
+        out['driver'] = v['driver']
     if v.get('pan') in ('360', '180', 'none'):
         out['pan'] = v['pan']
     if v.get('tilt') in ('180', 'none'):
         out['tilt'] = v['tilt']
     for k, lo, hi, cast in (('pan_pin', 2, 27, int), ('tilt_pin', 2, 27, int), ('turn_s', 0.3, 20, float),
                             ('speed', 0.1, 1.0, float), ('tilt_level', 0, 180, int), ('tilt_down', 0, 180, int),
-                            ('steps', 1, 12, int)):
+                            ('steps', 1, 12, int), ('pan_center', 0, 180, int), ('pan_limit', 0, 90, int),
+                            ('tilt_mark', 0, 180, int), ('tilt_range', 0, 90, int), ('look_level', 0, 90, int),
+                            ('look_floor', 0, 90, int), ('servo_speed', 20, 600, int)):
         if k in v and v[k] not in (None, ''):
-            out[k] = max(lo, min(hi, cast(v[k])))
-    for k in ('ai', 'flip'):
+            out[k] = max(lo, min(hi, cast(float(v[k]))))
+    for k in ('pan_dir', 'tilt_dir'):
+        if k in v and v[k] not in (None, ''):
+            out[k] = 1 if int(float(v[k])) >= 0 else -1
+    for k in ('ai', 'flip', 'calibrated', 'body_turn'):
         if k in v:
             out[k] = bool(v[k])
-    if out['pan_pin'] == out['tilt_pin'] and out['pan'] != 'none' and out['tilt'] != 'none':
+    if out['driver'] == 'mega' and out['pan'] == '360':
+        out['pan'] = '180'                    # the Mega drives 180° servos only
+    out['look_level'] = min(out['look_level'], out['tilt_range'])
+    out['look_floor'] = min(out['look_floor'], out['tilt_range'])
+    if (out['driver'] == 'pi' and out['pan_pin'] == out['tilt_pin'] and out['pan'] != 'none'
+            and out['tilt'] != 'none'):
         raise ValueError('the two servos need different pins')
     return out
 
@@ -140,8 +216,16 @@ class State:
         self.memory_path = os.path.join(DATA_DIR, 'memory.json')
         s = _load(self.settings_path, {})
         self.s = json.loads(json.dumps(DEFAULT_SETTINGS))
-        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan')})
+        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan', 'collision', 'life')})
         self.s['scan'] = _clean_scan(s.get('scan'), DEFAULT_SETTINGS['scan']) if isinstance(s.get('scan'), dict) else dict(DEFAULT_SETTINGS['scan'])
+        try:
+            self.s['collision'] = _clean_collision(s.get('collision'), DEFAULT_SETTINGS['collision'])
+        except ValueError:
+            self.s['collision'] = dict(DEFAULT_SETTINGS['collision'])
+        try:
+            self.s['life'] = _clean_life(s.get('life'), DEFAULT_SETTINGS['life'])
+        except ValueError:
+            self.s['life'] = dict(DEFAULT_SETTINGS['life'])
         self.s['personas'].update({m: t for m, t in (s.get('personas') or {}).items()
                                    if m in MODES and isinstance(t, str) and t.strip()})
         if self.s['mode'] not in MODES:
@@ -196,6 +280,10 @@ class State:
                     v = bool(v)
                 elif k == 'scan':
                     v = _clean_scan(v, self.s.get('scan'))
+                elif k == 'collision':
+                    v = _clean_collision(v, self.s.get('collision'))
+                elif k == 'life':
+                    v = _clean_life(v, self.s.get('life'))
                 elif k == 'voice_model':
                     v = os.path.basename(str(v or '').strip())
                     if v and not v.endswith('.onnx'):

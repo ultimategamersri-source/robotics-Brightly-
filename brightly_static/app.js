@@ -81,7 +81,7 @@ function route() {
   $('pagetitle').textContent = PAGES[p][0]; $('pagesub').textContent = PAGES[p][1];
   if (prev === 'map' && p !== 'map' && mapApi) mapApi.hide();
   if (p === 'map') { if (!mapApi) mapApi = initMap({ api, toast, esc, $, dur }); mapApi.show(); }
-  if (p === 'home') { loadProfile(); renderActivity(true); }
+  if (p === 'home') { loadProfile(); renderActivity(true); setTimeout(pollLife, 60); }   // later: pollLife's timer is declared below
   setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
@@ -162,7 +162,7 @@ function banners(s) {
   const out = [];
   const hp = s?.help;
   if (hp?.open) out.push(hp.state === 'answering'
-    ? `<div class="banner help answering">🙋 You are talking to the visitor through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
+    ? `<div class="banner help answering">🙋 You are talking to the customer through Brightly: tap 🎤 Speak, talk, tap again (or type in the chat). Their answers appear in the chat. <button class="primary" data-act="helpmic">🎤 Speak</button><button data-act="helpdone">Done</button></div>`
     : `<div class="banner help">🙋 <b>Someone asks for the supervisor:</b> <q>${esc(hp.text)}</q> <small>(${esc(hp.how)}, ${dur(hp.age_s)} ago)</small> <button class="primary" data-act="helpanswer">Answer</button><button data-act="helpdone">Done</button></div>`);
   helpAlarm(hp);
   if (reconnect) out.push(`<div class="banner info">${esc(reconnect)} <button data-act="showlogs">Show in Logs</button><button data-act="hidere" aria-label="Hide">✕</button></div>`);
@@ -184,7 +184,7 @@ $('banners').onclick = async (e) => {
   if (a === 'showlogs') { reconnect = null; location.hash = '#logs'; }
   if (a === 'hidere') { reconnect = null; banners(ST); }
   if (a === 'helpanswer') { const r = await api('help', { action: 'answer' }); if (r.ok === false) return toast(r.error, true);
-    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the visitor…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
+    setChat(true); setTalkMode('say'); $('ins').placeholder = 'Type what Brightly should say to the customer…'; $('ins').focus(); toast('Brightly told them you are listening. Type your words: it says them exactly.'); }
   if (a === 'helpmic') { setChat(true); setTalkMode('say'); if (rec || recBusy) micStop(); else micStart('chat'); return; }
   if (a === 'helpdone') { const r = await api('help', { action: 'done' }); if (r.ok === false) return toast(r.error, true); setTalkMode('ask'); toast('Supervisor call closed'); }
 };
@@ -283,7 +283,7 @@ async function pollBusy() {
   BUSY = b; setFace();
   busyTimer = setTimeout(pollBusy, chatOpen() || page === 'home' ? 500 : 2500);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pollBusy(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollBusy(); setTimeout(pollLife, 60); } });
 function setFace() {
   const b = BUSY;
   let st = 'idle';
@@ -538,18 +538,45 @@ function renderDrive(s) {
     || `<li>${a.connected ? (a.link_ok === undefined ? 'Replies show here with the new brain.' : 'Nothing yet. Press an arrow.') : 'No Arduino: driving only moves the map (simulation).'}</li>`;
   if (a.last_stop && Date.now() / 1000 - a.last_stop.t < 6) $('driveres').textContent = a.last_stop.text.replace('OBSTACLE stopped:', 'Stopped for an obstacle:').replace('BLOCKED forward:', "Won't go forward, something is close:");
   if (a.error && held) $('driveres').textContent = '✗ ' + a.error;
+  renderCollision(a);
   drawRadar(a);
 }
+// collision distances (settings 'collision', sent to the Arduino as "Z front,side,range;")
+let collDirty = false;
+['collfront', 'collside', 'collrange'].forEach((id) => $(id).addEventListener('input', () => { collDirty = true; }));
+function cm(v) { return v >= 100 ? (v / 100).toFixed(v % 100 ? 1 : 0) + ' m' : v + ' cm'; }
+function renderCollision(a) {
+  const c = a.collision;
+  if (!c) { $('collres').textContent = 'Needs the new robot program.'; return; }
+  if (!collDirty && !$('collf').contains(document.activeElement)) {
+    $('collfront').value = c.front; $('collside').value = c.side; $('collrange').value = c.range;
+  }
+  const on = a.limits_on_arduino;
+  $('collres').textContent = !a.connected ? 'Saved on the robot; the Arduino is not connected.'
+    : !a.sets_limits ? `Saved, but the Arduino sketch is older than v3.3 (${a.firmware || '?'}): upload v3.3 to use it.`
+    : on && on.front === c.front && on.side === c.side && on.range === c.range ? `✓ The Arduino uses: front ${cm(on.front)}, corners ${cm(on.side)}, range ${cm(on.range)}`
+    : 'Sending to the Arduino…';
+}
+async function saveCollision(front, side, range) {
+  const r = await api('state', { collision: { front, side, range } });
+  if (r.ok === false) return toast(r.error, true);
+  collDirty = false; toast(`Collision distance: front ${cm(r.collision.front)}, corners ${cm(r.collision.side)}`);
+  $('collfront').value = r.collision.front; $('collside').value = r.collision.side; $('collrange').value = r.collision.range;
+  $('collres').textContent = 'Sending to the Arduino…';
+}
+$('collf').onsubmit = (e) => { e.preventDefault(); saveCollision(+$('collfront').value, +$('collside').value, +$('collrange').value); };
+$('collchips').onclick = (e) => { const b = e.target.closest('[data-c]'); if (!b) return; const [f, sd, rg] = b.dataset.c.split(',').map(Number); saveCollision(f, sd, rg); };
+
 function drawRadar(a) {
   const c = $('radar'), dpr = Math.min(2, devicePixelRatio || 1), W = c.clientWidth || 320, H = Math.round(W * 170 / 320);
   if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
   const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const cx = W / 2, cy = H - 26, R = H - 44, maxCm = 200, d = a?.distances, lim = a?.limits || { front: 25, left: 15, right: 15 };
+  const cx = W / 2, cy = H - 26, R = H - 44, maxCm = Math.max(100, Math.min(400, a?.collision?.range || 200)), d = a?.distances, lim = a?.limits || { front: 25, left: 15, right: 15 };
   const css = getComputedStyle(document.body);
   for (const [name, ang] of [['left', -38], ['front', 0], ['right', 38]]) {
     const v = d ? d[name] : undefined, rad = (ang - 90) * Math.PI / 180;
     const len = v == null ? R : Math.max(8, Math.min(1, v / maxCm) * R);
-    const col = !d ? '#3a4a6b' : v == null ? '#34d399' : v < lim[name] ? '#f87171' : v < 60 ? '#fbbf24' : '#34d399';
+    const col = !d ? '#3a4a6b' : v == null ? '#34d399' : v < lim[name] ? '#f87171' : v < lim[name] * 2 + 20 ? '#fbbf24' : '#34d399';
     g.fillStyle = col + (v == null ? '33' : '55'); g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, len, rad - 0.22, rad + 0.22); g.closePath(); g.fill();
     g.fillStyle = css.getPropertyValue('--text'); g.font = '600 13px system-ui'; g.textAlign = 'center';
     const tx = cx + Math.cos(rad) * (R * 0.62), ty = cy + Math.sin(rad) * (R * 0.62);
@@ -557,7 +584,7 @@ function drawRadar(a) {
   }
   g.fillStyle = css.getPropertyValue('--accent'); g.beginPath(); g.roundRect ? g.roundRect(cx - 22, cy - 10, 44, 30, 7) : g.rect(cx - 22, cy - 10, 44, 30); g.fill();
   $('sonartext').textContent = !d ? (a?.firmware?.includes('v3') ? 'Sketch v3 is running but no distances yet: check the sensor wires.' : 'No distances: flash the Arduino sketch v3 and connect the 3 sensors (see Checks & help → Parts guide).')
-    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensors\' range (set in the Arduino sketch: RANGE_CM).';
+    : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensor range. Change the distances below.';
 }
 
 // ═════════ talk ═════════
@@ -602,7 +629,7 @@ $('sayf').onsubmit = (e) => { e.preventDefault(); const t = $('saytext').value.t
 $('insf').onsubmit = (e) => { e.preventDefault(); const t = $('ins').value.trim(); if (!t) return; $('ins').value = ''; talkMode === 'say' ? sayExact(t) : instruct(t, 'portal text'); };
 function bubbles(el, sess) {
   const turns = sess?.turns || [];
-  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Visitor</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
+  el.innerHTML = turns.map((t) => (t.user ? `<div class="bubble you">${t.who === 'visitor' ? '<small class="by">Customer</small>' : ''}${esc(t.user)}</div>` : '') + `<div class="bubble bot">${esc(t.bot)}</div>`).join('')
     || `<p class="empty">${sess?.note ? esc(sess.note) : 'Nothing said yet in this conversation.'}</p>`;
   el.scrollTop = el.scrollHeight;
 }
@@ -614,7 +641,7 @@ function renderChat() {
   const el = $('bubbles'), turns = SESS?.turns || [];
   const bot = (html, cls = '') => `<div class="msg bot ${cls}">${AV}<div class="bubble bot">${html}</div></div>`;
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
-  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Visitor · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
+  const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Customer · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
   let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a suggestion below.`, 'hello');
   h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
     : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot)) : '')).join('');
@@ -1036,7 +1063,7 @@ function renderConvs() {
   const open = new Set([...document.querySelectorAll('#convlist details[open]')].map((d) => d.dataset.id));
   const first = !$('convlist').dataset.done;
   const tm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Visitor'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
+  const line = (w, by, text, help) => `<div class="cline ${w}"><span class="w">${w === 'robot' ? 'Brightly' : w === 'operator' ? 'Operator' : 'Customer'}<small>${esc(by)}</small></span><span class="x">${esc(text)}${help ? '<span class="helptag">asked for the supervisor</span>' : ''}</span></div>`;
   const list = CONV.conversations.filter((c) => (!onlyHelp || c.help) && (!q || c.turns.some((t) => `${t.user} ${t.bot}`.toLowerCase().includes(q))));
   $('convlist').innerHTML = list.map((c, i) => `<details class="card conv" data-id="${esc(c.id)}"${open.has(c.id) || (first && i === 0) ? ' open' : ''}>
     <summary><b>${tm(c.start)}${c.end - c.start > 60 ? '–' + tm(c.end) : ''}</b>${c.who.map((w) => `<span class="tag">${w}</span>`).join('')}<span class="muted">${c.turns.length} turn${c.turns.length === 1 ? '' : 's'}</span>${c.help ? '<span class="helptag">supervisor</span>' : ''}</summary>
@@ -1048,15 +1075,12 @@ $('cday').onchange = () => { $('convlist').dataset.done = ''; loadConvs($('cday'
 $('csearch').oninput = renderConvs; $('chelp').onchange = renderConvs;
 
 // ═════════ settings ═════════
-// GPIO number -> header pin (14/15 are the GPS, 2/3 I2C: avoid those)
-const HEADER = { 2: 3, 3: 5, 4: 7, 5: 29, 6: 31, 7: 26, 8: 24, 9: 21, 10: 19, 11: 23, 12: 32, 13: 33, 14: 8, 15: 10, 16: 36, 17: 11, 18: 12, 19: 35, 20: 38, 21: 40, 22: 15, 23: 16, 24: 18, 25: 22, 26: 37, 27: 13 };
-for (const id of ['sv-pan_pin', 'sv-tilt_pin']) $(id).innerHTML = Object.entries(HEADER).map(([g, h]) => `<option value="${g}">GPIO${g} (pin ${h})${{ 12: ' · default pan', 13: ' · default tilt', 14: ' · GPS!', 15: ' · GPS!' }[g] || ''}</option>`).join('');
 const VOICE_WORDS = {
   loaded: ['ok', 'Natural voice ready, kept loaded (fast).'], 'per-reply': ['ok', 'Natural voice works, but starts a new Piper for every reply (a bit slower).'],
   starting: ['warn', 'Preparing the natural voice…'], 'robot-fallback': ['bad', 'The natural voice FAILED, so the robot voice is used for now (it tries again every 2 minutes).'], broken: ['bad', 'No voice works: install espeak-ng or fix Piper.'],
 };
 async function loadSettings() {
-  const [s, v, sc, pe] = await Promise.all([api('state'), api('voices'), api('scan'), api('people')]);
+  const [s, v, sc, pe, lf] = await Promise.all([api('state'), api('voices'), api('scan'), api('people'), api('life')]);
   if (s.ok === false) return toast(s.error, true);
   document.querySelectorAll('input[name=voice]').forEach((r) => (r.checked = r.value === s.voice_engine));
   document.querySelectorAll('input[name=rmic]').forEach((r) => (r.checked = r.value === (s.robot_mic || 'off')));
@@ -1081,10 +1105,35 @@ async function loadSettings() {
   $('peoplestatus').className = 'statusbox ' + (ps.ready ? 'ok' : 'warn');
   $('peoplestatus').innerHTML = ps.ready ? `<b class="ok">Face recognition ready</b> · ${ps.people} ${ps.people === 1 ? 'person' : 'people'} known · OpenCV ${esc(ps.opencv || '')}` : `<b class="warn">Not ready.</b> ${faceProblem(ps)}`;
   // servos
-  const cfg = sc.rig?.settings || {};
-  for (const k of ['pan', 'tilt', 'pan_pin', 'tilt_pin', 'turn_s', 'speed', 'steps', 'tilt_level', 'tilt_down']) if (cfg[k] !== undefined) $('sv-' + k).value = cfg[k];
-  $('sv-flip').checked = !!cfg.flip; $('sv-ai').checked = cfg.ai !== false;
+  const cfg = sc.rig?.settings || s.scan || {};
+  for (const k of SV_FIELDS) if (cfg[k] !== undefined) $('sv-' + k).value = cfg[k];
+  $('sv-body_turn').checked = cfg.body_turn !== false; $('sv-ai').checked = cfg.ai !== false;
   renderServoStatus(sc);
+  // behaviour
+  const L = s.life || {};
+  for (const k of LF_CHECKS) $('lf-' + k).checked = !!L[k];
+  for (const k of LF_NUMS) if (L[k] !== undefined) $('lf-' + k).value = L[k];
+  renderLifeStatus(lf);
+}
+const SV_FIELDS = ['driver', 'pan', 'tilt', 'pan_limit', 'tilt_range', 'servo_speed', 'look_floor'];
+const LF_CHECKS = ['enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'];
+const LF_NUMS = ['interest_s', 'follow_cm', 'max_speed', 'max_wander_m', 'hfov'];
+const LIFE_WORDS = { off: 'Switched off', idle: 'Watching for people', greet: 'Saying hello', offer: 'Offering help', engaged: 'Helping someone',
+  follow: 'Following someone', return: 'Going back to its spot', crisis: 'Crisis: looking for people', guiding: 'Guiding on the map',
+  scan: 'Looking around', manual: 'The operator is driving' };
+function renderLifeStatus(lf) {
+  const el = $('lifestatus');
+  if (!lf || lf.running === false) { el.className = 'statusbox warn'; el.innerHTML = `<b class="warn">Not running.</b> ${esc(lf?.error || 'Start the robot with start_rover.sh')}`; return; }
+  const per = lf.perception || {};
+  const seeing = per.running ? `sees with ${[per.coral ? 'the Coral (people)' : '', per.faces ? 'faces' : ''].filter(Boolean).join(' + ') || '?'}, ${per.fps || 0} pictures/s` : `<span class="warn">not seeing: ${esc(per.error || 'starting')}</span>`;
+  const bad = lf.error || (per.wanted && !per.running);
+  el.className = 'statusbox ' + (bad ? 'warn' : 'ok');
+  el.innerHTML = `<b class="${bad ? 'warn' : 'ok'}">${esc(LIFE_WORDS[lf.state] || lf.state)}</b> · ${esc(lf.msg || '')}<br>${seeing}` +
+    ` · ${(per.people || []).filter((p) => p.confirmed).length} people in view` +
+    (lf.auto_move ? (lf.can_move ? ' · may move by itself' : ` · moving paused: ${esc(lf.why_not || '')}`) : ' · does not move by itself') +
+    (lf.station ? ` · its spot ${lf.from_station_m < 0.4 ? '(here)' : `${lf.from_station_m} m away`}` : '') +
+    (lf.temp_c != null ? ` · Pi ${lf.temp_c} °C${lf.heat === 'hot' ? ' <b class="bad">TOO HOT: resting</b>' : lf.heat === 'warm' ? ' <b class="warn">warm: watching less</b>' : ''}` : '') +
+    (per.error && per.running ? `<p class="hint">${esc(per.error)}</p>` : '') + (lf.error ? `<p class="problem">⚠ ${esc(lf.error)}</p>` : '');
 }
 function renderVoiceStatus(vs, engine) {
   if (!vs) { $('voicestatus').className = 'statusbox warn'; $('voicestatus').innerHTML = '<b class="warn">The brain is not running</b>, so the voice can\'t be checked.'; return; }
@@ -1094,8 +1143,11 @@ function renderVoiceStatus(vs, engine) {
 }
 function renderServoStatus(sc) {
   const rig = sc.rig || {};
+  const h = rig.head;
   $('servostatus').className = 'statusbox ' + (rig.ok === false ? 'warn' : 'ok');
-  $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.text || 'unknown')}</b>${sc.running === false ? ' · <span class="muted">tests need the brain running (start_rover.sh)</span>' : ''}${sc.busy ? ' · scanning now' : ''}`;
+  $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.ok === false ? (rig.error || rig.text || 'not ready') : rig.text || 'ready')}</b>` +
+    (h ? ` · now: ${h.pan > 0 ? 'right' : h.pan < 0 ? 'left' : 'front'} ${Math.abs(h.pan)}°, up ${h.tilt}° above the mark${h.on ? '' : ' (relaxed)'}` : '') +
+    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
 }
 $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
@@ -1118,20 +1170,61 @@ $('cscan').onchange = () => saveSetting({ crisis_scan: $('cscan').checked });
 $('cscansave').onclick = async () => { const r = await saveSetting({ crisis_scan_s: +$('cscans').value }); if (r) $('cscans').value = r.crisis_scan_s; };
 $('sesssave').onclick = async () => { const r = await saveSetting({ session_timeout_s: Math.round(+$('sesstimeout').value * 60) }); if (r) $('sesstimeout').value = Math.round(r.session_timeout_s / 60); };
 function servoForm() {
-  const o = {}; for (const k of ['pan', 'tilt']) o[k] = $('sv-' + k).value;
-  for (const k of ['pan_pin', 'tilt_pin', 'turn_s', 'speed', 'steps', 'tilt_level', 'tilt_down']) o[k] = +$('sv-' + k).value;
-  o.flip = $('sv-flip').checked; o.ai = $('sv-ai').checked; return o;
+  const o = {}; for (const k of ['driver', 'pan', 'tilt']) o[k] = $('sv-' + k).value;
+  for (const k of ['pan_limit', 'tilt_range', 'servo_speed', 'look_floor']) o[k] = +$('sv-' + k).value;
+  o.body_turn = $('sv-body_turn').checked; o.ai = $('sv-ai').checked; return o;
 }
 $('svsave').onclick = async () => { const r = await saveSetting({ scan: servoForm() }, 'Servo settings saved'); if (r) renderServoStatus(await api('scan')); };
 document.querySelectorAll('[data-sv]').forEach((b) => (b.onclick = async () => {
-  const saved = await api('state', { scan: servoForm() });          // test with what is on screen
-  if (saved.ok === false) return toast(saved.error, true);
   $('svres').textContent = 'Moving…'; b.disabled = true;
   const r = await api('scan', { action: 'test', test: b.dataset.sv });
   b.disabled = false;
   $('svres').textContent = r.ok === false ? '✗ ' + (r.error || 'failed') : '✓ ' + r.message;
   renderServoStatus(await api('scan'));
 }));
+
+// behaviour (the life engine)
+LF_CHECKS.forEach((k) => ($('lf-' + k).onchange = async () => {
+  if (k === 'auto_move' && $('lf-auto_move').checked && !confirm('Brightly will drive by itself (come closer after a hello, follow people, go back to its spot).\n\nTry it with the wheels lifted first. Switch it on?')) { $('lf-auto_move').checked = false; return; }
+  const r = await saveSetting({ life: { [k]: $('lf-' + k).checked } }, 'Saved');
+  if (r) renderLifeStatus(await api('life'));
+}));
+$('lfsave').onclick = async () => {
+  const o = {}; for (const k of LF_NUMS) o[k] = +$('lf-' + k).value;
+  const r = await saveSetting({ life: o }, 'Behaviour saved');
+  if (r) for (const k of LF_NUMS) $('lf-' + k).value = r.life[k];
+};
+document.querySelectorAll('[data-lf]').forEach((b) => (b.onclick = async () => {
+  const r = await api('life', { action: b.dataset.lf });
+  $('lfres').textContent = r.ok === false ? '✗ ' + (r.error || 'failed') : '✓ ' + r.message;
+  renderLifeStatus(await api('life'));
+}));
+
+// dashboard: what Brightly is doing + boxes around the people it sees (on the live camera)
+let lifeTimer = null;
+async function pollLife() {
+  clearTimeout(lifeTimer);
+  if (page !== 'home' || document.hidden) return;
+  const lf = await api('life');
+  drawLife(lf);
+  lifeTimer = setTimeout(pollLife, 350);
+}
+function drawLife(lf) {
+  const tag = $('lifetag'), svg = $('homeboxes'), img = $('homecam');
+  if (!lf || lf.running === false || lf.state === 'off') { tag.hidden = true; svg.innerHTML = ''; return; }
+  tag.hidden = false;
+  tag.textContent = (LIFE_WORDS[lf.state] || lf.state) + (lf.mood ? ` · ${lf.mood}` : '');
+  const box = svg.getBoundingClientRect(), W = box.width, H = box.height;
+  const iw = img.naturalWidth || 640, ih = img.naturalHeight || 480;
+  const sc = Math.max(W / iw, H / ih), dw = iw * sc, dh = ih * sc, ox = (W - dw) / 2, oy = (H - dh) / 2;   // object-fit: cover
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const tid = lf.target?.id;
+  svg.innerHTML = ((lf.perception || {}).people || []).filter((p) => p.seen_ago < 0.8).map((p) => {
+    const b = p.face && p.kind !== 'person' ? p.face : p.box, x = ox + b[0] * dw, y = oy + b[1] * dh, w = b[2] * dw, h = b[3] * dh;
+    const label = `${p.name || (p.kind === 'face' ? 'face' : 'person')}${p.dist ? ' · ' + p.dist + ' m' : ''}${p.looking > 0 ? ' · looking' : ''}`;
+    return `<g class="${p.id === tid ? 'tgt' : ''}${p.confirmed ? '' : ' new'}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + 4}" y="${Math.max(14, y - 6)}">${esc(label)}</text></g>`;
+  }).join('');
+}
 
 // ═════════ checks & help ═════════
 let CHECKS = [], RESULTS = {};

@@ -23,7 +23,8 @@ SOURCE_WORDS = {
     'portal text': 'operator, typed in the console', 'portal voice': 'operator, spoken in the console',
     'portal say': 'operator, "say exactly"', 'portal test': 'operator, testing the personality',
     'portal': 'operator, console', 'console': 'operator, typed on the Pi',
-    'tablet': 'visitor, heard by the tablet', 'ears': "visitor, heard by the robot's microphone",
+    'tablet': 'customer, heard by the tablet', 'ears': "customer, heard by the robot's microphone",
+    'robot mic': "customer, heard by the robot's microphone",
 }
 
 

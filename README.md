@@ -10,7 +10,7 @@ and crisis (assists people, with a human support portal).
 ## Install or update on the Pi (one block, keeps backups)
 
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/gallant-knuth-l20x3a | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
 All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
@@ -27,6 +27,35 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
 
+## What's new (session 9, later): Brightly comes alive
+
+* **Arduino sketch v4.0 (Mega):** new ultrasonic pins (front D3/D4, left D22/D23, right D11/D12), the two
+  **SG90 camera servos on the Mega** (D30 lower = left/right, D31 upper = up/down) with limits the Arduino
+  enforces (±90°, never below the mark: the camera cable is safe), smooth wheel speeds for following.
+  Upload: [docs/STARTUP_PROCEDURE.md §3](docs/STARTUP_PROCEDURE.md) (needs `arduino-cli lib install Servo` once).
+* **Servo set-up wizard:** Settings → Camera servos (horns off, centre, check directions, horns on at the front
+  and the mark, straight ahead).
+* **It sees people** (Coral: whole people; faces with "is looking at me") many times a second, and the head keeps
+  **face contact**. The Dashboard draws a box around everyone it sees.
+* **Behaviour** (Settings → Behaviour): says "Hi, hello there! Do you require any help?", waits 5 s for interest,
+  helps / follows / goes back to its spot and watches for the next person; **"follow me"**, "stop following",
+  "go back to your spot", "this is your spot", "stay here"; crisis mode: looks around and calms people down.
+  Driving by itself is **off** until you switch it on (test with the wheels lifted).
+* Lively: glances, curious looks, nods, OLED moods (curious, sleepy, focused, caring) and eyes that follow you.
+* Learn how it all works: [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
+
+## What's new (session 9)
+
+* **New Brightly logo** everywhere (chat picture, tab icon) and a **new animated tablet face** drawn from
+  it: headset robot with orbit ring and sparkles; eyes, mic, ring and mouth follow listening / hearing /
+  thinking / talking / off / crisis.
+* **People at the robot are customers:** what the tablet or the robot's microphone hears is labelled
+  [Customer] for the AI, with front-desk rules (short answers, one question back if unclear, offer to
+  guide or call a person, never invent facts). The console says "Customer".
+* **OLED face** (`brightly_oled.py`): 11 emotions on a 128×64 I2C OLED, following the robot. Wiring and
+  setup: [docs/PARTS_GUIDE.md §12](docs/PARTS_GUIDE.md). One-time: `sudo raspi-config nonint do_i2c 0`
+  and `sudo apt install -y python3-smbus i2c-tools python3-pil`.
+
 ## What's new (session 7)
 
 * **Chat mic: tap to talk, tap again to stop** (no more holding). Same on Drive → Speak exactly.
@@ -40,7 +69,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
   press Answer and type: the robot says your words. Done closes it.
 * **Voice:** a failed natural voice now says why and what to do, and comes back by itself (tries
   every 2 minutes). Voice doctor in PuTTY: `python3 ~/brightly_voice_test.py --play`.
-* Test list rebuilt for a fresh run: 74 checks in 13 groups ([docs/TEST_SHEET.md](docs/TEST_SHEET.md)).
+* Test list rebuilt for a fresh run: 74 checks in 13 groups (now 93 in 15 groups) ([docs/TEST_SHEET.md](docs/TEST_SHEET.md)).
 
 ## What's new (console v5, session 6)
 

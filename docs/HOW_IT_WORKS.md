@@ -1,0 +1,262 @@
+# How Brightly works (a guide to learn from)
+
+Written in session 9 (2026-12-01) for KK. It explains **how** the robot does what it does, so you can change
+it yourself. Every part says which file to open. Read it top to bottom once; later use it as a map.
+
+---
+
+## 1. Two brains: reflexes and thinking
+
+```
+                         Raspberry Pi 4 (the brain: Python)                     Arduino Mega (the reflexes: C++)
+ camera ──► portal camera ──► perception_worker.py ──► brightly_perception.py      firmware/rover_motor/rover_motor.ino
+            (frames)          (Coral: people,          (tracks: who is where)
+                              YuNet: faces)                     │
+ tablet / mic ──► rover_brain.py (understands words) ──► brightly_life.py ──USB──► motors (L298N)
+                  brightly_*.py (memory, map, people)    (decides: look, greet,     servos (D30 pan, D31 tilt)
+                                                          follow, go back)    ◄──── ultrasonic sensors (D, OBSTACLE)
+ OLED (I2C) ◄── brightly_oled.py (face from the robot's mood)
+```
+
+* The **Arduino** does the things that must be fast and must never fail: PWM for the motors, measuring the
+  ultrasonic echoes, the pulses for the servos, **stopping** when something is in front, **stopping** when the
+  Pi goes quiet (watchdog), and **keeping the camera inside its limits**. It doesn't think.
+* The **Pi** does the slow, clever things: seeing people, understanding speech, the AI, the map, deciding
+  what to do. It never drives the motors directly: it sends short commands over USB.
+
+Why split it like this? If the Pi crashes or is busy, the Arduino still keeps the robot safe. That is the
+most important design rule in the whole robot: **the lowest layer protects itself.**
+
+---
+
+## 2. The USB link: one letter = one command
+
+The Pi and the Arduino talk over USB serial at 9600 baud (about 960 letters per second).
+
+| From the Pi | Meaning |
+|---|---|
+| `F` `B` `L` `R` `S` | forward, back, pivot left, pivot right, stop |
+| `1`…`9` | speed level |
+| `K` | keep-alive ("I'm still here, keep going") |
+| `Z25,15,400;` | collision distances (front, corners, range) in cm |
+| `M40,25;` | wheel speeds in %: left 40, right 25 (a gentle curve to the right) |
+| `Y…;` `P-30;` `U20;` `X` | camera servo set-up, pan, tilt, relax |
+
+| From the Arduino | Meaning |
+|---|---|
+| `D 87 -1 140` | distances: front 87 cm, left nothing, right 140 cm (4 times a second) |
+| `OBSTACLE stopped: front 20cm` | it stopped by itself |
+| `SV pan=-30 tilt=20 on=1` | the camera servos got where they were sent |
+| `READY rover_motor v4.0 mega …` | it (re)started |
+
+**Two safety tricks in the sketch** (`handleChar()` in `rover_motor.ino`):
+1. **Watchdog:** every received letter resets a timer. If nothing arrives for 0.8 s while moving, it stops.
+   So the Pi must keep talking (`K` or `M` many times a second) for the robot to keep moving.
+2. **Commands with numbers end with `;`, and may only contain digits, `,` and `-`.** Any letter cancels a
+   half-received number command and is then handled normally. Why? If the `;` got lost on the cable, the
+   next `S` (stop!) would otherwise be swallowed as part of the numbers. With this rule, `S` always stops.
+
+Try it yourself: Arduino IDE → Serial Monitor (9600, "No line ending"): type `?` (status), `Z30,20,400;`,
+`M30,30;` then quickly `S`.
+
+---
+
+## 3. The head: two SG90 servos
+
+### How a servo knows its angle
+An SG90 has a motor, gears and a small potentiometer (a knob that measures the angle) inside. You send a pulse
+50 times a second; **the length of the pulse is the angle**: 0.5 ms = 0°, 1.45 ms = 90°, 2.4 ms = 180°. The
+servo's own electronics turn the motor until the knob matches. That's why we can't "read" its angle: it only
+listens.
+
+```
+pulse (µs) = 500 + angle × (2400 − 500) / 180          servoUs() in rover_motor.ino
+```
+
+### The front, the mark and the limits
+After the set-up wizard:
+* **pan**: servo angle 90 = the camera looks to the front. "Pan +30" means 30° right of the front. The Arduino
+  clamps every pan to −90…+90 (`clampPan()`).
+* **tilt**: servo angle 90 = the **mark** (the lowest safe point, where you fitted the camera). "Tilt 20" means
+  20° above the mark. The Arduino clamps every tilt to 0…90 (`clampTilt()`), so it can **never go below the
+  mark**, whatever the Pi asks. That is what protects the camera cable.
+* `pan dir` / `tilt dir` (1 or −1): which way the servo turns for "right" / "up". The wizard finds them.
+
+### Smooth moves
+The Pi says where to go (`P-30,120;` = go to −30° at 120°/s). Every 10 ms the Arduino moves the pulse a little
+closer (`servoTick()` and `stepTo()`), so the head turns smoothly instead of jumping. When it arrives it
+reports `SV …`. The Pi knows the speed, so it can work out where the head is at any moment
+(`MegaRig.angle()` in `brightly_scan.py`) without asking.
+
+### No jump when switching on
+A servo jumps to the first pulse it gets. The sketch therefore writes the position **before** attaching the
+pin (`attachOne()`), and the Pi sends "where you are now" with the set-up command (`Y…,start pan,start tilt;`),
+remembered in `~/brightly_data/head.json`.
+
+---
+
+## 4. Seeing people
+
+### Pictures
+The camera (`rpicam-vid`) streams JPEG pictures. The portal's `Camera` keeps the newest one and writes it to
+`/dev/shm/brightly_frame.jpg` (in memory, not the SD card) about 10 times a second while the life engine
+watches.
+
+### Two detectors (`perception_worker.py`)
+* **Coral Edge TPU** with *SSD MobileNet v2* (trained on the COCO pictures): finds whole **people** (and 90
+  other things) with a box around each, in about 20 ms. Works from behind too, which is what following needs.
+* **YuNet** (OpenCV, on the Pi's processor): finds **faces** with 5 points: both eyes, the nose, the mouth
+  corners.
+
+**"Is this person looking at me?"** If the nose is halfway between the eyes, the face points at the camera:
+```
+yaw = (nose_x − middle_of_eyes_x) / eye_distance        |yaw| < 0.28  → looking at the robot
+```
+**"Did something move?"** The picture is shrunk to 64×48 grey dots and compared with the previous one; if
+2–60 % of the dots changed, the middle of the changed dots is where something moved (the head glances there).
+
+### From a box in the picture to a direction in the room (`brightly_perception.py`)
+The camera sees 62° across (Pi camera v2). A person at x (0 = left edge, 1 = right edge) is
+`(x − 0.5) × 62°` right of where the camera points. The camera points `pan` degrees right of the robot's
+front, and the robot's front points `heading` degrees in the room (the map's dead reckoning, §6). So:
+```
+room direction = heading + pan + (x − 0.5) × 62°
+seen from the robot now:  bearing = room direction − heading_now      (+ = right)
+```
+Keeping **room** directions is important: when the robot turns, the people don't seem to move. (The first
+version used robot directions and the robot overshot its turns by 40°: the fake-world test caught it.)
+
+**How far away?** Things look smaller when they're farther: `distance = real size × focal ÷ size in the
+picture`, with `focal = 0.5 ÷ tan(62°/2) ≈ 0.83`. A face is ~16 cm wide, an adult ~1.6 m tall. Example: a
+face 13 % of the picture wide → 0.16 × 0.83 ÷ 0.13 ≈ 1.0 m. Straight ahead, the front ultrasonic sensor is
+more exact, so following uses that.
+
+**Tracks:** each new detection is matched to the person with the closest direction (and a similar distance).
+A track only counts after **3 sightings** (one odd picture isn't a person) and is forgotten 3 s after it was
+last seen. Names come from face recognition (`brightly_people.py`), asked in the background.
+
+---
+
+## 5. Looking at people and following them (control)
+
+### Face contact: "proportional control"
+Every 0.1 s: `new pan = current pan + 0.7 × (where the person is − current pan)` (`_look_at()` in
+`brightly_life.py`). Moving 70 % of the way each time is smooth and doesn't overshoot, even though the picture
+is ~0.15 s old. Tiny differences (< 2.5°) are ignored so the head doesn't twitch. Tilt the same way, aiming at
+the face.
+
+### Following (`_follow()`)
+```
+distance error = distance − follow distance (1.0 m)
+speed v  = 60 × error   (between 15 % and the top speed; 0 if they are close enough or not in front)
+turn  w  = 0.6 × bearing   (degrees → %, at most 0.6 × v)
+left wheel = v + w ,  right wheel = v − w        →  "M left,right;"
+```
+Standing still and the person is more than 15° to the side: turn on the spot until within 6° ("hysteresis":
+start and stop at different values so it doesn't wobble). A person beyond the head's reach (±90°): the body
+turns (the head and body work together like an animal's). Lost them: it guesses where they went from how
+fast they were moving sideways and turns that way.
+
+**Safety layers** (each one alone would stop it): the Arduino's obstacle guard and watchdog; "Moves by
+itself" off by default; top speed (1–9); never more than 5 m from its spot; any driving by a person pauses it
+for 20 s; it never reverses by itself (no rear sensor).
+
+---
+
+## 6. Knowing where it is (dead reckoning) and going back
+
+There are no wheel sensors yet, so `brightly_nav.py` **adds up the motor commands**: "forward at speed 5 for
+2 s" = 2 × 0.35 m/s = 0.7 m along the heading; "pivot right for 1 s" = 90°. With the wheel-speed command M:
+```
+v (m/s) = mps × (left + right) / 2        turn (°/s) = dps / 0.85 × (left − right) / 2
+```
+(each side as a fraction of the calibration speed's PWM). Calibrate `mps` and `dps` once on the Map page. It
+drifts (wheels slip), so "go back to my spot" ends near the spot, not exactly on it. `go_pose()` turns toward
+the spot, drives the straight distance (waiting politely if something is in the way), then turns back to the
+heading it had.
+
+---
+
+## 7. The behaviour: a state machine (`brightly_life.py`)
+
+```
+            power on
+               │
+   ┌────────► idle ── sees someone new, close (< 4 m) ──► greet: turns to them, "Hi, hello there!
+   │       (watching)                                            Do you require any help?"
+   │           ▲                                                   │ (after it finished talking)
+   │           │ back                                              ▼
+   │        return ◄── no interest after 5 s ───────────────── offer: looks at them, comes closer
+   │       (go_pose)    (or they left)                       (if allowed), waits for interest
+   │           ▲                                                   │ they talk / say yes /
+   │           │ bye, "go back", they left, 1 min quiet            ▼ come close looking at it
+   │           └────────────────────────────────────────────── engaged: face contact, follows
+   │                                                            them if they walk off
+   │                               "follow me" (any time) ───► follow: until "stop following"
+   └── crisis mode: crisis (look around, calm people, tell the operator; no driving)
+```
+* One `tick()` 10 times a second looks at the state and does one small step. Nothing waits or blocks, so
+  it can always react (a person speaks, the operator drives, the power goes off).
+* **Interest** = they speak to it (tablet / robot mic), say "yes", or stand within 1.5 m looking at it for
+  1.5 s. "No thanks" = not interested.
+* **Not pestering:** people it talked to are remembered by their room direction for 3 minutes (and by name
+  for 10 minutes), plus a 20 s pause after each conversation.
+* **Voice commands** (`parse_command()`): follow me · stop following · go back to your spot · this is your
+  spot · stay here · look at me · bye · yes · no thanks. They are checked **before** the AI, so they're
+  instant.
+
+### Crisis
+It looks around faster (head sweep, and turns to look behind if allowed), turns to anyone it sees, says
+"I can see you. I am Brightly, a rescue robot. Please stay calm. Everything is going to be all right.",
+alerts the operator with the direction and distance, then every ~22 s gives the next calm line (are you
+hurt? stay low if there is smoke, don't use the lifts, follow the exit signs…). Nobody visible for a minute:
+"Hello? Is anyone there?…". It does **not** drive to people by itself in crisis (the agreed rule: a human
+drives in a crisis), except when someone says "follow me".
+
+### "Sense of living"
+Small, cheap things make a machine feel alive: the head never freezes (calm looks left and right, slightly
+up because people's faces are above a small robot), quick curious glances, a look toward movement, nods
+while talking, a happy wiggle when thanked, sleepy eyes after 10 quiet minutes, a rare remark when bored,
+heart eyes for people it knows, surprised eyes when the sensors stop it. The OLED's eyes look toward the
+person the head is following (`gaze`). All of it is switchable (Settings → Behaviour → Lively / Small talk).
+
+### Heat
+Watching costs processor time: the camera makes ~10 JPEG pictures a second, each picture must be unpacked, and
+the face search (YuNet) is the heaviest part. So: few pictures while just watching (2–3 a second), more while
+talking (6) and following (8); the face search only runs when the Coral saw a person. A **heat guard** reads
+the Pi's temperature every 5 s (`_heat_check()`): from 70 °C it looks half as often; from 78 °C it stops
+watching until it is back under 70 °C (two different numbers = hysteresis again, so it doesn't flip on and
+off). Software can only reduce the heat; a Pi 4 doing this all day needs a **heatsink and a fan**.
+
+---
+
+## 8. Testing without the robot (how I tested all of this)
+
+* **Firmware on the PC:** `tools/dev/firmware_test/run.sh` compiles the real `rover_motor.ino` with a fake
+  Arduino (fake clock, serial, servos, echoes) and checks 40 rules: tilt never below the mark, a lost `;` can't
+  swallow `S`, the watchdog stops `M`, the new sensor pins…
+* **The fake robot** (`tools/dev/run_fake_robot.sh`): the real `rover_brain.py` with a fake Arduino, camera,
+  voice, whisper and AI. `smoke.js` and `scenarios.js` click through the console in a real browser.
+* **The fake world** (`tools/dev/fake_world.py` + `life_scenarios.py`): a person (a face photo) stands
+  somewhere around the robot; each camera picture is drawn from where the head and body point. The real face
+  detector, life engine and wheel commands run in a loop with it, like on the robot: 34 checks (greets,
+  looks at them, waits 5 s, follows, turns its body, stops, goes back, crisis, power off).
+* Everything above ran with fakes. **On the real robot, things will need tuning** (camera angle, speeds,
+  distances): the settings are in the console so you don't have to edit code.
+
+## 9. Things to change yourself (where)
+
+| I want to change… | Where |
+|---|---|
+| what it says when it greets / in crisis | `GREET_STRANGER`, `GREET_KNOWN`, `CRISIS_LINES` at the top of `brightly_life.py` |
+| how long it waits for interest, follow distance, speed | console → Settings → Behaviour (no code) |
+| how far the head may turn / the mark | console → Settings → Camera servos (the Arduino keeps the limits) |
+| how smooth the head follows | `0.7` in `_look_at()` (smaller = smoother, slower) |
+| how eagerly it drives toward someone | `60.0` (speed) and `0.6` (turning) in `_follow()` |
+| the OLED faces | `brightly_oled.py`, one `_name()` function per emotion; `python3 ~/brightly_oled.py sheet out.png` draws them all |
+| a new voice command | add a line to `_CMDS` in `brightly_life.py` and a branch in `Life.command()` |
+
+Glossary: **PWM** = switching power on/off very fast to set a speed; **servo pulse** = the on-time that sets
+the angle; **dead reckoning** = position from "how fast × how long"; **proportional control** = correct by an
+amount proportional to the error; **hysteresis** = different start/stop thresholds; **state machine** = the
+robot is always in exactly one named state, and rules say when to switch.
