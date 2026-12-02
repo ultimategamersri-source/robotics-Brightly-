@@ -210,7 +210,7 @@ sudo nmcli connection modify "$(nmcli -t -f NAME,DEVICE connection show --active
 
 **Speech-to-text speed test** (how long whisper takes for the 11 s sample, the old way and the new way):
 ```bash
-cd ~/whisper.cpp && B=$(ls build/bin/whisper-cli build/bin/main 2>/dev/null | head -1); M=$(ls models/ggml-base.en.bin models/ggml-tiny.en.bin 2>/dev/null | head -1); echo "$B $M"; for o in "" "--audio-ctx 640 --beam-size 1 --best-of 1 --no-fallback"; do echo "== options: [$o]"; time $B -m $M -f samples/jfk.wav -l en -nt -np -t 4 $o 2>/dev/null; done; cd ~
+cd ~/whisper.cpp && B=build/bin/whisper-cli; [ -x $B ] || B=build/bin/main; M=$(ls models/ggml-base.en.bin models/ggml-tiny.en.bin 2>/dev/null | head -1); echo "$B $M"; for o in "" "--audio-ctx 640 --beam-size 1 --best-of 1 --no-fallback"; do echo "== options: [$o]"; time $B -m $M -f samples/jfk.wav -l en -nt -np -t 4 $o 2>/dev/null; done; cd ~
 ```
 
 **OLED check + wire test** (robot stopped; touch each of the 4 OLED wires in turn during the wire test):
