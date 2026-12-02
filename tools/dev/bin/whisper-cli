@@ -1,3 +1,13 @@
 #!/bin/bash
-# fake whisper.cpp: "hears" whatever is in $FAKE_SAY_FILE (default: "what is your name")
+# fake whisper.cpp: "hears" whatever is in $FAKE_SAY_FILE (default: "what is your name").
+# --help lists the speed options like a recent build; the options of each run go to $W/whisper_args.txt.
+if [ "$1" = "--help" ]; then
+  echo "usage: whisper-cli [options] file0.wav"
+  echo "  -ac N,     --audio-ctx N       [0      ] audio context size (0 - all)"
+  echo "  -bo N,     --best-of N         [5      ] number of best candidates to keep"
+  echo "  -bs N,     --beam-size N       [5      ] beam size for beam search"
+  echo "  -nf,       --no-fallback       [false  ] do not use temperature fallback while decoding"
+  exit 0
+fi
+[ -n "$W" ] && echo "$*" > "$W/whisper_args.txt"
 sleep 0.3; cat "${FAKE_SAY_FILE:-/dev/null}" 2>/dev/null || echo "what is your name"

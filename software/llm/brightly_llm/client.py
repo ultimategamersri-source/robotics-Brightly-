@@ -5,9 +5,12 @@ How the swap works:
   * When a provider fails it is "rested" for a while depending on why it failed:
       - rate limited (HTTP 429)  -> Retry-After seconds if given, else 60 s
       - key rejected (401/403)   -> 1 hour (fix the key; no point hammering)
-      - server error / no net    -> 15 s
+      - server error / no net    -> 15 s, then 30, 60, 120, 240, 300 s while it keeps failing
       - empty or blocked reply   -> no rest, just try the next one for this call
-      - bad request (400/404)    -> no rest, try the next one (often a wrong model name)
+      - bad request (400)        -> no rest, try the next one
+      - model not found (404)    -> 10 minutes (a wrong or retired model name won't come back)
+  * start_watch(): while a provider is failing, questions skip it and a background thread asks it a tiny
+    question when its rest is over; it is used again as soon as it answers (no customer waits for it).
   * A self-imposed daily cap per provider (e.g. GEMINI_DAILY_LIMIT=1400) makes the client
     swap *before* a free tier is exhausted. Counts reset at local midnight.
   * While a provider rests, calls go to the next one. When the rest is over it is
@@ -68,6 +71,31 @@ class _Slot:
     rest_until: float = 0.0
     last_error: Optional[str] = None
     used_today: int = 0
+    fails_in_row: int = 0              # failures since the last answer (0 = working)
+    last_ok_t: Optional[float] = None  # wall-clock times, for the console
+    last_fail_t: Optional[float] = None
+    down_since_t: Optional[float] = None
+    detail: Optional[str] = None       # the last problem in plain words
+    latency_s: Optional[float] = None  # how long the last answer took
+
+
+def plain_reason(e: "P.ProviderError") -> str:
+    """A failure in a few plain words for the console (never contains a key)."""
+    msg = str(e).lower()
+    if e.kind == P.RATE_LIMIT:
+        return "too many requests (429)" + (f", wait {int(e.retry_after)} s" if e.retry_after else "")
+    if e.kind == P.AUTH:
+        return "key rejected: check the API key"
+    if e.kind == P.SERVER:
+        busy = any(w in msg for w in ("high demand", "overloaded", "unavailable", "try again later"))
+        return f"server error {e.status or ''}".strip() + (" (busy: high demand)" if busy else "")
+    if e.kind == P.NETWORK:
+        return "no answer in time (timed out)" if "timed out" in msg or "timeout" in msg else "no connection to the AI"
+    if e.kind == P.BAD_REQUEST:
+        if e.status == 404 or "not found" in msg:
+            return "model not found (404): check the model name"
+        return f"request rejected ({e.status or '?'})"
+    return "empty or blocked answer"
 
 
 class FailoverLLM:
@@ -85,6 +113,7 @@ class FailoverLLM:
         self._today = today
         self._day = today()
         self._lock = threading.Lock()
+        self._probing = False
         self._load_state()
 
     # ---- public -------------------------------------------------------------------
@@ -101,7 +130,7 @@ class FailoverLLM:
                 self._record_failure(slot, e)
                 errors.append((slot.provider.name, e))
                 continue
-            self._record_success(slot)
+            self._record_success(slot, time.monotonic() - start)
             return LLMResult(text, slot.provider.name, slot.provider.model,
                              time.monotonic() - start, [n for n, _ in errors])
         raise AllProvidersFailed(errors)
@@ -119,7 +148,7 @@ class FailoverLLM:
                 self._record_failure(slot, e)
                 errors.append((slot.provider.name, e))
                 continue
-            self._record_success(slot)
+            self._record_success(slot, time.monotonic() - start)
             return LLMResult(text, slot.provider.name, slot.provider.model,
                              time.monotonic() - start, [n for n, _ in errors])
         if not slots:
@@ -132,24 +161,98 @@ class FailoverLLM:
         return self.chat(msgs, **kw)
 
     def status(self) -> list:
-        """Per-provider health, safe to show on the support portal (no keys)."""
+        """Per-provider health, safe to show on the support portal (no keys).
+        state: 'ok' (answered last time), 'down' (failed 2+ times in a row, or a key/model problem),
+        'trouble' (failed once), 'unused' (not asked yet today), 'resting' (only the daily cap)."""
         now = self._clock()
         with self._lock:
             self._roll_day()
-            return [{
-                "provider": s.provider.name,
-                "model": s.provider.model,
-                "available": self._usable(s, now),
-                "resting_for_s": max(0.0, round(s.rest_until - now, 1)),
-                "used_today": s.used_today,
-                "daily_limit": s.daily_limit or None,
-                "last_error": s.last_error,
-            } for s in self._slots]
+            out = []
+            for s in self._slots:
+                if s.fails_in_row >= 2 or s.last_error in (P.AUTH,) or (s.detail or '').startswith('model not found'):
+                    state = 'down' if s.fails_in_row else 'ok'
+                elif s.fails_in_row == 1:
+                    state = 'trouble'
+                elif s.daily_limit and s.used_today >= s.daily_limit:
+                    state = 'resting'
+                elif s.last_ok_t is None:
+                    state = 'unused'
+                else:
+                    state = 'ok'
+                out.append({
+                    "provider": s.provider.name,
+                    "model": s.provider.model,
+                    "available": self._usable(s, now),
+                    "state": state,
+                    "resting_for_s": max(0.0, round(s.rest_until - now, 1)),
+                    "used_today": s.used_today,
+                    "daily_limit": s.daily_limit or None,
+                    "last_error": s.last_error,
+                    "detail": s.detail,
+                    "fails_in_row": s.fails_in_row,
+                    "last_ok_t": s.last_ok_t,
+                    "last_fail_t": s.last_fail_t,
+                    "down_since_t": s.down_since_t,
+                    "latency_s": None if s.latency_s is None else round(s.latency_s, 1),
+                })
+            return out
+
+    def probe(self, name: Optional[str] = None, force: bool = False) -> list:
+        """Ask each provider (or one) a tiny question, now, without failing over: for the console's
+        "Test the AI" and for the background check. A provider that is resting is only asked when its rest
+        is over (or force=True). Returns [{provider, ok, latency_s, detail}]."""
+        results = []
+        msgs = [{"role": "user", "content": "Reply with the single word OK."}]
+        now = self._clock()
+        for s in list(self._slots):
+            if name and s.provider.name != name:
+                continue
+            if not force and now < s.rest_until:
+                continue
+            start = time.monotonic()
+            try:
+                s.provider.complete(msgs, 64, 0.0, self._timeout, self._transport)
+            except P.ProviderError as e:
+                if e.kind == P.BAD_RESPONSE:          # it answered (empty / thinking used the tokens): it is up
+                    self._record_success(s, time.monotonic() - start, count=False)
+                    results.append({"provider": s.provider.name, "ok": True,
+                                    "latency_s": round(time.monotonic() - start, 1), "detail": None})
+                    continue
+                self._record_failure(s, e)
+                results.append({"provider": s.provider.name, "ok": False,
+                                "latency_s": round(time.monotonic() - start, 1), "detail": plain_reason(e)})
+                continue
+            self._record_success(s, time.monotonic() - start, count=False)
+            results.append({"provider": s.provider.name, "ok": True,
+                            "latency_s": round(time.monotonic() - start, 1), "detail": None})
+        return results
+
+    def start_watch(self, every_s: float = 10.0) -> None:
+        """Background check: while a provider is failing, customers' questions skip it (no waiting for a
+        dead server), and this thread asks it a tiny question whenever its rest is over. When it answers,
+        it is used again. Healthy providers are never probed (no extra cost)."""
+        if self._probing:
+            return
+        self._probing = True
+
+        def loop():
+            while self._probing:
+                time.sleep(every_s)
+                now = self._clock()
+                for s in list(self._slots):
+                    if s.fails_in_row and now >= s.rest_until and s.last_error != P.AUTH:
+                        try:
+                            self.probe(s.provider.name)
+                        except Exception as e:      # never let the watcher die
+                            log.warning("LLM watch: %s", e)
+        threading.Thread(target=loop, daemon=True, name="llm-watch").start()
 
     # ---- internals ----------------------------------------------------------------
 
     def _usable(self, s: _Slot, now: float) -> bool:
         over_cap = s.daily_limit and s.used_today >= s.daily_limit
+        if self._probing and s.fails_in_row:     # the watcher checks it first: nobody waits for a dead server
+            return False
         return now >= s.rest_until and not over_cap
 
     def _attempt_order(self) -> list:
@@ -170,23 +273,42 @@ class FailoverLLM:
         rest = REST_SECONDS.get(e.kind, 15.0)
         if e.kind in (P.RATE_LIMIT, P.SERVER) and e.retry_after:
             rest = min(max(e.retry_after, 1.0), 3600.0)
+        elif e.kind in (P.SERVER, P.NETWORK) and s.fails_in_row:
+            rest = min(rest * 2 ** min(s.fails_in_row, 5), 300.0)    # still failing: 30, 60, 120, 240, 300 s
+        elif e.kind == P.BAD_REQUEST and (e.status == 404 or "not found" in str(e).lower()):
+            rest = 600.0                                               # a wrong / retired model won't come back
         with self._lock:
             s.last_error = e.kind
+            s.detail = plain_reason(e)
             if rest:
                 s.rest_until = self._clock() + rest
+            if e.kind == P.BAD_RESPONSE:          # it answered (blocked / empty): the server itself works
+                return
+            s.fails_in_row += 1
+            s.last_fail_t = time.time()
+            if s.down_since_t is None:
+                s.down_since_t = s.last_fail_t
         log.warning("LLM %s failed (%s); resting %.0fs; detail: %s",
                     s.provider.name, e.kind, rest, e)
 
-    def _record_success(self, s: _Slot) -> None:
+    def _record_success(self, s: _Slot, latency: Optional[float] = None, count: bool = True) -> None:
         with self._lock:
             self._roll_day()
-            s.used_today += 1
+            if count:
+                s.used_today += 1
             s.last_error = None
             s.rest_until = 0.0
-            if s.daily_limit and s.used_today >= s.daily_limit:
+            s.fails_in_row = 0
+            s.down_since_t = None
+            s.detail = None
+            s.last_ok_t = time.time()
+            if latency is not None:
+                s.latency_s = latency
+            if count and s.daily_limit and s.used_today >= s.daily_limit:
                 log.warning("LLM %s reached its daily cap (%d); swapping",
                             s.provider.name, s.daily_limit)
-            self._save_state()
+            if count:
+                self._save_state()
 
     def _roll_day(self) -> None:
         today = self._today()

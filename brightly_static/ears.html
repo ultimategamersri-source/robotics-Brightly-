@@ -33,6 +33,11 @@ button.off{background:#1b2a48;color:var(--text)}
 .typerow{display:flex;gap:8px;width:min(560px,92vw);margin:6px auto 10px}
 .typerow input{flex:1;font:inherit;font-size:17px;padding:12px;border-radius:12px;border:1px solid #2a3b5f;background:#0b1426;color:inherit}
 .typerow button{padding:12px 18px;font-size:16px}
+#asks{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:min(640px,94vw);margin:4px auto 12px}
+#asks:empty{display:none}
+#asks button{background:var(--panel);color:var(--text);border:1px solid var(--line2);font-size:16px;font-weight:600;padding:10px 16px;border-radius:99px}
+#asks button:active{background:var(--accent);color:var(--ink)}
+.asklabel{color:var(--muted);font-size:13px;letter-spacing:.06em;text-transform:uppercase;margin-top:4px}
 button.call{background:#f47230;color:#fff;font-size:22px;padding:18px 34px;margin-bottom:6px}
 button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 @keyframes callpulse{to{background:#c2410c}}
@@ -55,7 +60,9 @@ button.call.calling{animation:callpulse 1s ease-in-out infinite alternate}
 </div>
 <button id="callbtn" class="call">🙋 Call a person</button>
 <p id="callstate" class="cap"></p>
-<form id="typef" class="typerow"><input id="typetext" maxlength="300" placeholder="Type as a customer (if you can't speak)…" autocomplete="off"><button>Send</button></form>
+<div class="asklabel">Tap to ask</div>
+<div id="asks"></div>
+<form id="typef" class="typerow"><input id="typetext" maxlength="300" placeholder="Or type your question…" autocomplete="off"><button>Send</button></form>
 <button id="toggle">Start listening</button>
 <div class="meter"><div id="lvl"></div><div id="thr"></div></div>
 <div class="opts">
@@ -69,10 +76,10 @@ Keep this page open; the screen stays on. <a href="/">Operator console</a></p>
 import { createFace } from '/static/face.js?v=9';
 const $ = (id) => document.getElementById(id);
 const face = createFace($('face'));
-const PRE_S = 0.3, END_S = 0.8, MAX_S = 12, MIN_LOUD_S = 0.25, START_S = 0.1, ECHO_S = 0.8;
+const PRE_S = 0.3, END_S = 0.7, MAX_S = 12, MIN_LOUD_S = 0.25, START_S = 0.1, ECHO_S = 0.8;
 let want = null, lastLocal = 0;  // should it listen? (kept on the robot: survives reloads)
 let ctx = null, node = null, stream = null, wake = null, starting = false;
-let busy = false, thinking = false, power = true, online = false, sending = false, mode = 'standby', quietUntil = 0;
+let busy = false, thinking = false, waitReply = 0, waitT = 0, power = true, online = false, sending = false, mode = 'standby', quietUntil = 0;
 let noise = 0.01, speaking = false, loudRun = 0, loudTotal = 0, lastLoud = 0, buf = [], bufLen = 0, pre = [], preLen = 0, phase = 'off';
 $('origin').textContent = location.origin;
 try { $('sens').value = localStorage.getItem('brightly.ears.sens') || 6; } catch {}
@@ -111,6 +118,10 @@ async function send(chunks, len, rate) {
   try { r = await (await fetch('/api/hear', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Brightly': '1' }, body: wav(chunks, len, rate) })).json(); }
   catch (e) { r = { ok: false, error: "couldn't reach the robot" }; }
   if (!r.ok) $('heard').textContent = 'Problem: ' + (r.error || 'unknown');
+  else if (r.answering) {               // heard: the words now, the answer comes when the robot has it
+    $('heard').textContent = 'You: “' + r.heard + '”' + (r.heard_s != null ? `  · heard in ${r.heard_s} s` : '');
+    $('reply').textContent = '…'; waitReply = r.for_t; waitT = performance.now(); thinking = true;
+  }
   else if (r.reply !== undefined) { $('heard').textContent = 'You: “' + r.heard + '”'; $('reply').textContent = r.reply || '(done)'; }
   else if (r.heard && r.ignored) $('heard').textContent = 'Heard “' + r.heard + '” (' + r.ignored + ')';
   else if (r.ignored === 'robot is switched off') $('heard').textContent = 'The robot is switched off.';
@@ -189,14 +200,33 @@ function watchdog() {                    // mic lost (another app, a call, the t
   if (!running()) openMic();
 }
 setInterval(watchdog, 2500);
-$('typef').onsubmit = async (e) => {
-  e.preventDefault(); const text = $('typetext').value.trim(); if (!text) return; $('typetext').value = '';
+async function askTyped(text) {
   $('heard').textContent = 'You: “' + text + '”'; $('reply').textContent = '…';
   try {
     const r = await (await fetch('/api/instruct', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ text, source: 'tablet' }) })).json();
     $('reply').textContent = r.ok ? (r.reply || (r.ok ? 'Passed to my supervisor.' : '')) : 'Problem: ' + (r.error || 'unknown');
   } catch { $('reply').textContent = "Couldn't reach the robot."; }
+}
+$('typef').onsubmit = (e) => {
+  e.preventDefault(); const text = $('typetext').value.trim(); if (!text) return; $('typetext').value = '';
+  askTyped(text);
 };
+// Questions customers can tap (the operator console only has operator commands). "…" = finish typing it.
+const ASKS = ['What can you do?', 'Where is the washroom?', 'Who am I?', 'Remember my face, my name is …', 'Tell me a fun fact'];
+async function loadAsks() {
+  let places = [];
+  try { const m = await (await fetch('/api/map', { cache: 'no-store' })).json(); places = (m.places || []).map((p) => p.name).filter(Boolean); } catch {}
+  const list = [ASKS[0], ...places.slice(0, 3).map((n) => 'Take me to the ' + n.replace(/^the /i, '')), ...ASKS.slice(1)];
+  $('asks').innerHTML = '';
+  for (const t of list) { const b = document.createElement('button'); b.type = 'button'; b.textContent = t; $('asks').append(b); }
+}
+$('asks').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const t = b.textContent;
+  if (t.includes('…')) { $('typetext').value = t.replace('…', ''); $('typetext').focus(); return; }
+  askTyped(t);
+};
+loadAsks(); setInterval(loadAsks, 300000);
 $('callbtn').onclick = async () => {
   $('callbtn').textContent = '🙋 Calling a person…'; $('callbtn').classList.add('calling');
   try { await fetch('/api/help', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Brightly': '1' }, body: JSON.stringify({ action: 'call' }) }); } catch {}
@@ -207,6 +237,8 @@ async function poll() {
     const r = await (await fetch('/api/busy?ears=1&state=' + phase, { cache: 'no-store' })).json();
     const wasBusy = busy || thinking;
     busy = !!r.busy; thinking = !!r.thinking; power = r.power !== false; mode = r.mode || 'standby';
+    if (waitReply && r.reply && r.reply.for_t === waitReply) { $('reply').textContent = r.reply.text || (r.reply.error ? 'Problem: ' + r.reply.error : '(done)'); waitReply = 0; }
+    if (waitReply && performance.now() - waitT > 60000) waitReply = 0;
     if (wasBusy && !busy && !thinking) quietUntil = performance.now() / 1000 + ECHO_S;   // no echo of its own voice
     if (!online) { online = true; $('net').textContent = 'robot online'; $('net').className = 'chip'; }
     document.body.classList.toggle('crisis', mode === 'crisis');
