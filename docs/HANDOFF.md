@@ -10,11 +10,12 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `claude/youthful-hopper-9ifnry`). First read `docs/HANDOFF.md` completely, then
-> `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
-> `tools/dev/run_fake_robot.sh` to test changes. Also read `docs/STARTUP_PROCEDURE.md` (the commands
-> I use). Then do the "Next session: to-do list" in section 9 of HANDOFF.md, in order. Keep messages
-> short and practical; give me copy-paste blocks for PuTTY.
+> branch `claude/youthful-hopper-9ifnry`). First read `docs/HANDOFF.md` completely (sections 7g and 7h
+> are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
+> `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
+> `claude/youthful-hopper-9ifnry` (or `main` if newer). Then do the "Next session: to-do list" in section 9,
+> in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
 
 ---
 
@@ -589,6 +590,11 @@ slower"; "look around recognises the same person twice".
   person with its x; `capture_and_detect` still returns (label, score) pairs. Report has `persons`; the vision AI gets
   "people, each counted once: N" and "never count the same person twice". `tools/dev/test_scan.py` (20 checks).
 * Fake rig: fake Arduino v4.1 (W, `travel` in servos.json) and Y-while-on keeps the real angle like the sketch.
+* After this: Full left / right now say when the servo has less room on one side (front not at the servo's middle
+  angle 90°) and report a failed move (KK reported "Full right not working" without the error text; it works on the
+  fake robot; ask KK for the exact ✗ line). KK asked for next steps: the roadmap is §9 (check on the real robot →
+  heatsink/fan + official supply → floor tests follow/go back/guiding + Coral → battery divider A0, USB mic, rear
+  sonar, encoders, GPS, MPU6050 → supervisor call to a phone, school chatbot, crisis test day). Offered: battery % code.
 * **Tests (fakes only):** firmware 50/50, test_scan ALL OK, life_scenarios 46/46 (6 new head-card checks), scenarios.js
   `FAILED: none`, smoke.js `ERRORS: none`, LLM 22/22. **Not on the real robot yet** (needs the update + sketch v4.1).
 
@@ -681,7 +687,9 @@ slower"; "look around recognises the same person twice".
 3. Behaviour with "Moves by itself" OFF: watch, face contact, greet, 5 s interest, crisis (checks group 15). Then ON with
    the wheels lifted, then on the floor: follow me / stop following / go back. Tune speeds/gains.
 4. Coral: confirm the perception worker sees whole people ("sees with the Coral (people)" in Settings → Behaviour).
-5. Still open: OLED emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery divider →
+5. Hardware advice still open: heatsink + fan, official 5.1 V 3 A supply. Next new part (KK may agree): battery divider
+   on A0 → `V 12.6` from the sketch → battery % in the console.
+6. Still open: OLED emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery divider →
    A0; map calibration on the floor; GPS; USB mic; institutional chat API; supervisor call to a phone.
 
 ---
