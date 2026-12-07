@@ -166,6 +166,75 @@ class FromEnvTests(unittest.TestCase):
         self.assertNotIn("SECRET", repr(llm.status()))
 
 
+
+class HealthTests(unittest.TestCase):
+    """Session 10: the console must show a provider that is down, and nobody should wait for it."""
+
+    def test_gemini_503_again_and_again_shows_down_with_reason_and_rests_longer(self):
+        clock = FakeClock()
+        busy = P.HttpResponse(503, {}, {"error": {"message": "The model is overloaded. high demand", "status": "UNAVAILABLE"}})
+        t = FakeTransport([busy], [nvidia_ok()])
+        llm = make(t, clock)
+        self.assertEqual(llm.ask("a").provider, "nvidia")
+        g = llm.status()[0]
+        self.assertEqual((g["state"], g["fails_in_row"]), ("trouble", 1))
+        self.assertIn("high demand", g["detail"])
+        self.assertEqual(g["resting_for_s"], 15.0)
+        clock.t += 16
+        self.assertEqual(llm.ask("b").provider, "nvidia")      # tried gemini again, failed again
+        g = llm.status()[0]
+        self.assertEqual((g["state"], g["fails_in_row"]), ("down", 2))
+        self.assertEqual(g["resting_for_s"], 30.0)             # rests longer while it keeps failing
+        self.assertIsNotNone(g["down_since_t"])
+        self.assertEqual(llm.status()[1]["state"], "ok")
+
+    def test_model_not_found_rests_ten_minutes(self):
+        clock = FakeClock()
+        t = FakeTransport([P.HttpResponse(404, {}, {"error": {"message": "models/x is not found"}})], [nvidia_ok()])
+        llm = make(t, clock)
+        self.assertEqual(llm.ask("a").provider, "nvidia")
+        g = llm.status()[0]
+        self.assertIn("model not found", g["detail"])
+        self.assertEqual(g["resting_for_s"], 600.0)
+
+    def test_watch_mode_skips_a_failing_provider_until_a_probe_answers(self):
+        clock = FakeClock()
+        busy = P.HttpResponse(503, {}, {})
+        t = FakeTransport([busy, busy, gemini_ok()], [nvidia_ok()])
+        llm = make(t, clock)
+        llm._probing = True                                    # as start_watch() does, without the thread
+        self.assertEqual(llm.ask("a").provider, "nvidia")
+        clock.t += 100                                         # rest over, but not checked yet
+        n = len(t.calls)
+        self.assertEqual(llm.ask("b").provider, "nvidia")
+        self.assertEqual([c[0] for c in t.calls[n:]], ["nvidia"])   # gemini was skipped: no waiting
+        self.assertFalse(llm.probe("gemini")[0]["ok"])          # still busy
+        clock.t += 100
+        self.assertTrue(llm.probe("gemini")[0]["ok"])           # it answers again
+        self.assertEqual(llm.ask("c").provider, "gemini")      # and is preferred again
+        self.assertEqual(llm.status()[0]["state"], "ok")
+
+    def test_probe_does_not_count_against_the_daily_use(self):
+        t = FakeTransport([gemini_ok()], [nvidia_ok()])
+        llm = make(t)
+        r = llm.probe()
+        self.assertEqual([x["ok"] for x in r], [True, True])
+        self.assertEqual([x["used_today"] for x in llm.status()], [0, 0])
+        self.assertEqual([x["state"] for x in llm.status()], ["ok", "ok"])
+
+    def test_safety_block_does_not_mark_the_provider_down(self):
+        blocked = P.HttpResponse(200, {}, {"promptFeedback": {"blockReason": "SAFETY"}})
+        t = FakeTransport([blocked], [nvidia_ok()])
+        llm = make(t)
+        llm.ask("a")
+        self.assertEqual(llm.status()[0]["fails_in_row"], 0)
+
+    def test_timeout_says_so_in_plain_words(self):
+        t = FakeTransport([P.ProviderError(P.NETWORK, "network error: timed out")], [nvidia_ok()])
+        llm = make(t)
+        llm.ask("a")
+        self.assertIn("timed out", llm.status()[0]["detail"])
+
 if __name__ == "__main__":
     unittest.main()
 

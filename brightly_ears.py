@@ -82,15 +82,72 @@ def whisper_status():
     return f'ok ({os.path.basename(WHISPER_MODEL)})'
 
 
+_FLAGS = None
+
+
+def _whisper_flags():
+    """Which speed options this whisper.cpp build knows (older builds lack some): read once from --help."""
+    global _FLAGS
+    if _FLAGS is None:
+        try:
+            r = subprocess.run([WHISPER_BIN, '--help'], capture_output=True, text=True, timeout=10)
+            h = r.stdout + r.stderr
+        except Exception:
+            h = ''
+        _FLAGS = {f for f in ('--audio-ctx', '--beam-size', '--best-of', '--no-fallback') if f in h}
+    return _FLAGS
+
+
+def _wav_seconds(path):
+    try:
+        with wave.open(path, 'rb') as w:
+            return w.getnframes() / float(w.getframerate() or RATE)
+    except Exception:
+        return 0.0
+
+
+def whisper_args(seconds):
+    """Speed options for a clip of this length. whisper normally works on a 30 s window even for a 2 s
+    sentence and tries 5 guesses at once (beam search): on a Pi 4 that is ~4-5 s per sentence. Here:
+      --audio-ctx  only as much of the window as the clip needs (+1 s, at least 10 s): ~3x less work
+      --beam-size 1 --best-of 1   one guess (greedy): much faster, nearly the same words for short commands
+      --no-fallback               no slow second/third tries on noise
+    WHISPER_AUDIO_CTX=0 switches the window trick off (full 30 s window); WHISPER_FAST=0 switches all off."""
+    if os.environ.get('WHISPER_FAST', '1') == '0':
+        return []
+    flags, args = _whisper_flags(), []
+    ac_env = os.environ.get('WHISPER_AUDIO_CTX', '').strip()
+    if '--audio-ctx' in flags and ac_env != '0' and seconds > 0:
+        # 50 encoder steps per second of sound, rounded up to a multiple of 64; at least 512 (10 s): very short
+        # windows make whisper less sure of itself. 1500 = the full 30 s.
+        ctx = int(ac_env) if ac_env.isdigit() else min(1500, max(512, -(-int((seconds + 1.0) * 50) // 64) * 64))
+        args += ['--audio-ctx', str(ctx)]
+    if '--beam-size' in flags:
+        args += ['--beam-size', '1']
+    if '--best-of' in flags:
+        args += ['--best-of', '1']
+    if '--no-fallback' in flags:
+        args += ['--no-fallback']
+    return args
+
+
+LAST_STT = {}                  # the last transcription: seconds of sound, seconds taken, options (for Health)
+
+
 def transcribe(wav_path, timeout=60):
     """Return (text, seconds_taken, error). text is '' if nothing was understood."""
     if not WHISPER_BIN or not WHISPER_MODEL:
         return '', 0.0, whisper_status()
     t0 = time.time()
-    cmd = [WHISPER_BIN, '-m', WHISPER_MODEL, '-f', wav_path, '-l', 'en', '-nt', '-np',
-           '-t', str(min(4, os.cpu_count() or 4)), '--prompt', WHISPER_PROMPT]
+    dur = _wav_seconds(wav_path)
+    fast = whisper_args(dur)
+    base = [WHISPER_BIN, '-m', WHISPER_MODEL, '-f', wav_path, '-l', 'en', '-nt', '-np',
+            '-t', str(min(4, os.cpu_count() or 4)), '--prompt', WHISPER_PROMPT]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(base + fast, capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0 and fast:        # an option this build doesn't like: once more the plain way
+            r = subprocess.run(base, capture_output=True, text=True, timeout=timeout)
+            fast = []
     except subprocess.TimeoutExpired:
         return '', time.time() - t0, 'whisper timed out'
     except OSError as e:
@@ -100,7 +157,10 @@ def transcribe(wav_path, timeout=60):
         return '', time.time() - t0, f'whisper error: {last[:200]}'
     text = ' '.join(r.stdout.split())
     text = re.sub(r'\[[^\]]*\]|\([^)]*\)', '', text).strip()   # [BLANK_AUDIO], (wind), ...
-    return text, time.time() - t0, None
+    took = time.time() - t0
+    LAST_STT.update({'t': time.time(), 'audio_s': round(dur, 1), 'took_s': round(took, 2),
+                     'fast': ' '.join(fast) or 'off', 'model': os.path.basename(WHISPER_MODEL)})
+    return text, took, None
 
 
 def write_wav(path, pcm_bytes, rate=RATE):

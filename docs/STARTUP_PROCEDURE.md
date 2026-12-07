@@ -47,7 +47,7 @@ pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
@@ -68,7 +68,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
 The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
-`firmware/rover_motor/rover_motor.ino` (**v4.0**, Mega only: motors, 3 obstacle sensors, the 2 camera servos).
+`firmware/rover_motor/rover_motor.ino` (**v4.1**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range).
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -120,17 +120,17 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.0 mega range=400cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.1 mega range=400cm`.
 
 ### Way B: from the PC (Arduino IDE)
 
-1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/friendly-ride-uxm4pa.zip
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/youthful-hopper-9ifnry.zip
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.0 mega …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.1 mega …`;
    type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
@@ -183,9 +183,39 @@ python3 ~/rover_controller.py
 python3 ~/brightly_voice_test.py --play
 ```
 
-**Pi power and temperature** (`throttled=0x0` = fine; `0x50000` = weak charger; `0x80000` = too hot):
+**Pi power and temperature** (`throttled=0x0` = fine; `0x50000` = weak charger; `0x80000` = got too hot).
+Up to ~75 °C is OK; from 80 °C the Pi slows itself down. Easier: console → Health → CPU temperature + What uses the processor.
 ```bash
 vcgencmd get_throttled; vcgencmd measure_temp
+```
+
+**Something starts Brightly by itself?** (a second copy: "ALREADY RUNNING … started by …"). No output = nothing starts it:
+```bash
+systemctl list-units --type=service --all | grep -i -E "rover|brightly"; crontab -l 2>/dev/null | grep -i -E "start_rover|rover_brain"; grep -i -E "start_rover|rover_brain" /etc/rc.local ~/.profile ~/.config/autostart/* 2>/dev/null
+```
+
+**Driving stops by itself** ("no 'still holding' signal … for 1.3 s"): the console's signal came late. Wi-Fi power saving
+on the Pi is a common cause. Check (`on` = saving):
+```bash
+iw wlan0 get power_save
+```
+Switch it off now (until the next reboot):
+```bash
+sudo iw wlan0 set power_save off
+```
+Keep it off after reboots (changes the saved Wi-Fi connection; takes effect at the next connect):
+```bash
+sudo nmcli connection modify "$(nmcli -t -f NAME,DEVICE connection show --active | grep ':wlan0$' | cut -d: -f1)" 802-11-wireless.powersave 2
+```
+
+**Speech-to-text speed test** (how long whisper takes for the 11 s sample, the old way and the new way):
+```bash
+cd ~/whisper.cpp && B=build/bin/whisper-cli; [ -x $B ] || B=build/bin/main; M=$(ls models/ggml-base.en.bin models/ggml-tiny.en.bin 2>/dev/null | head -1); echo "$B $M"; for o in "" "--audio-ctx 640 --beam-size 1 --best-of 1 --no-fallback"; do echo "== options: [$o]"; time $B -m $M -f samples/jfk.wav -l en -nt -np -t 4 $o 2>/dev/null; done; cd ~
+```
+
+**OLED check + wire test** (robot stopped; touch each of the 4 OLED wires in turn during the wire test):
+```bash
+pkill -f rover_brain.py; sleep 2; python3 ~/brightly_oled.py doctor 30
 ```
 
 **Camera servos test** (robot program stopped; servos wired, see PARTS_GUIDE section 10):

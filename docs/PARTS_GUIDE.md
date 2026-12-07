@@ -7,7 +7,7 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.0**)
+### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.1**)
 
 Sketch v4.0 is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
 
@@ -79,7 +79,7 @@ Guiding waits ("Excuse me, please let me pass") and continues when the way is cl
 * RIGHT, on the front-right corner, turned about 30° outward: TRIG → **D11**, ECHO → **D12**
 * Mount them about 10-20 cm above the floor, not pointing at the floor or the robot's own wheels.
 
-**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.0) to the Mega (STARTUP_PROCEDURE §3).
+**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.1) to the Mega (STARTUP_PROCEDURE §3).
 
 **Test:**
 1. Serial Monitor (9600, "No line ending"): you see `D -1 -1 -1` lines (-1 = nothing within 4 m).
@@ -100,11 +100,12 @@ prints `throttled=0x0`.
 
 ## 2b. Cooling the Pi (Needed with "Alive" on)
 **Why:** watching people all day (camera + picture analysis) keeps the Pi 4 busy; without cooling it reaches
-80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). Brightly's heat guard then
-stops watching to cool down.
+80 °C and slows itself down (`vcgencmd get_throttled` shows `0x80000` / `0x20000`). A Pi 4 is fine up to about
+75 °C. Brightly's heat guard watches less from 75 °C and stops watching from 79 °C until it is under 72 °C.
+Console → Health → **What uses the processor** shows which program makes the heat.
 **Fit:** aluminium heatsinks on the processor (+ RAM / USB chips) and a small 5 V fan (on header pins 4 = 5 V and
 6 = GND, or a fan case like the "Argon"/armour cases). Leave air space round the Pi inside the robot.
-**Test:** `vcgencmd measure_temp` while Brightly watches for 10 minutes: under 65 °C is good.
+**Test:** Health → CPU temperature after Brightly watched for 10 minutes: under 65 °C is good, up to 75 °C is OK.
 
 ## 3. USB microphone (maybe arriving, software ready)
 **What it does:** the robot hears people directly ("Rover, take me to the library").
@@ -169,7 +170,7 @@ turning on the spot) and describes the place.
 * that supply's **minus** also → a Mega **GND** (common ground, or the signal doesn't work)
 * Keep the camera + bracket light (20–30 g): SG90s are small.
 
-**Software:** upload sketch v4.0 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
+**Software:** upload sketch v4.1 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
 **off** after every start until the set-up is done, so nothing moves by surprise.
 
 **Set up once** (console → Settings → Camera servos):
@@ -181,13 +182,23 @@ turning on the spot) and describes the place.
    (the way that lifts the camera), **Other way** if not.
 4. **Centre again**, push the horns back on: the lower one with the camera looking straight to the **front**,
    the upper one with the camera at its **lowest safe point** (the mark). Screw them in. **Done: save front + mark**.
-5. **Straight ahead**: ▲ 5° / ▼ 5° until the camera looks straight ahead.
-Fine-tune: "Front a bit left/right", "Mark 2° up/down" (only down if the cable has room). Then test: Look
-left / right / up / straight ahead, Wiggle. A servo that buzzes at the end: make its limit 5–10° smaller
-(Limits and options).
+5. Then use **Head position** (below).
 
-**Test:** Look around page → **Look around now** (or say "Rover, look around"). Dashboard: the camera picture
-shows a box around each person it sees (yellow = the one it pays attention to).
+**Head position (session 10, the easy way; any time after the set-up):** Settings → Camera servos.
+* Move the head with ◀ ▶ ▲ ▼ (5°) or the 1° buttons, then press **This is the FRONT**, **This is STRAIGHT AHEAD**
+  or **This is the LOWEST point** (it can never go lower than that; "Lowest point 2° down" only if the cable has room).
+  While you press these buttons, Brightly's own head movements pause for 60 s (or press **Done adjusting**).
+* Sliders (saved when you let go): how far left / right, how far up, **Head speed** (slower = calmer, normal 90°/s),
+  **Turn range** of each servo.
+* **Turn range:** press **Full left** / **Full right** / **Full up**. If the camera turns less than the limit (e.g. 60°
+  instead of 90°: many SG90s need wider pulses), raise that servo's turn range a step (105, 110 … %) and try again.
+  If it **buzzes** at the end, lower it. The front and the lowest point stay where they are (needs sketch v4.1).
+* A bigger left/right or up range is safe for the cable: the Arduino never lets the head past the limits, and never
+  below the lowest point.
+
+**Test:** Look around page → **Look around now** (or say "Rover, look around"): photos about one picture-width apart
+(4 in front for ±90°, 2 more behind if it may turn), and someone seen in two photos is counted once. Dashboard: the
+camera picture shows a box around each person it sees (yellow = the one it pays attention to).
 
 ## 10b. Face recognition (software ready, needs two downloads once)
 **What it does:** remembers people who agree, greets them by name ("Ah, Raj! How good to see you
@@ -221,14 +232,18 @@ when it recognises someone), surprised (obstacle stop), waiting (calling a perso
 * Check the order printed on your OLED: some boards start with VCC, some with GND.
 
 **Switch on (once, on the Pi):** `sudo raspi-config nonint do_i2c 0`, then
-`sudo apt install -y python3-smbus i2c-tools python3-pil`, reboot. The robot finds the OLED by itself
+`sudo apt install -y i2c-tools python3-pil`, reboot. (Since session 10 the robot writes to `/dev/i2c-1` itself;
+`python3-smbus` is no longer needed.) The robot finds the OLED by itself
 (address 0x3C or 0x3D) and prints `OLED face: on (ssd1306 at 0x3c)` at the start.
 * 1.3" SH1106 (picture shifted / a noisy stripe): add `export OLED=sh1106` to `~/.bashrc`.
 * Mounted upside down: `export OLED_FLIP=1`. Switch it off: `export OLED=off`.
 
 **Test:** `i2cdetect -y 1` shows `3c`. With the robot program stopped: `python3 ~/brightly_oled.py demo`
 shows every emotion for 3 s (`python3 ~/brightly_oled.py show love` = one of them).
-**Not working?** `python3 ~/brightly_oled.py doctor` checks every step and shows two test pictures.
+**Not working?** `python3 ~/brightly_oled.py doctor` checks every step, shows two test pictures and runs a 20 s
+**wire test** (`doctor 60` = 60 s): the face moves as fast as it can and it counts bad transfers. Touch each of the 4
+wires in turn while it runs: if the numbers jump, that wire is loose. Console → Health → **OLED face** shows dropouts
+while the robot runs.
 **"[oled] the screen stopped answering ([Errno 5] / [Errno 121])"** = the Pi lost the OLED for a moment (it
 comes back by itself). In this order: only ONE Brightly running (two programs drawing at once corrupt each
 other); the 4 jumper wires firm and short, not running along the motor / servo wires; power the OLED from

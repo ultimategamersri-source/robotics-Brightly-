@@ -66,7 +66,8 @@ CAM_QUALITY = int(os.environ.get('PORTAL_JPEG_QUALITY', '70'))
 FRAME_FILE = os.environ.get('BRIGHTLY_FRAME', '/dev/shm/brightly_frame.jpg')
 SERIAL_PORT = os.environ.get('PORTAL_SERIAL', '/dev/ttyACM0')
 BAUD_RATE = 9600
-HOLD_TIMEOUT_S = 0.6        # no repeat from the browser for this long -> stop
+HOLD_TIMEOUT_S = 1.0        # no repeat from the browser for this long -> stop (0.6 stopped on every Wi-Fi hiccup)
+REASSERT_S = 1.0            # a held direction is sent again (not just K) at least this often
 KEEPALIVE_S = 0.25
 
 ON_MANUAL = None            # fn(why): the brain's life engine pauses when a person drives (set by rover_brain)
@@ -285,6 +286,11 @@ class Drive:
         self.last_cmd_at = 0.0
         self.last_hold = 0.0
         self.error = None
+        self.dir_t = 0.0                   # when the direction letter itself was last sent
+        self.arduino_stop_t = None         # callable -> time the Arduino last stopped by itself (OBSTACLE/BLOCKED/WATCHDOG)
+        self.late = 0                      # "still holding" signals that came too late (Wi-Fi / busy Pi)
+        self.late_last = None
+        self._late_said = 0.0
         self._lock = threading.Lock()
         threading.Thread(target=self._supervise, daemon=True).start()
 
@@ -333,10 +339,18 @@ class Drive:
             if speed is not None and speed != self.speed:
                 out += str(speed)
                 self.speed = speed
+            now = time.time()
+            stopped_itself = self.arduino_stop_t is not None and (self.arduino_stop_t() or 0) > self.dir_t
             if direction != self.dir or out:
                 out += direction
+            elif (stopped_itself and now - self.dir_t >= 0.5) or now - self.dir_t >= REASSERT_S:
+                # The Arduino stopped by itself (something close / no signal) but the button is still held:
+                # send the direction again, so it goes on as soon as the way is clear (K alone never restarts it).
+                out = direction
             else:
                 out = 'K'                   # same command held: just keep it alive
+            if out != 'K':
+                self.dir_t = now
             ok = self._send(out)
             if ok and out != 'K':
                 _note_motor(direction, self.speed)
@@ -369,9 +383,16 @@ class Drive:
                     if self.dir != 'S':
                         self._send('K')
                 continue
-            if time.time() - self.last_hold > HOLD_TIMEOUT_S:
+            gap = time.time() - self.last_hold
+            if gap > HOLD_TIMEOUT_S:
                 self.stop('released / link lost')
-                log("drive: no hold signal from the browser -> stopped")
+                self.late += 1
+                self.late_last = time.time()
+                if time.time() - self._late_said > 10:
+                    self._late_said = time.time()
+                    log(f"drive: no 'still holding' signal from the browser for {gap:.1f} s -> stopped for safety "
+                        f"({self.late} time(s) so far; it drives on when the next one arrives). Often: weak Wi-Fi / "
+                        f"Wi-Fi power saving on the Pi, or the Pi is too busy / hot.")
             else:
                 with self._lock:
                     if self.dir != 'S':
@@ -414,19 +435,151 @@ def _read(path):
         return ''
 
 
+TEMP_FILE = os.environ.get('BRIGHTLY_TEMP_FILE', '/sys/class/thermal/thermal_zone0/temp')   # tests: a file
+_THROTTLE = {'t': 0.0, 'v': None}
+
+
+def _throttled():
+    """vcgencmd get_throttled, at most every 5 s (it starts a program)."""
+    now = time.time()
+    if now - _THROTTLE['t'] >= 5:
+        _THROTTLE['t'] = now
+        try:
+            out = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True, timeout=2).stdout
+            _THROTTLE['v'] = int(out.strip().split('=')[1], 16)
+        except Exception:
+            _THROTTLE['v'] = None
+    return _THROTTLE['v']
+
+
+# which program uses the processor (and so makes the heat): friendly names for the robot's own parts
+_PROGRAMS = [('rover_brain', 'Brightly brain (talk, life, console)'), ('harness.py', 'Brightly brain (talk, life, console)'),
+             ('perception_worker', 'Watching people (pictures)'), ('faces_worker', 'Face recognition'),
+             ('vision_worker', 'Coral look'), ('rpicam', 'Camera'), ('libcamera', 'Camera'), ('fake_camera', 'Camera'),
+             ('llama-server', 'Offline AI (llama)'), ('whisper', 'Speech to text (whisper)'),
+             ('piper', 'Natural voice (Piper)'), ('espeak', 'Robot voice (eSpeak)'), ('aplay', 'Speaker'),
+             ('chromium', 'Web browser on the Pi'), ('Xorg', 'Desktop screen'), ('labwc', 'Desktop screen'),
+             ('wayfire', 'Desktop screen')]
+_CPU = {'t': 0.0, 'prev': {}, 'top': [], 'names': {}}
+_CPU_LOCK = threading.Lock()
+
+
+def _program_name(pid, comm):
+    name = _CPU['names'].get(pid)
+    if name and name[0] == comm:
+        return name[1]
+    cmd = _read(f'/proc/{pid}/cmdline').replace('\0', ' ')
+    friendly = next((n for key, n in _PROGRAMS if key in cmd or key in comm), None)
+    if friendly is None:
+        friendly = comm if not comm.startswith(('kworker', 'ksoftirq', 'irq/', 'rcu_')) else 'Linux itself'
+    _CPU['names'][pid] = (comm, friendly)
+    return friendly
+
+
+def cpu_by_program():
+    """[{'name', 'pct'}]: share of the whole Pi (all 4 cores = 100 %) per program since the last call
+    (measured over at least 2 s), biggest first. Reads /proc only: cheap."""
+    with _CPU_LOCK:
+        now = time.time()
+        if now - _CPU['t'] < 2:
+            return _CPU['top']
+        tick, ncpu = os.sysconf('SC_CLK_TCK'), os.cpu_count() or 4
+        cur = {}
+        for pid in os.listdir('/proc'):
+            if not pid.isdigit():
+                continue
+            st = _read(f'/proc/{pid}/stat')
+            r = st.rfind(')')
+            if r < 0:
+                continue
+            f = st[r + 2:].split()
+            try:
+                cur[pid] = (int(f[11]) + int(f[12]), st[st.index('(') + 1:r])
+            except (ValueError, IndexError):
+                continue
+        dt = now - _CPU['t'] if _CPU['t'] else 0
+        if dt > 0:
+            groups = {}
+            for pid, (ticks, comm) in cur.items():
+                old = _CPU['prev'].get(pid)
+                if old and old[1] == comm and ticks > old[0]:
+                    n = _program_name(pid, comm)
+                    groups[n] = groups.get(n, 0) + ticks - old[0]
+            top = sorted(((n, 100.0 * d / tick / dt / ncpu) for n, d in groups.items()), key=lambda x: -x[1])
+            _CPU['top'] = [{'name': n, 'pct': round(p, 1)} for n, p in top if p >= 0.5][:7]
+        _CPU['names'] = {k: v for k, v in _CPU['names'].items() if k in cur}
+        _CPU['prev'], _CPU['t'] = cur, now
+        return _CPU['top']
+
+
+class HeatLog:
+    """Keeps the Pi's temperature every 15 s for 2 hours (also while nobody has the console open), so the
+    Dashboard line and Health can show the last hour, not only the time a page was open."""
+
+    def __init__(self, every=15.0, keep=480):
+        self.every, self.keep = every, keep
+        self.samples = []                  # [time, °C, load, throttled bits or None]
+        self.lock = threading.Lock()
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True, name='heatlog').start()
+        return self
+
+    def sample(self):
+        temp = _read(TEMP_FILE).strip()
+        if not temp.lstrip('-').isdigit():
+            return
+        try:
+            load = round(os.getloadavg()[0], 2)
+        except OSError:
+            load = None
+        with self.lock:
+            self.samples.append([round(time.time(), 1), round(int(temp) / 1000, 1), load, _throttled()])
+            del self.samples[:-self.keep]
+
+    def _run(self):
+        while True:
+            try:
+                self.sample()
+                cpu_by_program()           # keeps the per-program numbers fresh
+            except Exception:
+                pass
+            time.sleep(self.every)
+
+    def summary(self):
+        """Last hour: highest °C, minutes at 75 °C or more, minutes the Pi slowed itself down (80 °C)."""
+        cut = time.time() - 3600
+        with self.lock:
+            last = [x for x in self.samples if x[0] >= cut]
+        if not last:
+            return None
+        warm = sum(1 for x in last if x[1] >= 75)
+        slow = sum(1 for x in last if (x[3] or 0) & 0xC or x[1] >= 80)    # soft limit / throttling now
+        return {'max_c': max(x[1] for x in last), 'warm_min': round(warm * self.every / 60),
+                'slowed_min': round(slow * self.every / 60), 'minutes': round((last[-1][0] - last[0][0]) / 60)}
+
+    def history(self, seconds=3600):
+        cut = time.time() - seconds
+        with self.lock:
+            return [x[:2] for x in self.samples if x[0] >= cut]
+
+
+HEAT = HeatLog()
+
+
 def pi_telemetry():
     t = {}
-    temp = _read('/sys/class/thermal/thermal_zone0/temp').strip()
+    temp = _read(TEMP_FILE).strip()
     t['cpu_temp_c'] = round(int(temp) / 1000, 1) if temp.isdigit() else None
-    try:
-        out = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True,
-                             timeout=2).stdout
-        bits = int(out.strip().split('=')[1], 16)
+    bits = _throttled()
+    if bits is not None:
         t['undervoltage_now'] = bool(bits & 0x1)
         t['undervoltage_since_boot'] = bool(bits & 0x10000)
         t['throttled_now'] = bool(bits & 0x4)
-        t['throttled_raw'] = out.strip().split('=')[1]
-    except Exception:
+        t['hot_now'] = bool(bits & 0x8)                       # soft temperature limit (the Pi slows down)
+        t['hot_since_boot'] = bool(bits & 0x80000) or bool(bits & 0x40000)
+        t['throttled_raw'] = hex(bits)
+    else:
         t['throttled_raw'] = None
     try:
         t['load_1m'] = round(os.getloadavg()[0], 2)
@@ -447,6 +600,8 @@ def pi_telemetry():
                     'signal_dbm': float(parts[3].rstrip('.'))}
             break
     t['wifi'] = wifi
+    t['cpu_top'] = cpu_by_program()
+    t['heat_1h'] = HEAT.summary()
     return t
 
 
@@ -465,6 +620,8 @@ class Portal:
         self._hear_lock = threading.Lock()
         self.is_busy = is_busy or (lambda: False)   # True while the robot is talking
         self.tablet_last = None
+        self.tablet_reply = None           # the last answer to the tablet (it polls /api/busy for it)
+        self.answering = False
         self.tablet_seen = 0.0           # when the tablet ears page last checked in
         self.tablet_state = None
         self.mode = mode
@@ -513,8 +670,12 @@ class Portal:
                 llm = self.llm.status()
             except Exception as e:
                 llm = str(e)
+        if isinstance(llm, list) and self.extra.get('local_llm'):
+            loc = self.extra['local_llm']()
+            llm = llm + [loc or {'provider': 'local', 'model': 'llama-server (offline)', 'state': 'unused'}]
         link = self.extra.get('link')
         ard = {'connected': d.connected, 'moving': d.dir, 'speed': d.speed, 'last_cmd': d.last_cmd,
+               'late_holds': d.late, 'late_last': d.late_last,
                'last_cmd_age_s': round(time.time() - d.last_cmd_at, 1) if d.last_cmd else None,
                'error': d.error}
         if link is not None and hasattr(link, 'status'):
@@ -552,7 +713,16 @@ class Portal:
             'scan': self._scan_summary(),
             'help': self.extra['help']() if self.extra.get('help') else None,
             'life': self._life_summary(),
+            'oled': self._oled_summary(),
         }
+
+    @staticmethod
+    def _oled_summary():
+        try:
+            import brightly_oled
+            return brightly_oled.summary()
+        except Exception:
+            return None
 
     def _life_summary(self):
         fn = self.extra.get('life')
@@ -616,7 +786,11 @@ class Portal:
         except Exception as e:
             whisper = f'brightly_ears.py missing ({e})'
         e = self.ears
-        return {'whisper': whisper,
+        try:
+            last_stt = dict(brightly_ears.LAST_STT) or None
+        except Exception:
+            last_stt = None
+        return {'whisper': whisper, 'last_stt': last_stt,
                 'robot_mic': (f"{e.source}" + (f" (error: {e.error})" if e.error else '')) if e else 'off',
                 'last_heard': e.last_heard if e else None}
 
@@ -642,7 +816,9 @@ class Portal:
             return {'ok': True, 'reply': reply, 'took_s': round(time.time() - t0, 1)}
 
     def hear(self, wav_bytes):
-        """Tablet ears: always-on listening. Only obeys sentences with the wake word."""
+        """Tablet ears: always-on listening. Turns the sound into text, answers at once with what it heard,
+        and lets the brain answer in the background (the tablet shows the words ~1 s after you stop talking,
+        not after the whole answer). tablet_reply has the answer when it's ready (the tablet polls /api/busy)."""
         st = _state()
         if st is not None and not st.power:
             return {'ok': True, 'ignored': 'robot is switched off'}
@@ -651,13 +827,15 @@ class Portal:
             return {'ok': True, 'ignored': 'robot was talking or thinking'}
         if not self._hear_lock.acquire(blocking=False):
             return {'ok': True, 'ignored': 'still working on the last sentence'}
+        handed_over = False
         try:
+            t0 = time.time()
             r = self.listen(wav_bytes, log_event=False)
             if not r.get('ok'):
                 return r
             text = r.get('text', '')
             if not text:
-                return {'ok': True, 'ignored': 'nothing clear'}
+                return {'ok': True, 'ignored': 'nothing clear', 'stt_s': r.get('took_s')}
             import brightly_ears
             if re.sub(r'[^a-z ]', '', text.lower()).strip() in PHANTOM_PHRASES:
                 return {'ok': True, 'heard': text, 'ignored': 'only noise'}
@@ -670,12 +848,26 @@ class Portal:
                 blog('heard', f'[tablet] heard (ignored, no wake word): {text}')
                 return {'ok': True, 'heard': text, 'ignored': 'no wake word (say "Rover, ...")',
                         'took_s': r.get('took_s')}
-            self.event(f'tablet heard: {text}', 'heard')
-            out = self.instruct(command, 'tablet')
-            out.update({'heard': text, 'command': command, 'stt_s': r.get('took_s')})
-            return out
+            heard_s = round(time.time() - t0, 1)
+            self.event(f'tablet heard ({heard_s} s): {text}', 'heard')
+            sent_t = time.time()
+
+            def answer():
+                try:
+                    out = self.instruct(command, 'tablet')
+                    self.tablet_reply = {'t': time.time(), 'for_t': sent_t, 'text': out.get('reply', '') if out.get('ok') else '',
+                                         'error': None if out.get('ok') else out.get('error'), 'took_s': out.get('took_s')}
+                finally:
+                    self.answering = False
+                    self._hear_lock.release()
+            self.answering = True
+            handed_over = True
+            threading.Thread(target=answer, daemon=True, name='tablet-answer').start()
+            return {'ok': True, 'heard': text, 'command': command, 'stt_s': r.get('took_s'), 'heard_s': heard_s,
+                    'answering': True, 'for_t': sent_t}
         finally:
-            self._hear_lock.release()
+            if not handed_over:
+                self._hear_lock.release()
 
     def listen(self, wav_bytes, log_event=True):
         try:
@@ -710,6 +902,8 @@ class Portal:
 
     def serve_forever(self):
         self.camera.start()
+        if not HEAT.samples:
+            HEAT.start()
         portal = self
 
         class Handler(PortalHandler):
@@ -833,7 +1027,9 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.portal.tablet_seen = time.time()
                 self.portal.tablet_state = q.get('state', '')[:20]
             ears_age = time.time() - getattr(self.portal, 'tablet_seen', 0)
-            self._json({'busy': bool(self.portal.is_busy()), 'thinking': bool(think and think()),
+            self._json({'busy': bool(self.portal.is_busy()),
+                        'thinking': bool(think and think()) or bool(getattr(self.portal, 'answering', False)),
+                        'reply': getattr(self.portal, 'tablet_reply', None) if q.get('ears') else None,
                         'ears': self.portal.tablet_state if ears_age < 5 else None,
                         'power': st.power if st else True, 'mode': st.mode if st else 'standby',
                         'listen': st.s.get('tablet_listen', True) if st else True,
@@ -841,6 +1037,17 @@ class PortalHandler(BaseHTTPRequestHandler):
                         'help': (self.portal.extra['help']() or {}).get('state') if self.portal.extra.get('help') else None})
         elif path == '/api/status':
             self._json(self.portal.status())
+        elif path == '/api/sensors':             # light and fast: the Drive page asks 4 times a second
+            link, d = self.portal.extra.get('link'), self.portal.drive
+            ls = link.status() if link is not None and hasattr(link, 'status') else {}
+            self._json({'t': time.time(), 'distances': ls.get('distances'), 'limits': ls.get('limits'),
+                        'collision': ls.get('collision'), 'limits_on_arduino': ls.get('limits_on_arduino'),
+                        'last_stop': ls.get('last_stop'), 'firmware': ls.get('firmware'),
+                        'connected': ls.get('connected', d.connected), 'moving': d.dir, 'late': d.late,
+                        'dist_age_s': ls.get('dist_age_s')})
+        elif path == '/api/heat':
+            self._json({'samples': HEAT.history(), 'summary': HEAT.summary(), 'cpu_top': cpu_by_program(),
+                        'every_s': HEAT.every})
         else:
             self._json({'error': 'not found'}, 404)
 
@@ -1384,10 +1591,34 @@ API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory':
            'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
            'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help,
            'life': _api_life}
+def _api_llm_set(p, d):
+    """Test the AI now: a tiny question to each cloud AI (Gemini, NVIDIA) and a check of the offline one."""
+    if d.get('action') != 'test':
+        raise ValueError('unknown action')
+    out = []
+    if p.llm is not None and hasattr(p.llm, 'probe'):
+        out += p.llm.probe(force=True)
+    url = p.extra.get('llm_url')
+    if url:
+        import urllib.request
+        base = url.split('/completion')[0]
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(base + '/health', timeout=3) as r:
+                ok = r.status == 200
+            out.append({'provider': 'local', 'ok': ok, 'latency_s': round(time.time() - t0, 1),
+                        'detail': None if ok else f'answered {r.status}'})
+        except Exception as e:
+            out.append({'provider': 'local', 'ok': False, 'latency_s': round(time.time() - t0, 1),
+                        'detail': 'offline brain not running (llama-server, port 8080)'})
+    blog('llm', '[portal] AI test: ' + ', '.join(f"{r['provider']} {'OK' if r['ok'] else 'FAILED (' + str(r['detail']) + ')'}" for r in out))
+    return {'ok': True, 'results': out}
+
+
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
             'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set,
-            'life': _api_life_set}
+            'life': _api_life_set, 'llm': _api_llm_set}
 
 
 # ───────────────────────── entry points ─────────────────────────
@@ -1398,6 +1629,8 @@ def start_embedded(ser, ser_lock, speak_fn, llm=None, instruct=None, is_busy=Non
         with ser_lock:
             ser.write(s.encode())
     drive = Drive(send_raw, connected=ser is not None)
+    if ser is not None and hasattr(ser, 'self_stop_t'):
+        drive.arduino_stop_t = lambda: ser.self_stop_t
     portal = Portal(drive, speak_fn, llm=llm, mode='brain + portal', instruct=instruct,
                     is_busy=is_busy, preview=preview, extra=extra)
     portal.start_background()

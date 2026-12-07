@@ -65,6 +65,34 @@ def settings():
         return dict(DEFAULTS)
 
 
+def hfov():
+    """How wide the camera sees (degrees across), from Settings > Behaviour (Pi camera v2: 62)."""
+    try:
+        import brightly_state
+        return float(brightly_state.get_state().s.get('life', {}).get('hfov', 62))
+    except Exception:
+        return 62.0
+
+
+def spread(limit, fov):
+    """Photo directions from -limit to +limit with (almost) no overlap: each photo sees fov degrees across,
+    so photos ~fov apart don't show the same person twice (they were 45° apart with a 62° camera: 17° overlap)."""
+    if limit <= 0:
+        return [0]
+    n = int(-(-(2 * limit) // fov)) + 1                 # ceil(2*limit / fov) + 1
+    return [round(-limit + i * 2 * limit / (n - 1)) for i in range(n)]
+
+
+def behind_plan(limit, fov):
+    """After turning round 180°: only the directions the front photos did not see (no side photographed twice).
+    Returns head angles for the turned robot."""
+    left = 360 - (2 * limit + fov)                    # degrees still unseen, centred behind
+    if left <= 0:
+        return []
+    half = min(float(limit), max(0.0, left / 2 - fov / 2))   # the head can't turn further than its limit
+    return spread(half, fov) if half >= 1 else [0]
+
+
 def _mode():
     try:
         import brightly_state
@@ -314,6 +342,7 @@ class MegaRig:
         self._saved = dict(self._now)
         self._saved_t = 0.0
         self.last_report = None
+        self.hold_until = 0.0              # the operator is adjusting the head (Settings): nothing else moves it
 
     # ---------- limits (the same rules as the Mega) ----------
     def limits(self):
@@ -355,6 +384,24 @@ class MegaRig:
             return False
         return link.send_cmd(cmd)
 
+    def has_travel(self):
+        """Sketch v4.1 or newer: the servo travel (W) can be set."""
+        link = self.link
+        return link is not None and hasattr(link, 'version') and link.version() >= (4, 1)
+
+    @staticmethod
+    def travel_us(pct):
+        return max(1000, min(3000, int(round(1900 * float(pct) / 100))))
+
+    def send_travel(self):
+        c = self.cfg
+        if not self.has_travel():
+            return False
+        return self._send(f"W{self.travel_us(c.get('pan_travel', 100))},{self.travel_us(c.get('tilt_travel', 100))}")
+
+    def max_speed(self):
+        return max(20, min(240, int(self.cfg.get('head_speed', 90))))
+
     def configure(self, centre=None, mark=None):
         """Send Y with the settings (or the set-up wizard's middle position). Start = where we think they are."""
         with self.lock:
@@ -363,8 +410,9 @@ class MegaRig:
             pc = int(centre if centre is not None else c['pan_center'])
             tm = int(mark if mark is not None else c['tilt_mark'])
             start_p, start_t = round(self.angle('pan')), round(self.angle('tilt'))
+            self.send_travel()                     # v4.1: the servo travel first, so the first pulse is right
             cmd = (f"Y{pc},{pl},{1 if int(c['pan_dir']) >= 0 else -1},{tm},{1 if int(c['tilt_dir']) >= 0 else -1},"
-                   f"{tr},{int(c['servo_speed'])},{max(-90, min(90, start_p))},{max(0, min(90, start_t))}")
+                   f"{tr},{min(int(c['servo_speed']), self.max_speed())},{max(-90, min(90, start_p))},{max(0, min(90, start_t))}")
             ok = self._send(cmd)
             self.configured = ok
             self.on = ok
@@ -420,16 +468,23 @@ class MegaRig:
                 pass
 
     # ---------- moving ----------
-    def look(self, pan=None, tilt=None, speed=None):
-        """Point the head (non-blocking). Returns False (and sets error) if it can't move now."""
+    def held(self):
+        return time.time() < self.hold_until
+
+    def look(self, pan=None, tilt=None, speed=None, force=False):
+        """Point the head (non-blocking). Returns False (and sets error) if it can't move now. While the operator
+        adjusts the head in Settings (held), only force=True moves it (the buttons, a look-around)."""
         with self.lock:
+            if not force and self.held() and threading.get_ident() != getattr(self, '_button_tid', None):
+                return False
             why = self.ready()
             if why:
                 self.error = why
                 return False
             if not self.configured:
                 self.configure()
-            spd = max(10, min(600, int(speed or self.cfg['servo_speed'])))
+            # never faster than "Head speed" (Settings > Camera servos; KK: slower than before)
+            spd = max(10, min(self.max_speed(), int(speed or self.cfg['servo_speed'])))
             now = time.time()
             ok = True
             for axis, val, letter in (('pan', pan, 'P'), ('tilt', tilt, 'U')):
@@ -472,16 +527,18 @@ class MegaRig:
 
     def view_plan(self):
         pl = self.limits()[0] if self.ready() is None else 0
-        if pl <= 0:
-            return [0]
-        return [-pl, round(-pl / 2), 0, round(pl / 2), pl]
+        return spread(pl, hfov())
+
+    def behind_plan(self):
+        pl = self.limits()[0] if self.ready() is None else 0
+        return behind_plan(pl, hfov()) if pl > 0 else []
 
     def floor_ok(self):
         return (self.ready() is None and self.limits()[1] > 0
                 and self.clamp('tilt', self.cfg.get('look_floor', 0)) + 5 <= self.level())
 
     def pan_to(self, deg):
-        ok = self.look(pan=deg)
+        ok = self.look(pan=deg, force=True)
         if ok:
             self.wait(extra=0.15)
         return ok
@@ -493,7 +550,7 @@ class MegaRig:
         """'level' (straight ahead), 'down' (the floor photo; never below the mark), 'up', or degrees above the mark."""
         lvl = self.level()
         deg = {'level': lvl, 'down': self.cfg.get('look_floor', 0), 'up': lvl + 30}.get(which, which)
-        ok = self.look(tilt=float(deg))
+        ok = self.look(tilt=float(deg), force=True)
         if ok:
             self.wait(extra=0.15)
         return ok
@@ -514,6 +571,8 @@ class MegaRig:
                 'pan': self.cfg['pan'] if pl else 'none', 'tilt': self.cfg['tilt'] if tr else 'none',
                 'pos': round(self.angle('pan')), 'head': self.head(), 'limits': {'pan': pl, 'tilt': tr},
                 'setup_mode': self.setup_mode, 'calibrated': bool(self.cfg.get('calibrated')),
+                'travel_ok': self.has_travel(), 'max_speed': self.max_speed(),
+                'held_s': max(0, round(self.hold_until - time.time())),
                 'last_report': self.last_report, 'settings': self.cfg}
 
     # ---------- console buttons and the set-up wizard ----------
@@ -532,6 +591,19 @@ class MegaRig:
             why = self._ok_link()
             if why:
                 return False, why
+            if action == 'done':                  # "Done adjusting": Alive may move the head again at once
+                self.hold_until = 0.0
+                return True, 'Done: Brightly moves its head by itself again.'
+            if not action.startswith('setup_'):
+                self.hold_until = time.time() + 60    # Alive / face contact leave the head alone while you adjust it
+            self._button_tid = threading.get_ident()   # this thread's moves still go through
+            try:
+                return self._test(action, c)
+            finally:
+                self._button_tid = None
+
+    def _test(self, action, c):
+        with self.lock:
             if action == 'setup_middle':
                 self.setup_mode = True
                 self._move = {a: (time.time(), 0.0, 0.0, 0.0) for a in ('pan', 'tilt')}
@@ -571,6 +643,56 @@ class MegaRig:
                 self.setup_mode = False
                 self.relax()
                 return True, 'Set-up stopped, servos relaxed.'
+            # ---- the easy "Head position" card: move it live, then say "this is the front / lowest / ahead" ----
+            if action.startswith(('jog_pan:', 'jog_tilt:')):
+                if not c.get('calibrated'):
+                    return False, 'do the set-up first (once)'
+                axis = 'pan' if action.startswith('jog_pan') else 'tilt'
+                try:
+                    step = max(-30.0, min(30.0, float(action.split(':', 1)[1])))
+                except ValueError:
+                    return False, 'bad step'
+                self.look(**{axis: self._move[axis][2] + step}, speed=40)
+                self.wait(extra=0.05, limit=2)
+                return True, self._where()
+            if action in ('set_front', 'set_mark', 'set_level'):
+                if not c.get('calibrated'):
+                    return False, 'do the set-up first (once)'
+                self.wait(limit=2)
+                pan, tilt = round(self.angle('pan')), round(self.angle('tilt'))
+                if action == 'set_front':
+                    self._save(pan_center=max(0, min(180, int(c['pan_center']) + int(c['pan_dir']) * pan)))
+                    self._move['pan'] = (time.time(), 0.0, 0.0, 0.0)
+                    self.configure()
+                    return True, f"Saved: the camera looks to the FRONT here (servo angle {settings()['pan_center']}°). Left/right limits count from here."
+                if action == 'set_mark':
+                    self._save(tilt_mark=max(0, min(180, int(c['tilt_mark']) + int(c['tilt_dir']) * tilt)),
+                               look_level=max(0, int(c.get('look_level', 0)) - tilt),
+                               look_floor=max(0, int(c.get('look_floor', 0)) - tilt))
+                    self._move['tilt'] = (time.time(), 0.0, 0.0, 0.0)
+                    self.configure()
+                    return True, (f"Saved: this is the LOWEST point (servo angle {settings()['tilt_mark']}°). "
+                                  f"It never goes below it. (Lower than this: 'Lowest point 2° down', only if the cable has room.)")
+                self._save(look_level=max(0, min(int(c['tilt_range']), tilt)))
+                return True, f'Saved: "straight ahead" = {tilt}° above the lowest point.'
+            if action in ('full_left', 'full_right', 'full_up', 'full_down'):
+                why = self.ready()
+                if why:
+                    return False, why
+                pl, tr = self.limits()
+                mv = {'full_left': {'pan': -pl}, 'full_right': {'pan': pl}, 'full_up': {'tilt': tr}, 'full_down': {'tilt': 0}}[action]
+                if not self.look(**mv, speed=60):
+                    return False, f"could not move: {self.error or 'no answer from the Arduino'}"
+                self.wait(extra=0.1, limit=5)
+                # the servo itself only turns 0..180°: a front that is not in its middle leaves less room on one side
+                cen, d = int(c['pan_center']), int(c['pan_dir'])
+                room = {'full_right': (180 - cen) if d > 0 else cen, 'full_left': cen if d > 0 else (180 - cen)}.get(action)
+                if room is not None and room < pl:
+                    return True, (self._where() + f' NOTE: the servo can only turn {room}° to that side: the front is at servo angle '
+                                  f'{cen}°, not in the servo\'s middle (90°). Fix: First-time set-up (horns off) and fit the horn '
+                                  f'with the camera to the front while the servo is centred; or accept {room}°.')
+                return True, (self._where() + ' If the camera turned less than you expected (e.g. 60° instead of 90°), raise '
+                              '"Turn range" for that servo and try again. Lower it if the servo buzzes at the end.')
             if action in ('centre_left', 'centre_right', 'mark_up', 'mark_down'):
                 if not c.get('calibrated'):
                     return False, 'do the set-up first'
@@ -616,10 +738,15 @@ class MegaRig:
                 return True, 'Wiggled both servos (pan ±20°, tilt 15° up and back).'
             if action == 'relax':
                 self.relax()
+                self.hold_until = time.time() + 5
                 return True, 'Servos relaxed (no power to them until the next move).'
             if action == 'turn':
                 return False, 'not needed for 180° servos'
             return False, f'unknown test: {action}'
+
+    def _where(self):
+        return (f"Now: {abs(round(self.angle('pan')))}° {'right' if self.angle('pan') >= 0 else 'left'} of the front, "
+                f"{round(self.angle('tilt'))}° above the lowest point.")
 
     def close(self):
         pass
@@ -741,14 +868,16 @@ class Scanner:
         with rig.lock:
             try:
                 rig.tilt_to('level')
-                n_total, i = len(plan) * len(offsets), 0
+                back_n = len(getattr(rig, 'behind_plan', lambda: [])() or plan) if len(offsets) == 2 else len(plan)
+                n_total, i = len(plan) + back_n * (len(offsets) - 1), 0
                 for off in offsets:
                     if off != turned:
                         self.progress = 'turning round to look behind'
                         if not self.turn_body(off - turned):
                             break                          # not allowed / failed: keep what we have
                         turned = off
-                    for deg in (plan if off == 0 else list(reversed(plan))):
+                    back = getattr(rig, 'behind_plan', lambda: [])() if off == 180 and len(offsets) == 2 else []
+                    for deg in (plan if off == 0 else list(reversed(back or plan))):
                         self.progress = f'photo {i + 1} of {n_total}'
                         rig.pan_to(deg)
                         time.sleep(SETTLE_S if len(plan) > 1 else 0)
@@ -787,31 +916,42 @@ class Scanner:
         paths = [os.path.join(folder, v['image']) for v in views]
         if self.detect:
             for v, objs in zip(views, self.detect(paths)):
-                v['objects'] = [[l, round(float(s), 2)] for l, s in objs]
+                v['objects'], v['person_x'] = [], []
+                for o in objs:
+                    if o[0] == 'person' and len(o) > 2:
+                        v['person_x'].append(round(float(o[2]), 3))
+                    if not any(x[0] == o[0] for x in v['objects']):
+                        v['objects'].append([o[0], round(float(o[1]), 2)])
         for v in views:
             v.setdefault('objects', [])
-            v['people'], v['strangers'] = [], 0
+            v.setdefault('person_x', [])
+            v['people'], v['strangers'], v['face_x'] = [], 0, []
             if self.identify:                          # faces: fast, and works without the Coral
                 try:
-                    faces = self.identify(os.path.join(folder, v['image']))
+                    img = os.path.join(folder, v['image'])
+                    faces = self.identify(img)
                     v['people'] = sorted({f['name'] for f in faces if f.get('name')})
                     v['strangers'] = sum(1 for f in faces if not f.get('name'))
+                    width = _width(img)
+                    v['face_x'] = [[f.get('name'), round((f['box'][0] + f['box'][2] / 2) / width, 3)]
+                                   for f in faces if f.get('box') and width]
                 except Exception as e:
                     v['face_error'] = str(e)[:100]
+        persons = merge_people(views, hfov())
         dist = None
         if self.distances:
             try:
                 dist = self.distances()
             except Exception:
                 dist = None
-        local = local_summary(views, dist)
+        local = local_summary(views, dist, persons)
 
         # ---------- the vision AI (Gemini) ----------
         ai_text, provider = None, None
         if cfg.get('ai', True) and self.vision_ai:
             self.progress = 'asking the vision AI'
             jpegs = [open(p, 'rb').read() for p in paths] + ([open(os.path.join(folder, floor), 'rb').read()] if floor else [])
-            r = self.vision_ai(vision_prompt(views, floor, dist, _mode()), jpegs)
+            r = self.vision_ai(vision_prompt(views, floor, dist, _mode(), persons), jpegs)
             if r:
                 ai_text, provider = r
         say = None
@@ -820,7 +960,7 @@ class Scanner:
             say = m.group(1).strip() if m else None
             ai_text = re.sub(r'^\s*SAY:.*$', '', ai_text, flags=re.M | re.I).strip()
         report = {'id': sid, 't': round(t0), 'source': source, 'rig': rig.describe(),
-                  'views': views, 'floor': floor, 'distances': dist, 'summary': local['text'],
+                  'views': views, 'floor': floor, 'distances': dist, 'summary': local['text'], 'persons': persons,
                   'open': local['open'], 'ai': ai_text, 'ai_provider': provider,
                   'spoken': say or local['spoken'], 'error': error, 'took_s': round(time.time() - t0, 1)}
         with open(os.path.join(folder, 'report.json'), 'w', encoding='utf-8') as f:
@@ -838,23 +978,83 @@ class Scanner:
         return None
 
 
-def local_summary(views, dist):
-    """What the robot works out by itself: things per direction, people, distances, open side."""
-    lines, things_any, people_all, strangers = [], False, [], 0
+def _width(path):
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size[0]
+    except Exception:
+        return 640
+
+
+def _norm(a):
+    return (a + 180) % 360 - 180
+
+
+def merge_people(views, fov, same_deg=12.0):
+    """Everyone seen in the photos, ONCE: neighbouring photos can show the same person (at the edges), so each
+    face / body gets a direction in the room (photo direction + where it is across the photo) and sightings
+    closer than same_deg are one person. Two different names are never merged. A view that only knows
+    "there is a person" (no position: old Coral helper) counts one person of its own.
+    Returns [{'dir': deg, 'name': name or None, 'view': index of the photo it is most central in}]."""
+    items = []                                           # (dir, name, view index, how central 0..0.5)
+    for v in views:
+        found = []
+        for name, x in v.get('face_x', []):
+            found.append((_norm(v['deg'] + (x - 0.5) * fov), name, v['i'], abs(x - 0.5)))
+        for x in v.get('person_x', []):
+            d = _norm(v['deg'] + (x - 0.5) * fov)
+            if not any(abs(_norm(d - f[0])) < same_deg for f in found):   # a body whose face was already found
+                found.append((d, None, v['i'], abs(x - 0.5)))
+        named_here = {f[1] for f in found if f[1]}
+        for name in v.get('people', []):                 # names without a box (shouldn't happen): still once
+            if name not in named_here:
+                found.append((None, name, v['i'], 0.5))
+        unplaced = max(v.get('strangers', 0) - sum(1 for f in found if f[0] is not None and not f[1]), 0)
+        if not found and not unplaced and any(o[0] == 'person' for o in v.get('objects', [])):
+            unplaced = 1
+        found += [(None, None, v['i'], 0.5)] * unplaced
+        items += found
+    people = []
+    for d, name, vi, off in sorted(items, key=lambda it: it[3]):
+        match = None
+        for p in people:
+            if name and p['name'] and name != p['name']:
+                continue
+            if (name and name == p['name']) or (d is not None and p['dir'] is not None and abs(_norm(d - p['dir'])) < same_deg):
+                match = p
+                break
+        if match is None:
+            people.append({'dir': None if d is None else round(d), 'name': name, 'view': vi})
+        elif name and not match['name']:
+            match['name'] = name
+    return people
+
+
+def local_summary(views, dist, persons=None):
+    """What the robot works out by itself: things per direction, people (each once), distances, open side."""
+    if persons is None:
+        persons = merge_people(views, 62.0)
+    lines, things_any = [], False
+    by_view = {}
+    for p in persons:
+        by_view.setdefault(p['view'], []).append(p)
     for v in views:
         things = [l for l, s in v['objects'] if l != 'person']
         bits = []
-        if v['people']:
-            bits.append(' and '.join(v['people']))
-            people_all += v['people']
-        unknown_people = v['strangers'] or (1 if any(l == 'person' for l, _ in v['objects']) and not v['people'] else 0)
-        if unknown_people:
-            bits.append('a person' if unknown_people == 1 else f'{unknown_people} people')
-            strangers += unknown_people
+        here = by_view.get(v['i'], [])
+        names = [p['name'] for p in here if p['name']]
+        if names:
+            bits.append(' and '.join(names))
+        unknown = sum(1 for p in here if not p['name'])
+        if unknown:
+            bits.append('a person' if unknown == 1 else f'{unknown} people')
         bits += [f'a {t}' for t in dict.fromkeys(things)]
         if bits:
             things_any = True
             lines.append(f"{v['dir']}: {', '.join(bits)}")
+    people_all = list(dict.fromkeys(p['name'] for p in persons if p['name']))
+    strangers = sum(1 for p in persons if not p['name'])
     open_side = None
     if dist:
         names = {'f': 'front', 'l': 'left', 'r': 'right'}
@@ -865,9 +1065,9 @@ def local_summary(views, dist):
             if known[best] >= 60:
                 open_side = names[best]
     text = '; '.join(lines) if lines else 'nothing recognised'
-    people_all = list(dict.fromkeys(people_all))
     if people_all:
-        spoken = f"I can see {' and '.join(people_all)}" + (' and someone I have not met' if strangers else '') + '.'
+        spoken = f"I can see {' and '.join(people_all)}" + (
+            '' if not strangers else ' and someone I have not met' if strangers == 1 else f' and {strangers} people I have not met') + '.'
     elif strangers:
         spoken = 'I can see a person.' if strangers == 1 else f'I can see {strangers} people.'
     elif things_any:
@@ -886,7 +1086,7 @@ def _m(cm):
     return f'{cm / 100:.1f} m' if cm >= 100 else f'{int(cm)} cm'
 
 
-def vision_prompt(views, floor, dist, mode):
+def vision_prompt(views, floor, dist, mode, persons=None):
     order = ', '.join(f"photo {i + 1} = {v['dir']}" for i, v in enumerate(views))
     if floor:
         order += f', photo {len(views) + 1} = the floor just in front'
@@ -894,6 +1094,10 @@ def vision_prompt(views, floor, dist, mode):
     for v in views:
         if v['objects'] or v['people']:
             facts.append(f"{v['dir']}: " + ', '.join(v['people'] + [l for l, _ in v['objects']]))
+    if persons is not None:
+        who = ', '.join(f"{p['name'] or 'someone'} ({direction_name(p['dir']) if p['dir'] is not None else views[p['view']]['dir']})"
+                        for p in persons)
+        facts.append(f"people, each counted once: {len(persons)}" + (f" = {who}" if who else ''))
     sensors = ''
     if dist:
         sensors = ' Distance sensors (cm): ' + ', '.join(f'{k}={v}' for k, v in dist.items()) + '.'
@@ -903,7 +1107,8 @@ def vision_prompt(views, floor, dist, mode):
              "Say what kind of place this is, the main things and where they are, any people, any obstacles or "
              "hazards (stairs, steps, holes, wires, spills), and the most open direction to drive.")
     return (f"You are the eyes of Brightly, a small wheeled service and rescue robot. Its camera turned around "
-            f"on the spot and took these photos: {order}.{sensors} Its own object detector found: "
+            f"on the spot and took these photos: {order}. Neighbouring photos can overlap a little at their edges: "
+            f"never count the same person or thing twice.{sensors} Its own object detector found: "
             f"{'; '.join(facts) if facts else 'nothing certain'}. {focus} Use the directions (front, left, "
             f"behind...). Be brief: at most 6 short lines, no markdown. Then a last line starting with 'SAY:' "
             f"with one or two short, polite sentences the robot can say out loud, in the manner of a courteous "

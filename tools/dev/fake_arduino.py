@@ -1,4 +1,4 @@
-# Fake Mega with firmware v4.0 on a pty: replies, D distance stream, obstacle guard, Z collision distances,
+# Fake Mega with firmware v4.1 on a pty (W = servo travel, kept in servos.json 'travel'): replies, D distance stream, obstacle guard, Z collision distances,
 # M wheel speeds, camera servos (Y set-up, P pan, U tilt, X relax) with the same limits as the real sketch.
 # Distances come from the file given as argv[1] ("front left right", -1 = clear); every received character
 # is logged to argv[2]; the servo positions are written to argv[3] (JSON) if given.
@@ -12,7 +12,7 @@ lim, rng = [25, 15, 15], 400
 cmd, buf, cmd_t = None, '', 0.0
 dir_, wheels = 'S', (0, 0)
 sv = {'cfg': None, 'on': False, 'pan': 0.0, 'tilt': 0.0, 'pg': 0.0, 'tg': 0.0, 'ps': 180.0, 'ts': 180.0,
-      'moving': False, 'log': []}
+      'moving': False, 'log': [], 'travel': [1900, 1900]}
 
 
 def out(t): os.write(m, (t + '\r\n').encode())
@@ -47,17 +47,23 @@ def run_cmd(k, b):
         if v[0] + v[1] > 0 and near():
             dir_, wheels = 'S', (0, 0); out('BLOCKED forward: ' + ' '.join(near())); return
         dir_, wheels = 'M', (v[0], v[1])
+    elif k == 'W':
+        if len(v) != 2 or not all(1000 <= x <= 3000 for x in v):
+            out(f'ERR W needs 2 numbers 1000-3000 (got {b})'); return
+        sv['travel'] = v; out(f'OK travel pan={v[0]} tilt={v[1]}')
     elif k == 'Y':
         ok = (len(v) in (7, 9) and 0 <= v[0] <= 180 and 0 <= v[1] <= 90 and v[2] in (1, -1) and 0 <= v[3] <= 180
               and v[4] in (1, -1) and 0 <= v[5] <= 90 and 10 <= v[6] <= 600)
         if not ok:
             out(f'ERR Y needs Y<centre>,<limit>,<dir>,<mark>,<dir>,<range>,<speed>[,<pan>,<tilt>] (got {b})'); return
-        was_on = sv['on']
+        was_on, old = sv['on'], sv['cfg']
         sv['cfg'] = v[:7]
-        if not was_on:
+        if not was_on or old is None:
             sv['pan'] = sv['pg'] = clamp_pan(v[7] if len(v) == 9 else 0)
             sv['tilt'] = sv['tg'] = clamp_tilt(v[8] if len(v) == 9 else 0)
-        else:
+        else:   # like the real sketch: keep the servo's real angle, expressed from the NEW centre / mark
+            sv['pan'] = (old[0] + old[2] * sv['pan'] - v[0]) * v[2]
+            sv['tilt'] = (old[3] + old[4] * sv['tilt'] - v[3]) * v[4]
             sv['pg'], sv['tg'] = clamp_pan(sv['pan']), clamp_tilt(sv['tilt']); sv['moving'] = True
         sv['ps'] = sv['ts'] = float(v[6]); sv['on'] = True
         out(f'OK servos pan centre={v[0]} limit={v[1]} dir={v[2]} tilt mark={v[3]} range={v[5]} dir={v[4]} speed={v[6]}')
@@ -81,7 +87,7 @@ def step_to(now, goal, st):
     return goal if now - goal <= st else now - st
 
 
-time.sleep(0.5); out('READY rover_motor v4.0 mega range=400cm (F B L R S 1-9 K ? T + - X Z M Y P U)')
+time.sleep(0.5); out('READY rover_motor v4.1 mega range=400cm (F B L R S 1-9 K ? T + - X Z M Y P U W)')
 out('PINS ENA=5 IN1=6 IN2=7 ENB=10 IN3=8 IN4=9 US front=3/4 left=22/23 right=11/12 SERVO pan=30 tilt=31')
 last_tick, last_write = time.time(), 0
 while True:
@@ -98,7 +104,7 @@ while True:
                 cmd = None                                   # a letter: drop the half command
             c = ch.upper()
             if c in ' ;\r\n': continue
-            if c in 'ZMYPU': cmd, buf, cmd_t = c, '', time.time(); continue
+            if c in 'ZMYPUW': cmd, buf, cmd_t = c, '', time.time(); continue
             if c.isdigit():
                 speed = int(c); out(f'OK speed {speed}')
             elif c == 'F':
@@ -108,7 +114,7 @@ while True:
             elif c == 'S': dir_, wheels = 'S', (0, 0); out('OK S')
             elif c == 'X': sv['on'] = False; sv['moving'] = False; out('OK servos relaxed')
             elif c == '?':
-                out(f'STATUS v4.0 mega range={rng}cm front={lim[0]}cm side={lim[1]}cm dir={dir_} speed={speed} guard=on '
+                out(f'STATUS v4.1 mega range={rng}cm front={lim[0]}cm side={lim[1]}cm dir={dir_} speed={speed} guard=on '
                     f"servos={'on' if sv['on'] else 'not-set-up' if sv['cfg'] is None else 'relaxed'} dist=" + ' '.join(map(str, d)))
     now = time.time()
     dt, last_tick = min(0.1, now - last_tick), now
@@ -120,7 +126,7 @@ while True:
     if servof and now - last_write > 0.1:
         last_write = now
         with open(servof + '.tmp', 'w') as f:
-            json.dump({'pan': round(sv['pan'], 1), 'tilt': round(sv['tilt'], 1), 'on': sv['on'], 'cfg': sv['cfg'],
+            json.dump({'pan': round(sv['pan'], 1), 'tilt': round(sv['tilt'], 1), 'on': sv['on'], 'cfg': sv['cfg'], 'travel': sv['travel'],
                        'dir': dir_, 'wheels': wheels, 'speed': speed, 'log': sv['log'][-20:]}, f)
         os.replace(servof + '.tmp', servof)
     try: d = [int(x) for x in open(distf).read().split()]

@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.6">
+<link rel="stylesheet" href="/static/app.css?v=5.8">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -32,7 +32,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.6 · session 9</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.8 · session 10</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -428,6 +428,7 @@
 
 <!-- ═══════════ HEALTH ═══════════ -->
 <section class="page" data-page="health" hidden>
+  <div class="row wrap" style="margin-bottom:10px;gap:10px"><button type="button" id="aitest">Test the AI now</button><span id="aitestres" class="hint">Asks Gemini, NVIDIA and the offline brain a tiny question and shows which one answers.</span></div>
   <div class="healthgrid" id="health"></div>
 </section>
 
@@ -474,48 +475,65 @@
     <div class="card wide" id="set-servos">
       <h2><i data-icon="scan"></i> Camera servos (the head)</h2>
       <div id="servostatus" class="statusbox">…</div>
-      <p class="hint">Two <b>SG90</b> servos on the <b>Arduino Mega</b> (sketch v4): the <b>lower</b> one turns the camera left/right, signal (orange) → <b>D30</b>; the <b>upper</b> one tips the camera up/down, signal → <b>D31</b>. Red + brown of both → their <b>own 5 V supply</b> (never the Mega's 5V pin); that supply's minus also → a Mega <b>GND</b>. The Arduino keeps both inside their limits, so the camera cable can't be pulled.</p>
-      <h3>Set up (once, or after taking the head apart)</h3>
+      <p class="hint">Two <b>SG90</b> servos on the <b>Arduino Mega</b> (sketch v4.1): the <b>lower</b> one turns the camera left/right, signal (orange) → <b>D30</b>; the <b>upper</b> one tips the camera up/down, signal → <b>D31</b>. Red + brown of both → their <b>own 5 V supply</b> (never the Mega's 5V pin); that supply's minus also → a Mega <b>GND</b>. The Arduino keeps both inside their limits, so the camera cable can't be pulled.</p>
+      <h3>Head position: move it, then save where it is</h3>
+      <div class="headset">
+        <div class="headpad" aria-label="Move the head">
+          <button data-sv="jog_tilt:5" class="hp-up" title="Up 5°">▲</button>
+          <button data-sv="jog_pan:-5" class="hp-left" title="Left 5°">◀</button>
+          <button data-sv="front" class="hp-mid" title="Back to the front">●</button>
+          <button data-sv="jog_pan:5" class="hp-right" title="Right 5°">▶</button>
+          <button data-sv="jog_tilt:-5" class="hp-down" title="Down 5° (never below the lowest point)">▼</button>
+        </div>
+        <div class="headside">
+          <div class="row wrap testbtns"><span class="muted">1° steps:</span>
+            <button data-sv="jog_pan:-1">◀ 1°</button><button data-sv="jog_pan:1">1° ▶</button>
+            <button data-sv="jog_tilt:1">▲ 1°</button><button data-sv="jog_tilt:-1">▼ 1°</button></div>
+          <div class="row wrap testbtns">
+            <button data-sv="set_front" class="primary">This is the FRONT</button>
+            <button data-sv="set_level" class="primary">This is STRAIGHT AHEAD</button>
+            <button data-sv="set_mark" title="The camera can never go lower than this (the cable!)">This is the LOWEST point</button>
+            <button data-sv="mark_down" title="Only if the camera cable still has room">Lowest point 2° down</button>
+          </div>
+          <div class="row wrap testbtns"><span class="muted">Test:</span>
+            <button data-sv="full_left">Full left</button><button data-sv="front">Front</button><button data-sv="full_right">Full right</button>
+            <button data-sv="full_up">Full up</button><button data-sv="look_level">Straight ahead</button><button data-sv="full_down">Lowest</button>
+            <button data-sv="wiggle">Wiggle</button><button data-sv="relax">Relax</button>
+            <button data-sv="done" title="Alive may move the head again at once (otherwise after 60 s)">Done adjusting</button></div>
+        </div>
+      </div>
+      <p id="svres" class="note"></p>
+      <div class="formgrid headsliders">
+        <label>Left / right as far as <b id="hv-pan_limit"></b><input type="range" id="hs-pan_limit" min="10" max="90" step="5"></label>
+        <label>Up from the lowest point, at most <b id="hv-tilt_range"></b><input type="range" id="hs-tilt_range" min="10" max="90" step="5"></label>
+        <label>Head speed (slower = calmer) <b id="hv-head_speed"></b><input type="range" id="hs-head_speed" min="20" max="200" step="10"></label>
+        <label>Turn range, lower servo (left / right) <b id="hv-pan_travel"></b><input type="range" id="hs-pan_travel" min="60" max="150" step="5"></label>
+        <label>Turn range, upper servo (up / down) <b id="hv-tilt_travel"></b><input type="range" id="hs-tilt_travel" min="60" max="150" step="5"></label>
+      </div>
+      <p class="hint" id="headhint">The Arduino never lets the head go past these limits, so a bigger range is safe for the camera cable as long as the
+        LOWEST point is right. <b>Turn range:</b> press "Full left": if the camera turns less than the limit (e.g. 60° instead of 90°), raise
+        the turn range a step and try again; if the servo buzzes at the end, lower it. The front and the lowest point stay where they are.</p>
+      <details class="more" id="svwizard"><summary>First-time set-up (horns off; only once, or after taking the head apart)</summary>
       <ol class="wizard">
         <li><b>Horns off.</b> Unscrew the plastic arm ("horn") of both servos and pull it off the shaft, so the camera is loose and its cable can't be pulled.</li>
         <li><button data-sv="setup_middle" class="primary">Centre both</button> Both shafts go to their middle (90°).</li>
         <li>Stick a small piece of tape on each shaft as a pointer.<br>
           <button data-sv="setup_show_right">Show RIGHT</button> Did the lower shaft turn the way the camera should turn <b>right</b> (seen from behind the robot)? If not: <button data-sv="setup_flip_pan">Other way</button><br>
           <button data-sv="setup_show_up">Show UP</button> Did the upper shaft turn the way that <b>lifts</b> the camera? If not: <button data-sv="setup_flip_tilt">Other way</button></li>
-        <li><button data-sv="setup_middle">Centre again</button> Push the horns back on: the <b>lower</b> one with the camera looking straight to the <b>front</b>, the <b>upper</b> one with the camera at its <b>lowest safe point</b> (the mark: lower would pull the cable). Screw them in. Then <button data-sv="setup_done" class="primary">Done: save front + mark</button></li>
-        <li><b>Straight ahead:</b> <button data-sv="level_up">▲ 5°</button> <button data-sv="level_down">▼ 5°</button> until the camera looks straight ahead (0 = the mark itself).</li>
+        <li><button data-sv="setup_middle">Centre again</button> Push the horns back on: the <b>lower</b> one with the camera looking straight to the <b>front</b>, the <b>upper</b> one with the camera at its <b>lowest safe point</b> (lower would pull the cable). Screw them in. Then <button data-sv="setup_done" class="primary">Done: save front + lowest point</button></li>
+        <li>Then use <b>Head position</b> above to fine-tune the front, straight ahead and the lowest point.</li>
       </ol>
-      <h3>Fine-tune and test</h3>
-      <div class="row wrap testbtns">
-        <button data-sv="centre_left">◀ Front a bit left</button>
-        <button data-sv="centre_right">Front a bit right ▶</button>
-        <button data-sv="mark_up">Mark 2° up</button>
-        <button data-sv="mark_down" title="Only if the cable still has room">Mark 2° down</button>
-      </div>
-      <div class="row wrap testbtns">
-        <button data-sv="look_left">Look left</button>
-        <button data-sv="front">Front</button>
-        <button data-sv="look_right">Look right</button>
-        <button data-sv="look_up">Look up</button>
-        <button data-sv="look_level">Straight ahead</button>
-        <button data-sv="wiggle">Wiggle</button>
-        <button data-sv="relax">Relax</button>
-      </div>
-      <p id="svres" class="note"></p>
+      </details>
       <details class="more"><summary>Limits and options</summary>
         <div class="formgrid">
           <label>Servos on <select id="sv-driver"><option value="mega">Arduino Mega (D30 / D31)</option><option value="pi">Pi GPIO 12 / 13 (old)</option></select></label>
           <label>Lower servo (left / right) <select id="sv-pan"><option value="180">SG90 180°</option><option value="none">not fitted</option></select></label>
           <label>Upper servo (up / down) <select id="sv-tilt"><option value="180">SG90 180°</option><option value="none">not fitted</option></select></label>
-          <label>Left / right as far as (° each way) <input id="sv-pan_limit" type="number" min="0" max="90"></label>
-          <label>Up from the mark, at most (°) <input id="sv-tilt_range" type="number" min="0" max="90"></label>
-          <label>Servo speed (° per second) <input id="sv-servo_speed" type="number" min="20" max="600"></label>
-          <label>Floor photo (° above the mark) <input id="sv-look_floor" type="number" min="0" max="90"></label>
+          <label>Floor photo (° above the lowest point) <input id="sv-look_floor" type="number" min="0" max="90"></label>
           <label class="checkline"><input type="checkbox" id="sv-body_turn"> <span>Look around: also turn the robot on the spot to see behind</span></label>
           <label class="checkline"><input type="checkbox" id="sv-ai"> <span>Describe the photos with the vision AI (when online)</span></label>
         </div>
         <div class="row wrap" style="margin-top:10px"><span class="spacer"></span><button id="svsave" class="primary">Save</button></div>
-        <p class="hint">If a servo buzzes at the end of its travel, make that limit 5–10° smaller.</p>
       </details>
     </div>
     <div class="card wide" id="set-life">
@@ -611,7 +629,7 @@
   </div>
   <div id="bubbles" class="bubbles chatlog" aria-live="polite"></div>
   <div class="suggest">
-    <span class="suglabel">Suggested</span>
+    <span class="suglabel">Commands</span>
     <div class="chips" id="trychips"></div>
   </div>
   <form class="talkrow" id="insf">
@@ -623,6 +641,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.6"></script>
+<script type="module" src="/static/app.js?v=5.8"></script>
 </body>
 </html>

@@ -4,7 +4,8 @@ with emotions that follow the robot: happy, talking, listening, hearing, thinkin
 (offline), alert (crisis), love (it recognised someone), surprised (obstacle), waiting (calling a person).
 
 Wiring (Pi header): VCC -> pin 17 (3.3 V), GND -> pin 9, SDA -> pin 3 (GPIO2), SCL -> pin 5 (GPIO3).
-Once on the Pi:  sudo raspi-config nonint do_i2c 0 ; sudo apt install -y python3-smbus i2c-tools python3-pil
+Once on the Pi:  sudo raspi-config nonint do_i2c 0 ; sudo apt install -y i2c-tools python3-pil
+(It talks to /dev/i2c-1 directly: one transfer per screen row. python3-smbus is only a fallback.)
 Check:           i2cdetect -y 1      (shows 3c, sometimes 3d)
 
 Environment (optional): OLED = auto (default: use it when one answers on I2C) | ssd1306 | sh1106 | off |
@@ -15,7 +16,8 @@ Try it without the robot program running (it would hold the screen):
   python3 brightly_oled.py demo            every emotion for 3 s on the OLED
   python3 brightly_oled.py show love       one emotion
   python3 brightly_oled.py sheet out.png   all emotions in one picture (no OLED needed)
-  python3 brightly_oled.py doctor          step-by-step check with test pictures (when it doesn't work)
+  python3 brightly_oled.py doctor          step-by-step check with test pictures + a 20 s wire test
+  python3 brightly_oled.py doctor 60       ... with a 60 s wire test (touch each wire while it runs)
 """
 import math
 import os
@@ -220,15 +222,93 @@ class Face:
 
 
 # ───────────────────────── screens ─────────────────────────
-class I2CScreen:
-    """SSD1306 / SH1106 128x64 over I2C with smbus (no other libraries)."""
+class _RawBus:
+    """The Pi's I2C bus through /dev/i2c-N: one write() = one I2C transaction of any length (up to 8 KB),
+    so a whole row of the screen goes in ONE transaction (smbus needs 5 for it, 2 bytes of overhead each).
+    Fewer transactions = fewer chances for a glitch on the wires."""
 
-    def __init__(self, kind='ssd1306', addr=0x3C, bus=1):
+    I2C_SLAVE = 0x0703
+
+    def __init__(self, bus):
+        import fcntl
+        self._fcntl = fcntl
+        self.fd = os.open(f'/dev/i2c-{bus}', os.O_RDWR)
+        self._addr = None
+
+    def write(self, addr, data):
+        if addr != self._addr:
+            self._fcntl.ioctl(self.fd, self.I2C_SLAVE, addr)
+            self._addr = addr
+        os.write(self.fd, bytes(data))
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+class _SmbusBus:
+    """Fallback: python3-smbus / smbus2, at most 32 bytes per transaction."""
+
+    def __init__(self, bus):
         try:
             from smbus2 import SMBus
         except ImportError:
             from smbus import SMBus
-        self.bus, self.addr, self.kind = SMBus(bus), addr, kind
+        self.b = SMBus(bus)
+
+    def write(self, addr, data):
+        data = bytes(data)
+        ctrl, rest = data[0], data[1:]
+        for i in range(0, len(rest), 31):
+            self.b.write_i2c_block_data(addr, ctrl, list(rest[i:i + 31]))
+
+    def close(self):
+        pass
+
+
+def _open_bus(bus):
+    try:
+        return _RawBus(bus)
+    except (OSError, ImportError):
+        return _SmbusBus(bus)
+
+
+def _now_heat():
+    """A few words on the Pi at this moment (for the dropout message): temperature, power, throttling."""
+    out = []
+    try:
+        with open('/sys/class/thermal/thermal_zone0/temp') as f:
+            out.append(f"{int(f.read()) / 1000:.0f} °C")
+    except (OSError, ValueError):
+        pass
+    try:
+        import subprocess
+        r = subprocess.run(['vcgencmd', 'get_throttled'], capture_output=True, text=True, timeout=2).stdout
+        bits = int(r.strip().split('=')[1], 16)
+        if bits & 0x1:
+            out.append('power too LOW right now')
+        elif bits & 0x10000:
+            out.append('power dipped since start')
+        if bits & 0xC:
+            out.append('Pi slowing down (heat)')
+    except Exception:
+        pass
+    return ', '.join(out)
+
+
+class I2CScreen:
+    """SSD1306 / SH1106 128x64 over I2C (no extra libraries). Sends only the rows that changed, a whole
+    row per transaction, retries a failed transaction once, and every 10 s redraws everything + repeats
+    the set-up (a screen that reset itself after a power dip, or a row spoiled by a glitch, heals itself)."""
+
+    REFRESH_S = 10.0
+
+    def __init__(self, kind='ssd1306', addr=0x3C, bus=1):
+        self.addr, self.kind = addr, kind
+        self.bus = _open_bus(bus)
+        self.transport = 'i2c-dev' if isinstance(self.bus, _RawBus) else 'smbus'
         init = [0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x00, 0xA1, 0xC8,
                 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF]
         if kind == 'sh1106':
@@ -236,22 +316,39 @@ class I2CScreen:
                     0x81, 0xCF, 0xD9, 0x1F, 0xDB, 0x40, 0x32, 0xA4, 0xA6, 0xAF]
         self._init = init
         self._last = [None] * 8          # what each of the 8 rows ("pages") shows now: send only changes
-        self._cmd(init)
+        self._full_t = 0.0
+        self.writes = self.retried = 0   # transactions sent / glitches fixed by sending again
+        try:
+            self._cmd(init)
+        except OSError:
+            self.bus.close()
+            raise
+        self._full_t = time.time()
 
     def reinit(self):
         """After a dropout (loose wire, power dip) the screen may have reset: set it up again, redraw all."""
         self._last = [None] * 8
         self._cmd(self._init)
+        self._full_t = time.time()
+
+    def _write(self, data):
+        self.writes += 1
+        try:
+            self.bus.write(self.addr, data)
+        except OSError:
+            time.sleep(0.004)            # one quick second try: most glitches are a single bad transfer
+            self.bus.write(self.addr, data)
+            self.retried += 1
 
     def _cmd(self, cmds):
-        for c in cmds:
-            self.bus.write_byte_data(self.addr, 0x00, c)
+        self._write([0x00] + list(cmds))         # 0x00 = "commands follow": all of them in one go
 
     def _data(self, data):
-        for i in range(0, len(data), 32):
-            self.bus.write_i2c_block_data(self.addr, 0x40, list(data[i:i + 32]))
+        self._write(b'\x40' + bytes(data))       # 0x40 = "picture bytes follow"
 
-    def show(self, img):
+    @staticmethod
+    def pages_of(img):
+        """Mode '1' 128x64 picture -> 8 rows of 128 bytes (each byte = 8 pixels down, bit 0 on top)."""
         px = img.tobytes()            # mode '1': 16 bytes per row, MSB = left pixel
         pages = []
         for p in range(8):
@@ -264,17 +361,29 @@ class I2CScreen:
                         for k in range(8):
                             if v & (0x80 >> k):
                                 row[xb * 8 + k] |= 1 << bit
-            pages.append(row)
-        # only the rows that changed (the eyes move, the rest stays): far less traffic on the I2C wires
-        for p, row in enumerate(pages):
-            if self._last[p] == row:
-                continue
-            if self.kind == 'sh1106':     # page mode, 132 columns with the picture at column 2
+            pages.append(bytes(row))
+        return pages
+
+    def show(self, img):
+        if time.time() - self._full_t > self.REFRESH_S:   # self-healing: set-up again + redraw everything
+            self._full_t = time.time()
+            self._cmd(self._init[1:])                    # without "display off": no flicker
+            self._last = [None] * 8
+        pages = self.pages_of(img)
+        changed = [p for p in range(8) if self._last[p] != pages[p]]
+        if not changed:
+            return
+        if self.kind == 'sh1106':     # page mode, 132 columns with the picture at column 2
+            for p in changed:
                 self._cmd([0xB0 + p, 0x02, 0x10])
-            else:
-                self._cmd([0x21, 0, W - 1, 0x22, p, p])
-            self._data(row)
-            self._last[p] = bytes(row)
+                self._data(pages[p])
+                self._last[p] = pages[p]
+            return
+        p0, p1 = changed[0], changed[-1]  # SSD1306: the changed rows (and those between) in one transaction
+        self._cmd([0x21, 0, W - 1, 0x22, p0, p1])
+        self._data(b''.join(pages[p0:p1 + 1]))
+        for p in range(p0, p1 + 1):
+            self._last[p] = pages[p]
 
     def off(self):
         try:
@@ -321,7 +430,7 @@ def find_screen(setting=None):
             scr = I2CScreen(kind, a, bus)
             return scr, f'{kind} at {hex(a)}'
         except ImportError:
-            return None, 'python3-smbus missing (sudo apt install -y python3-smbus)'
+            return None, 'no access to the I2C bus (sudo apt install -y python3-smbus)'
         except OSError as e:
             last = str(e)
     return None, f'no OLED answered on I2C bus {bus} at {", ".join(hex(a) for a in addrs)} ({last})'
@@ -340,8 +449,9 @@ class OledFace:
         self._started = time.time()
         self.running = True
         self.errors = 0
-        self.dropouts = self.recovered = 0
-        self._said_t = 0.0
+        self.dropouts = self.recovered = self.frames = 0
+        self._said_t = self._gone_t = self.gone_s = 0.0
+        self.last_error = None
 
     def react(self, emotion, seconds=3.0):
         """Show an emotion for a few seconds (e.g. react('love') when it recognises someone)."""
@@ -393,18 +503,36 @@ class OledFace:
                 if self.errors and hasattr(self.screen, 'reinit'):
                     self.screen.reinit()             # it was gone: set it up again before drawing
                 self.screen.show(img.rotate(180) if flip else img)
+                self.frames += 1
                 if self.errors:
                     self.recovered += 1
+                    self.gone_s += time.time() - self._gone_t
                 self.errors = 0
             except Exception as e:       # loose wire / power dip: keep trying, but don't flood the screen
+                if not self.errors:
+                    self._gone_t = time.time()
                 self.errors += 1
                 self.dropouts += 1
+                self.last_error = (time.time(), str(e), _now_heat())
                 if time.time() - self._said_t > 60:
                     self._said_t = time.time()
-                    print(f"  [oled] the screen stopped answering ({e}); {self.dropouts} dropout(s) so far. "
+                    when = self.last_error[2]
+                    print(f"  [oled] the screen stopped answering ({e}){' at ' + when if when else ''}; "
+                          f"{self.dropouts} dropout(s) in {max(1, round((time.time() - self._started) / 60))} min. "
                           f"Check its 4 wires (firm, short, away from the motors) and that only ONE Brightly runs.")
                 time.sleep(min(10, self.errors))     # wait longer while it stays gone
             time.sleep(max(0.0, 1 / self.fps - (time.time() - t0)))
+
+    def summary(self):
+        """For the console's Health page: is it working, how often it drops out, the last problem."""
+        scr = self.screen
+        le = self.last_error
+        return {'on': True, 'screen': getattr(self, 'name', ''), 'transport': getattr(scr, 'transport', 'file'),
+                'emotion': self.emotion, 'frames': self.frames, 'answering': self.errors == 0,
+                'dropouts': self.dropouts, 'recovered': self.recovered,
+                'glitches_fixed': getattr(scr, 'retried', 0), 'transactions': getattr(scr, 'writes', 0),
+                'minutes': round((time.time() - self._started) / 60, 1), 'gone_s': round(self.gone_s, 1),
+                'last_error': {'t': le[0], 'error': le[1], 'pi': le[2]} if le else None}
 
     def stop(self):
         self.running = False
@@ -412,19 +540,26 @@ class OledFace:
 
 
 _FACE = None
+WHY = 'not started'            # why there is no face (for the console)
 
 
 def start(status=None):
     """Start the face (when a screen is there). Returns the OledFace or None."""
-    global _FACE
+    global _FACE, WHY
     scr, why = find_screen()
+    WHY = why
     if scr is None:
         print(f"  OLED face: off ({why})")
         return None
     _FACE = OledFace(scr, status)
+    _FACE.name = why
     threading.Thread(target=_FACE.run, daemon=True, name='oled').start()
     print(f"  OLED face: on ({why})")
     return _FACE
+
+
+def summary():
+    return _FACE.summary() if _FACE is not None else {'on': False, 'why': WHY}
 
 
 def get():
@@ -451,8 +586,47 @@ def _sheet(path):
     print('saved', path)
 
 
-def doctor():
-    """Step-by-step check: prints OK / PROBLEM for each step and what to do. Shows test pictures."""
+def _bus_speed(bus):
+    """The I2C clock in Hz the Pi set (from the device tree), or None."""
+    for path in (f'/sys/class/i2c-adapter/i2c-{bus}/of_node/clock-frequency',
+                 '/proc/device-tree/soc/i2c@7e804000/clock-frequency'):
+        try:
+            with open(path, 'rb') as f:
+                b = f.read()
+            if len(b) >= 4:
+                return int.from_bytes(b[:4], 'big')
+        except OSError:
+            continue
+    return None
+
+
+def stress(scr, seconds=20, flip=False):
+    """Draw as fast as possible, every row every time (much more traffic than the robot makes), and count
+    problems. Returns (frames, glitches fixed by a retry, failures)."""
+    face, frames, fails = Face(), 0, 0
+    r0 = getattr(scr, 'retried', 0)
+    end = time.time() + seconds
+    emos = ('happy', 'talking', 'hearing', 'love')
+    while time.time() < end:
+        img = face.draw(emos[int(time.time() / 2.5) % len(emos)])
+        try:
+            if hasattr(scr, '_last'):
+                scr._last = [None] * 8               # send everything, every frame
+            scr.show(img.rotate(180) if flip else img)
+            frames += 1
+        except OSError:
+            fails += 1
+            time.sleep(0.2)
+            try:
+                scr.reinit()
+            except OSError:
+                pass
+    return frames, getattr(scr, 'retried', 0) - r0, fails
+
+
+def doctor(stress_s=20):
+    """Step-by-step check: prints OK / PROBLEM for each step and what to do. Shows test pictures, then a
+    wire test (draws as fast as it can and counts I2C problems)."""
     import glob
     import subprocess
     ok = lambda t: print(f"  OK       {t}")
@@ -464,15 +638,6 @@ def doctor():
     ok(f"Pillow {PIL.__version__}")
     if not hasattr(ImageDraw.ImageDraw, 'rounded_rectangle'):
         return bad("Pillow is too old (needs 8.2+)", "sudo apt install -y --only-upgrade python3-pil")
-    try:
-        try:
-            from smbus2 import SMBus
-            ok("smbus2 found")
-        except ImportError:
-            from smbus import SMBus
-            ok("smbus found (python3-smbus)")
-    except ImportError:
-        return bad("python3-smbus is missing", "sudo apt install -y python3-smbus i2c-tools")
     bus = int(os.environ.get('OLED_BUS', '1'))
     if not os.path.exists(f'/dev/i2c-{bus}'):
         return bad(f"I2C is off (no /dev/i2c-{bus}; found: {glob.glob('/dev/i2c-*') or 'none'})",
@@ -480,26 +645,47 @@ def doctor():
     ok(f"I2C is on (/dev/i2c-{bus})")
     if not os.access(f'/dev/i2c-{bus}', os.R_OK | os.W_OK):
         return bad(f"no permission for /dev/i2c-{bus}", "sudo usermod -aG i2c $USER   then log out and in (or reboot)")
+    hz = _bus_speed(bus)
+    if hz:
+        print(f"  ...      I2C speed: {hz // 1000} kHz" + ("  (slower = more robust: add dtparam=i2c_arm_baudrate=50000 "
+                                                         "to /boot/firmware/config.txt, reboot)" if hz > 60000 else "  (slow and robust)"))
+    heat = _now_heat()
+    if heat:
+        print(f"  ...      Pi now: {heat}")
     try:
         running = subprocess.run(['pgrep', '-f', 'rover_brain.py'], capture_output=True, text=True).stdout.split()
     except Exception:
         running = []
     if running:
-        print("  NOTE     the robot program is running and also draws on the OLED; stop it for a clean test:"
-              "\n           pkill -f rover_brain.py")
+        print("  NOTE     the robot program is running and also draws on the OLED: the tests below would fight with"
+              "\n           it. Stop it first:  pkill -f rover_brain.py")
     found = []
     try:
+        try:
+            from smbus2 import SMBus
+        except ImportError:
+            from smbus import SMBus
         b = SMBus(bus)
         for a in range(0x03, 0x78):
             try:
-                b.read_byte(a)
+                b.write_quick(a)             # like i2cdetect (an OLED doesn't answer reads)
                 found.append(a)
             except OSError:
                 pass
+        print(f"  ...      devices on I2C bus {bus}: {', '.join(hex(a) for a in found) or 'NONE'}")
+    except ImportError:
+        pass                                     # no smbus: only try the OLED addresses below
     except Exception as e:
         return bad(f"could not open the I2C bus: {e}", "reboot; check that I2C is on")
-    print(f"  ...      devices on I2C bus {bus}: {', '.join(hex(a) for a in found) or 'NONE'}")
-    oled = [a for a in found if a in (0x3C, 0x3D)]
+    rb = _RawBus(bus)
+    oled = []
+    for a in (0x3C, 0x3D):
+        try:
+            rb.write(a, [0x00, 0xE3])            # a "do nothing" command: only checks that it answers
+            oled.append(a)
+        except OSError:
+            pass
+    rb.close()
     if not oled:
         return bad("no OLED answers at 0x3C / 0x3D",
                    "check the 4 wires: OLED VCC -> pin 17 (3.3 V), GND -> pin 9, SDA -> pin 3, SCL -> pin 5. "
@@ -527,8 +713,31 @@ def doctor():
             scr.off()
         except Exception as e:
             bad(f"test {kind} failed: {e}", "a loose wire or a weak supply; check the wires")
+    kind = os.environ.get('OLED', 'ssd1306').lower()
+    kind = kind if kind in ('ssd1306', 'sh1106') else 'ssd1306'
+    if stress_s:
+        print(f"\n  WIRE TEST ({stress_s} s, {kind}): the face moves very fast. Gently touch each of the 4 OLED wires one")
+        print("  after the other while it runs: a loose wire makes the numbers below jump.")
+        try:
+            scr = I2CScreen(kind, addr, bus)
+            frames, fixed, fails = stress(scr, stress_s, os.environ.get('OLED_FLIP', '') in ('1', 'true', 'yes'))
+            scr.off()
+            n = scr.writes or 1
+            print(f"  ...      {frames} pictures, {scr.writes} transfers: {fixed} glitch(es) fixed by sending again, "
+                  f"{fails} failure(s)  ({100.0 * (fixed + fails) / n:.2f} % bad)")
+            if fails == 0 and fixed == 0:
+                ok("wires and power look solid at this moment")
+            elif fails == 0:
+                ok(f"a few glitches, all fixed by the second try (the robot does the same): fine")
+            else:
+                bad(f"{fails} transfer(s) failed twice in a row",
+                    "loose / long wires or noise: push the 4 jumpers in firmly (or solder), keep them away from motor "
+                    "and servo wires, power the OLED from pin 1/17 (3.3 V) or pin 2/4 (5 V if the board has a "
+                    "regulator), slower I2C (dtparam=i2c_arm_baudrate=50000 in /boot/firmware/config.txt, reboot)")
+        except Exception as e:
+            bad(f"wire test could not run: {e}", "a loose wire or a weak supply; check the wires")
     print("""
-  RESULT: tell Claude which test looked right:
+  RESULT: tell Claude which test looked right, and the WIRE TEST line:
     TEST SSD1306 sharp with a full frame  -> nothing to set (the robot uses ssd1306)
     only TEST SH1106 looked right          -> echo 'export OLED=sh1106' >> ~/.bashrc && source ~/.bashrc
     upside down                            -> echo 'export OLED_FLIP=1' >> ~/.bashrc && source ~/.bashrc
@@ -542,7 +751,7 @@ if __name__ == '__main__':
         _sheet(sys.argv[2] if len(sys.argv) > 2 else 'oled_faces.png')
         sys.exit(0)
     if cmd == 'doctor':
-        doctor()
+        doctor(int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 20)
         sys.exit(0)
     scr, why = find_screen()
     if scr is None:

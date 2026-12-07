@@ -87,7 +87,10 @@ DEFAULT_SETTINGS = {
         'tilt_dir': 1,                    # 1 or -1: which way the servo turns for "up"
         'look_level': 0,                  # degrees above the mark where the camera looks straight ahead
         'look_floor': 0,                  # degrees above the mark for the floor photo
-        'servo_speed': 180,               # degrees per second
+        'servo_speed': 180,               # degrees per second (moves that don't say)
+        'head_speed': 90,                 # the fastest the head may ever turn, degrees per second (KK: slower)
+        'pan_travel': 100, 'tilt_travel': 100,   # % of the normal pulse range (sketch v4.1 W): raise it if the servo
+                                          # turns less than it is told (e.g. 60° instead of 90°)
         'calibrated': False,              # set-up wizard done (until then the servos stay off)
         'body_turn': True,                # look around: turn the robot on the spot to see behind
         'pan_pin': 12, 'tilt_pin': 13,    # 'pi' driver only
@@ -142,6 +145,11 @@ def _clean_collision(v, old):
             except (TypeError, ValueError):
                 raise ValueError(f'collision {k} must be a number of cm')
             out[k] = max(1, min(400, n))
+    # The range is how far the sensors look: anything farther counts as "clear". A range shorter than the stop
+    # distances would switch the stopping off without saying so (KK had range 1 cm: nothing was ever "close").
+    need = max(out['front'], out['side'])
+    if out['range'] <= need:
+        out['range'] = min(400, max(need + 20, 100))
     return out
 
 
@@ -162,7 +170,8 @@ def _clean_scan(v, old):
                             ('speed', 0.1, 1.0, float), ('tilt_level', 0, 180, int), ('tilt_down', 0, 180, int),
                             ('steps', 1, 12, int), ('pan_center', 0, 180, int), ('pan_limit', 0, 90, int),
                             ('tilt_mark', 0, 180, int), ('tilt_range', 0, 90, int), ('look_level', 0, 90, int),
-                            ('look_floor', 0, 90, int), ('servo_speed', 20, 600, int)):
+                            ('look_floor', 0, 90, int), ('servo_speed', 20, 600, int), ('head_speed', 20, 240, int),
+                            ('pan_travel', 60, 150, int), ('tilt_travel', 60, 150, int)):
         if k in v and v[k] not in (None, ''):
             out[k] = max(lo, min(hi, cast(float(v[k]))))
     for k in ('pan_dir', 'tilt_dir'):
@@ -171,6 +180,11 @@ def _clean_scan(v, old):
     for k in ('ai', 'flip', 'calibrated', 'body_turn'):
         if k in v:
             out[k] = bool(v[k])
+    # A new travel scales every angle around the servo's middle (90°): keep the front and the mark where they were
+    for trav, key in (('pan_travel', 'pan_center'), ('tilt_travel', 'tilt_mark')):
+        before = (old or {}).get(trav, 100)
+        if out[trav] != before and key not in v:
+            out[key] = max(0, min(180, int(round(90 + (out[key] - 90) * before / out[trav]))))
     if out['driver'] == 'mega' and out['pan'] == '360':
         out['pan'] = '180'                    # the Mega drives 180° servos only
     out['look_level'] = min(out['look_level'], out['tilt_range'])

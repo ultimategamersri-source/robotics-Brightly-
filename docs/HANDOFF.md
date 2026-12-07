@@ -1,6 +1,7 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-02, end of session 9 (Brightly comes alive + heat / two copies / OLED dropout fixes). This file is the single source of truth for continuing the
+Updated 2026-12-02, session 10 (heat 75/79 °C + what uses the processor, OLED driver rewrite, hearing ~3x faster,
+customer suggestions on the tablet, AI health "Gemini DOWN", driving after an obstacle / Wi-Fi hiccups). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -9,11 +10,12 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `claude/friendly-ride-uxm4pa`). First read `docs/HANDOFF.md` completely, then
-> `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md` and `tools/dev/README.md`. Start the fake robot with
-> `tools/dev/run_fake_robot.sh` to test changes. Also read `docs/STARTUP_PROCEDURE.md` (the commands
-> I use). Then do the "Next session: to-do list" in section 9 of HANDOFF.md, in order. Keep messages
-> short and practical; give me copy-paste blocks for PuTTY.
+> branch `claude/youthful-hopper-9ifnry`). First read `docs/HANDOFF.md` completely (sections 7g and 7h
+> are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
+> `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
+> `claude/youthful-hopper-9ifnry` (or `main` if newer). Then do the "Next session: to-do list" in section 9,
+> in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
 
 ---
 
@@ -31,7 +33,8 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) was opened at the end of session 9 and holds all of session 9; merge it, then start the next branch from `main`. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
+* **Git:** session 10 worked on `claude/youthful-hopper-9ifnry` (started from `main` after PR #7 was merged); no PR
+  opened yet (KK didn't ask). Next session: start from that branch (or `main` if a PR merged it). PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) held all of session 9 and is merged. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
   PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
   handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
   `claude/friendly-ride-uxm4pa`, whichever is newer; develop on the branch your session is given.
@@ -132,7 +135,7 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
 * **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
   ```
-  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
   ```
   Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
 
@@ -199,6 +202,10 @@ Thinking beep (`thinking_sound`). Volume via amixer.
   set_station|go_back|stop|forget_recent}`; `scan {action:test, test: setup_middle|setup_show_right|setup_show_up|
   setup_flip_pan|setup_flip_tilt|setup_done|setup_cancel|centre_left|centre_right|mark_up|mark_down|level_up|
   level_down|look_left|look_right|look_up|look_level|front|wiggle|relax}`; status has `life` (summary).
+  Session 10: GET `sensors` (light: distances, limits, last_stop, moving, late; the Drive radar polls it 4x/s), GET `heat`
+  (temperature samples 1 h + summary + cpu_top), POST `llm {action:'test'}`; `hear` answers after speech-to-text with
+  `answering`, the reply comes on GET `busy?ears=1` as `reply`; status has `oled`, `pi.cpu_top`, `pi.heat_1h`,
+  `ears.last_stt`, `arduino.late_holds`, and `llm` entries with `state/detail/fails_in_row/down_since_t` (+ `local`).
   `instruct` takes `source` (`portal text|portal voice|portal test|tablet|ears`): the brain notes who said it;
   `say` is noted as the operator's exact words.
   `scan {action:run | test, test:wiggle|left|right|turn|front|level|down|up}`.
@@ -231,7 +238,7 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_static/index.html, app.js, app.css` | **console v5** (session 6): left page tabs, Dashboard, chat panel on the right, navy / night looks | Playwright with fakes: desktop 1366/1440, tablet 1024, phone 375 |
 | `brightly_static/brightly-avatar.webp`, `brightly-icon.png` | KK's Brightly logo (round crop): chat picture, page tabs, favicon; **session 9: KK's new logo** (white robot with headset, blue/yellow rings) | – |
 | `brightly_static/face.js` | animated SVG face (`createFace`), **session 9: redrawn as KK's new logo robot** (headset, visor, ^^ eyes, orbit ring, sparkles); only on the tablet ears page; `FACE_WORDS` is also used by the chat state line | Playwright screenshots |
-| `brightly_oled.py` (session 9) | OLED face: 11 emotions, SSD1306/SH1106 driver on smbus (no other libraries), picks the emotion from the brain's state + alerts; `demo`, `show <emotion>`, `sheet out.png`; env `OLED`, `OLED_ADDR`, `OLED_BUS`, `OLED_FLIP` | fakes: picture file + fake smbus byte check; **no real OLED yet** |
+| `brightly_oled.py` (session 9, driver rewritten session 10) | OLED face: 15 emotions; SSD1306/SH1106 driver writing `/dev/i2c-1` directly (one transfer per changed screen area, smbus only as fallback), one retry per transfer, set-up + full redraw every 10 s; `summary()` for Health; `demo`, `show <emotion>`, `sheet out.png`, `doctor [seconds]` (+ wire test); env `OLED`, `OLED_ADDR`, `OLED_BUS`, `OLED_FLIP` | session 10: simulated SSD1306/SH1106 chip decoding the bytes back to pixels, with 5 % injected I2C errors (0 wrong pictures); **KK's real OLED still drops out (old driver)** |
 | `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
 | `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
 | `brightly_static/checks.json` | 74 test checks in 13 groups (Checks & help page) | – |
@@ -240,7 +247,7 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_gps.py` | NMEA reader, stuck flag, demo mode | fake GPS on a pty |
 | `brightly_log.py` | logs every line, kinds heard/said/saw/did/llm/net/error/system; `[people]`, `[scan] done/saw` → saw | fakes |
 | `brightly_net.py` | internet watch → local model when offline | fakes |
-| `brightly_ears.py` | whisper.cpp transcribe, wake words, robot mic (USB / ESP32 UDP) | fakes |
+| `brightly_ears.py` | whisper.cpp transcribe (session 10: `whisper_args()` = `--audio-ctx` sized to the clip, min 512, + `--beam-size 1 --best-of 1 --no-fallback`, options detected from `--help`; `WHISPER_FAST=0` / `WHISPER_AUDIO_CTX=n` to change; `LAST_STT` timing), wake words, robot mic (USB / ESP32 UDP) | fakes; options checked on a real whisper.cpp build (exit 0, 3.4x faster on the test model); **real timing on the Pi not measured** |
 | `brightly_talks.py` (session 7) | conversation notes (`~/brightly_data/conversations/<day>.jsonl`, 90 days), who = operator/visitor, `wants_supervisor()`; `python3 brightly_talks.py` prints today | fakes |
 | `brightly_people.py` (new) | people store + face worker client, commands, C-3PO greetings | real photos (Lena) via the fake robot |
 | `faces_worker.py` (new) | OpenCV YuNet 2023mar (needs OpenCV ≥ 4.8) + SFace; JSON lines; match ≥ 0.40 | real photos: same person 0.90–1.0, stranger 0.16 |
@@ -250,9 +257,9 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `perception_worker.py` (session 9) | Coral people + YuNet faces (480 px) + motion, JSON lines; `detect` command for photo files; `--fake` | YuNet on photos; **Coral path NOT tested** (no Coral here) |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
-| `firmware/rover_motor/rover_motor.ino` (**v4.0**) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
+| `firmware/rover_motor/rover_motor.ino` (**v4.1**, session 10: W = servo turn range) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
-| `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), now `vision()` + `GeminiProvider.see()` (inline_data images) | 16 unit tests pass |
+| `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), `vision()` + `GeminiProvider.see()`; session 10: per-provider state (ok / trouble / down + plain reason, `plain_reason()`), longer rests while failing (15→30→…→300 s, 404 = 10 min), `probe()`, `start_watch()` (failing provider skipped, re-checked in the background) | 22 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
 | `tools/pi/get_face_models.sh` (new) | downloads YuNet + SFace into ~/brightly_models, checks OpenCV version | URLs checked in session 5 |
 | `tools/pi/voice_test.py` (→ `~/brightly_voice_test.py`) | **voice doctor** (session 7): Pi/memory/power, piper + libs + espeak-ng-data, every voice, one-shot + kept-loaded Piper, aplay, eSpeak, then RESULT with fixes | fake Piper only |
@@ -499,6 +506,100 @@ Coral normally plugged in.
 
 ---
 
+## 7g. What session 10 built (2026-12-02)
+
+KK's messages: (1) heat: "73-76 °C is acceptable, throttling from 80, do the needful"; (2) "OLED is not fixed" (still
+"[oled] … [Errno 5]"); (3) "change the operator suggestions to the tablet ears: only a visitor needs them"; (4) "hearing is
+very slow, 7 s"; (5) "Health doesn't show that Gemini is down"; later (6) "collision data is very slow and makes driving
+impossible even after the obstacle is gone" with a log: `collision distances: front 5 cm, corners 5 cm, range 1 cm` and many
+`drive: no hold signal from the browser -> stopped`, Gemini 503 → NVIDIA (8.8 s), OLED Errno 5 dropouts (old driver).
+* **Heat:** brightly_life `HEAT_WARM, HEAT_HOT, HEAT_COOL = 75, 79, 72` (warm = half the pictures + fewer head moves,
+  hot = camera + watching off until < 72). Console: temperature amber from 75, red from 80 or when the Pi slows down
+  (`hot_now` = throttled bit 0x8). Portal: `cpu_by_program()` (from /proc, friendly names, % of the whole Pi) and
+  `HeatLog` (temperature every 15 s for 2 h, also with no page open) → `pi.cpu_top`, `pi.heat_1h`, GET `/api/heat`;
+  Health cards "CPU temperature" (last hour max / minutes at 75+) and "What uses the processor"; Dashboard line = 1 hour.
+  `vcgencmd get_throttled` cached 5 s. Fake rig: `$W/temp.txt` in millidegrees (`echo 77000 > …`).
+* **Two copies:** the lock refusal now says where the other copy came from (`_who_started`: a .service / cron / its parent
+  command, since when); at start `_stop_leftovers()` stops perception/faces/vision workers and orphaned rpicam-vid left by
+  a crashed brain.
+* **OLED:** see the file table. Dropout message has the Pi's state at that moment (temperature, power low, slowing down);
+  Health card "OLED face" (dropouts, glitches fixed by the retry, last problem). `doctor` shows the I2C speed and runs a
+  wire test (draws flat out, counts bad transfers; KK touches each wire while it runs). No python3-smbus needed any more.
+* **Hearing:** whisper was running a 30 s window with 5-beam search for every 2 s sentence (the current whisper.cpp
+  `--help` confirms `--beam-size [5]`): now `--audio-ctx` (≥512) + greedy + no fallback. `/api/hear` returns the words right
+  after speech-to-text (`answering: true`, `heard_s`, `for_t`) and answers in a background thread (keeps `_hear_lock` until
+  done; `/api/busy` has `thinking` incl. answering, and `reply` {for_t, text} for the tablet). Tablet end-of-speech 0.8 → 0.7 s.
+  Health "Speech-to-text" shows the last clip's time (`ears.last_stt`). Expected on the Pi: ~1-1.5 s instead of ~4-5 s
+  for whisper (not measured yet: test block in STARTUP_PROCEDURE §4).
+* **Suggestions:** console chat chips = operator commands only ("Commands": look around, what do you see, stop, go back
+  to your spot, …). Tablet `/ears` has "Tap to ask" chips (What can you do?, Take me to <first 3 map places>, washroom,
+  who am I, remember my face…, fun fact), sent like the type box (source `tablet`).
+* **AI health:** Health has one card per AI (Gemini / NVIDIA / Offline brain): Working / Problem / DOWN + reason + since
+  when + "skipped: answers come from NVIDIA"; **Test the AI now** button (POST `/api/llm {action:'test'}`: tiny question to
+  each + llama `/health`). The brain calls `start_watch()` + a first check 3 s after start (prints `AI check: gemini OK`);
+  a failing Gemini is skipped (no 10 s waits) until the watcher sees it answer. Brain prints `[LLM: nvidia 1.2 s]`.
+* **Driving (KK's log):** real bug: after the Arduino stopped by itself (OBSTACLE / BLOCKED / WATCHDOG) a held arrow only
+  sent `K`, so it never moved again until released and pressed again. Now `Drive.command` re-sends the direction 0.5 s
+  after a self-stop (`SerialLink.self_stop_t`) and at least every 1 s; BLOCKED printed at most every 5 s.
+  `HOLD_TIMEOUT_S` 0.6 → 1.0 s (Wi-Fi hiccups), the "no hold signal" message says how late + count (once per 10 s),
+  status `arduino.late_holds`. Fast GET `/api/sensors` polled 4x/s by the Drive page radar (was the 1 s full status).
+  Collision range shorter than the stop distances is raised (range 1 cm = sensors switched off without saying so).
+* Console v5.7 · session 10, `app.js?v=5.7`.
+* **Tests (fakes only):** scenarios.js `FAILED: none` (with 17 new session-10 checks), smoke.js `ERRORS: none`, LLM unit
+  tests 22/22, firmware 40/40, life_scenarios 40 checks (6 new heat checks pass every time). life_scenarios needs a
+  photo laid out like Lena's (fake_world crops x 35-74 %, y 31-80 %); with the scikit-image astronaut photo fitted that
+  way: old code 33, 34, 34 of 34; new code (40 checks) 33/34 + 34/34 back-to-back, then fresh runs 37, 40, 39, 40 of 40;
+  every miss was greet / follow / "back within 0.5 m" timing in the closed-loop simulation (see §8).
+  **Nothing of session 10 has run on the real robot.**
+
+---
+
+## 7h. Session 10, later: KK's real-robot results + the head
+
+**KK's results on the real Pi (session 10):** `brightly_oled.py doctor 30`: I2C at 50 kHz (KK had set it), OLED at 0x3c,
+**wire test 322 transfers, 0 glitches, 0 failures** (so the session-9 dropouts were most likely two brains / the old
+driver; which test picture looked right is still unanswered). Whisper on KK's Pi, 11 s jfk sample: base.en **20.1 s → 6.5 s**
+with the new options; **tiny.en 4.5 s** with every word right (user 9.5 s: part of it was loading). KK set
+`WHISPER_MODEL=~/whisper.cpp/models/ggml-tiny.en.bin` in `~/.bashrc`. Note: `build/bin/main` on KK's Pi is a deprecated
+stub (prints a warning, does nothing); the robot uses `whisper-cli` (found first). The doctor's bus scan used read_byte
+(an OLED doesn't answer reads → "NONE"): now write_quick like i2cdetect.
+
+**KK (servos):** "they move ~60° each side, not 90"; "the bot never uses the upper servo in most of Alive"; "face
+tracking / keeping their face in the frame still needs work"; "changing the servo settings at the start is still a haze:
+let me set the centre etc. easily in Settings"; "a bigger range must not be a threat to the camera"; "move a little
+slower"; "look around recognises the same person twice".
+* **Sketch v4.1** (`W<pan travel>,<tilt travel>;`, µs of pulse for 180°, 1000–3000, normal 1900; pulse = 1450 + (a − 90) ×
+  travel / 180, clamped 400–2700 µs; the middle never moves). Identical pulses to v4.0 at 1900. firmware_test 50 checks.
+  `SerialLink` notes `OK travel` / `ERR W`. **KK must upload v4.1** for Turn range (all else works with v4.0).
+* Settings `scan.head_speed` (20–240, default 90: every head move is capped in `MegaRig.look`), `scan.pan_travel` /
+  `tilt_travel` (60–150 %, sent as W before every Y; changing a travel rescales `pan_center` / `tilt_mark` so the front
+  and the mark stay physically put). Saving any scan setting re-sends W + Y (`_on_state_change`).
+* `MegaRig.test`: `jog_pan:<deg>`, `jog_tilt:<deg>`, `set_front`, `set_mark`, `set_level`, `full_left/right/up/down`,
+  `done`. Every non-wizard button holds the head for 60 s (`hold_until`; `look(force=True)` and the look-around still move
+  it; `done` releases). Status: `travel_ok`, `max_speed`, `held_s`.
+* Console v5.8: Settings → Camera servos starts with **Head position** (pad, 1° steps, "This is the FRONT / STRAIGHT
+  AHEAD / LOWEST point", tests, sliders); the wizard is folded away once calibrated; "Limits and options" keeps driver,
+  servo types, floor photo, body turn, AI.
+* Life: idle looks use the full pan limit (was 75 %) and the tilt far more (60 %: 15–40° above straight ahead, 30 %: 0–12°,
+  10 %: below straight ahead); face framing `FACE_HIGH` 0.08 (face slightly above the picture's middle), `HEAD_GAIN` 0.6
+  (was 0.7), dead band 2° both axes; nods ±6°.
+* Look-around: `spread()` = as few photos as possible with no blind strip (±90°: −90/−30/30/90, was 5 at 45° steps =
+  17° overlap each); behind the robot `behind_plan()` only the unseen part (±90°: 2 photos at ±28°; before, both sides
+  were photographed twice). `merge_people()`: each face / body gets a room direction (photo direction + position across
+  the photo × hfov); within 12° = one person; different names never merge. perception_worker's `detect` now returns every
+  person with its x; `capture_and_detect` still returns (label, score) pairs. Report has `persons`; the vision AI gets
+  "people, each counted once: N" and "never count the same person twice". `tools/dev/test_scan.py` (20 checks).
+* Fake rig: fake Arduino v4.1 (W, `travel` in servos.json) and Y-while-on keeps the real angle like the sketch.
+* After this: Full left / right now say when the servo has less room on one side (front not at the servo's middle
+  angle 90°) and report a failed move (KK reported "Full right not working" without the error text; it works on the
+  fake robot; ask KK for the exact ✗ line). KK asked for next steps: the roadmap is §9 (check on the real robot →
+  heatsink/fan + official supply → floor tests follow/go back/guiding + Coral → battery divider A0, USB mic, rear
+  sonar, encoders, GPS, MPU6050 → supervisor call to a phone, school chatbot, crisis test day). Offered: battery % code.
+* **Tests (fakes only):** firmware 50/50, test_scan ALL OK, life_scenarios 46/46 (6 new head-card checks), scenarios.js
+  `FAILED: none`, smoke.js `ERRORS: none`, LLM 22/22. **Not on the real robot yet** (needs the update + sketch v4.1).
+
+---
+
 ## 8. Known problems / honest limits
 
 * **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
@@ -527,14 +628,17 @@ Coral normally plugged in.
   `python3 ~/brightly_oled.py doctor` (Pillow, smbus, I2C on, permission, bus scan, then 6 s test pictures as
   SSD1306 and SH1106). Waiting for KK's doctor output + the start line `OLED face: …`. Before that: not tried on a real screen. SH1106 boards need `OLED=sh1106`. The I2C bus at 100 kHz gives
   about 8–10 frames a second (fine for the face). `brightly_oled.py demo` can't run while the robot holds the screen.
-* **OLED dropouts (KK: "[oled] the screen stopped answering ([Errno 5]/[Errno 121])" many times):** I2C contact lost
-  and back (loose wire / power dip / two brains drawing at once). brightly_oled now sends only changed rows
-  (unchanged frame = 0 bytes, was 1 KB), re-initialises the screen after a dropout, waits 1-10 s while it is
-  gone, prints at most once a minute with a count. Real cause on the robot not confirmed yet.
+* **OLED dropouts (KK: "[oled] the screen stopped answering ([Errno 5]/[Errno 121])" many times, again in session 10 with
+  the session-9 driver):** Errno 5 on the Pi's I2C = clock-stretch timeout / SCL held low (a loose GND/VCC/SCL, the OLED
+  browning out, noise), Errno 121 = no answer (NACK). Session 10 rewrote the driver (fewer, longer transfers, retry,
+  self-healing redraw) and added the doctor wire test + the Pi's state in each message. Software can hide single
+  glitches; if the wire test shows failures the cause is wiring/power. Waiting for KK's `doctor 30` output.
 * **Two copies running (KK's log, end of session 9):** "Address already in use" (port 8000), "failed to acquire
   camera", Arduino "multiple access on port" (link drops every few s), "vision worker timed out" (Coral held) =
   an old brain was still running. rover_brain now takes a lock (`~/.brightly/brain.lock`, `_only_one_copy()`)
   and a second copy exits with the stop commands. STARTUP_PROCEDURE §1 "Stop EVERYTHING".
+* **Heat (session 10):** thresholds now 75 / 79 / 72 °C (KK: 73-76 °C is acceptable, the Pi slows down from 80);
+  Health shows what uses the processor. Still no heatsink/fan on KK's Pi as far as known.
 * **Heat (KK, end of session 9: "pi is very over heating"):** caused mainly by the always-on camera + picture
   analysis of the life engine on a Pi without cooling (it had already hit 0x80000 before). Fixed in software:
   heat guard in brightly_life (`_heat_check`: < 70 °C ok; 70-78 warm = half the pictures, fewer head moves;
@@ -542,6 +646,15 @@ Coral normally plugged in.
   talking 6/s, following 8/s), face search only when the Coral saw a person (every 2nd picture unless close),
   camera 10 fps (was 15, `PORTAL_CAMERA_FPS`), OLED 6 fps. Behaviour card shows the temperature. Hardware fix
   still needed: heatsinks + a fan (or a fan case) and the official 5.1 V 3 A supply. Not measured on the Pi yet.
+* **Driving stops (session 10):** fixed the "held arrow never restarts after an obstacle" bug. Remaining stops with
+  "no 'still holding' signal … for X s" = the console's repeats arrive > 1 s late: weak Wi-Fi, Wi-Fi power saving on
+  the Pi (`iw wlan0 get power_save`), or a busy / hot Pi. Not tried on the real robot yet.
+* **Hearing speed (session 10):** whisper options sized to the clip; the real time on KK's Pi is not measured yet
+  (STARTUP_PROCEDURE §4 "Speech-to-text speed test"). If still slow: tiny.en (`WHISPER_MODEL`), or the AI part is slow
+  (the brain prints `[LLM: gemini 1.2 s]`).
+* **life_scenarios timing:** greet / follow checks are timing-dependent in the closed-loop simulation: misses happened in
+  some runs with both the old and the new code (old 33, 34, 34 of 34; new fresh runs 37, 40, 39, 40 of 40). The follow
+  path has no session-10 change; rerun 2-3 times before trusting a FAIL there.
 * Life engine (session 9): all tuning numbers (head gain 0.7, follow speed 60 %/m, turning 0.6 %/°, pivot 12 %)
   come from the simulation; expect to tune on the floor. Following someone needs the Coral (faces vanish when they
   turn round). The camera + perception run all the time while "Alive" is on: more CPU and heat (the Pi already hit
@@ -556,25 +669,28 @@ Coral normally plugged in.
 
 ## 9. Next session: to-do list (in this order)
 
-0. Open at the end of session 9 (KK's last messages): (a) **Pi overheating**; (b) a log with "Address already in
-   use", "failed to acquire camera", Arduino "multiple access on port" = two brains running (now refused by the
-   lock); (c) "[oled] the screen stopped answering ([Errno 5]/[121])" again and again. Ask KK for: a clean start
-   (STARTUP_PROCEDURE §1 "Stop EVERYTHING", then `~/start_rover.sh`) and its output; `vcgencmd measure_temp;
-   vcgencmd get_throttled` after 10 min with "Alive" on; `top -bn1 | head -20`; whether the OLED errors stay
-   (after one brain only, firm wires, VCC on 5 V if the board has a regulator, `dtparam=i2c_arm_baudrate=50000`).
-   Heatsink + fan advised (PARTS_GUIDE §2b). Also: "Initialising vision... worker timed out" in that log (Coral
-   held by the second copy? recheck after a clean start).
-1. Ask KK: update installed? Sketch **v4.0** uploaded (needs `~/bin/arduino-cli lib install Servo` once; port
-   /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.0 mega` + PINS with the new pins.
-   Check the 3 sensors (front = middle) on the Drive radar.
-2. Servos: wired to D30/D31 with their own 5 V supply + common GND? Run the set-up wizard (PARTS_GUIDE §10),
-   then the checks in group 9 and "life-face-contact". Fix what is wrong (direction, limits, buzzing, jitter).
-3. Behaviour with "Moves by itself" OFF: watch, face contact, greet, 5 s interest, crisis (checks group 15).
-   Then ON with the wheels lifted, then on the floor: follow me / stop following / go back. Tune speeds/gains.
-4. Coral: confirm the perception worker sees whole people ("sees with the Coral (people)" in Settings → Behaviour;
-   if not: `~/Coral/bin/python3 -c "import pycoral, cv2; print(cv2.__version__)"`).
-5. Still open: OLED new emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery
-   divider → A0; map calibration on the floor; GPS; USB mic; institutional chat API; supervisor call to a phone.
+0. Session 10 later: KK uploads **sketch v4.1**, then Settings → Camera servos → Head position: Full left / right / up,
+   raise Turn range until ±90° is real (no buzzing); set the front / straight ahead / lowest point there; Head speed to
+   taste. Then: does Alive use the tilt now, does face contact keep the face in the picture, does Look around count
+   each person once? Also: which OLED test picture looked right, Health → Speech-to-text times with tiny.en.
+   Then the rest of this item: ask KK for the results of the session-10 blocks (STARTUP_PROCEDURE): update installed + clean start output; Health →
+   "CPU temperature" + "What uses the processor" after 10 min with Alive on (and whether a heatsink/fan is fitted);
+   `python3 ~/brightly_oled.py doctor 30` output (robot stopped; touch each wire during the wire test); the
+   speech-to-text speed test (old vs new options) and the Health "Speech-to-text" time; whether driving still stops
+   ("no 'still holding' signal … X s" lines) and `iw wlan0 get power_save`; Health → AI cards (is Gemini DOWN with 503
+   "high demand"? then maybe another Gemini model, checked live). Fix what they show.
+1. (from session 9, still open) Update installed? Sketch **v4.1** uploaded (needs `~/bin/arduino-cli lib install Servo`
+   once; port /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.1 mega`. Check the 3 sensors on the
+   Drive radar (now 4 updates a second).
+2. Servos: wired to D30/D31 with their own 5 V supply + common GND? Run the set-up wizard (PARTS_GUIDE §10), then the
+   checks in group 9 and "life-face-contact".
+3. Behaviour with "Moves by itself" OFF: watch, face contact, greet, 5 s interest, crisis (checks group 15). Then ON with
+   the wheels lifted, then on the floor: follow me / stop following / go back. Tune speeds/gains.
+4. Coral: confirm the perception worker sees whole people ("sees with the Coral (people)" in Settings → Behaviour).
+5. Hardware advice still open: heatsink + fan, official 5.1 V 3 A supply. Next new part (KK may agree): battery divider
+   on A0 → `V 12.6` from the sketch → battery % in the console.
+6. Still open: OLED emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery divider →
+   A0; map calibration on the floor; GPS; USB mic; institutional chat API; supervisor call to a phone.
 
 ---
 
@@ -595,6 +711,9 @@ Coral normally plugged in.
 * Session 9: new logo + animated logo face on the tablet, customers ([Customer] + front-desk rules),
   OLED face (on the Pi, 15 emotions), Mega (v3.2/v3.3, collision distance from the console), then sketch v4.0 +
   the life engine (head on the Mega, sees people, greets, follows, goes back, crisis calming, liveliness),
-  HOW_IT_WORKS.md, 93 checks.
+  HOW_IT_WORKS.md, 93 checks (session 10: 101).
+* Session 10: heat 75/79 °C + what uses the processor, OLED driver rewrite + wire test, hearing ~3x faster (whisper
+  options) + words first, customer suggestions on the tablet, AI health (Gemini DOWN, watcher, Test the AI), driving
+  after an obstacle / Wi-Fi hiccups, fast radar.
 * Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
   conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).

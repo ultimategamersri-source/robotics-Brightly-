@@ -10,7 +10,7 @@ and crisis (assists people, with a human support portal).
 ## Install or update on the Pi (one block, keeps backups)
 
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/friendly-ride-uxm4pa | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
 All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
@@ -26,6 +26,34 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 ```bash
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
+
+## What's new (session 10, later): the head
+
+* **Sketch v4.1** (upload once more, STARTUP_PROCEDURE §3): **Turn range** per servo, for SG90s that turn only ~60°
+  each way. The front and the lowest point stay where they are.
+* **Settings → Camera servos → Head position:** move the head with arrows, then "This is the FRONT / STRAIGHT AHEAD /
+  LOWEST point"; sliders for how far, **head speed** (slower, normal 90°/s) and turn range; Full left / right / up tests.
+  Brightly's own head moves pause while you adjust it.
+* **Alive:** looks over the whole range and up / down (the upper servo moves much more), keeps a face a little above
+  the middle of the picture, smoother.
+* **Look around:** photos one picture-width apart and no side photographed twice; someone seen in two photos is
+  counted once (and the vision AI is told so).
+
+## What's new (session 10): cooler, faster hearing, honest health
+
+* **Heat:** Brightly watches less from 75 °C and rests the camera from 79 °C (the Pi slows itself down at 80 °C).
+  Health → **What uses the processor** shows which program makes the heat; the temperature line keeps the last hour.
+* **Hearing ~3x faster:** whisper no longer works through a 30-second window with 5 guesses for a 2-second sentence.
+  The tablet shows what it heard as soon as it's ready, the answer follows. Health → Speech-to-text shows the time.
+* **Tablet ears:** customers get "Tap to ask" questions there (the operator chat keeps only operator commands).
+* **AI health:** a card per AI (Gemini / NVIDIA / offline): **DOWN** with the reason (e.g. "server error 503, busy:
+  high demand"), and nobody waits for a dead Gemini any more (skipped and re-checked in the background).
+  **Test the AI now** button on Health.
+* **Driving:** holding an arrow goes on by itself when the obstacle is gone (it used to stay stopped), Wi-Fi hiccups
+  under 1 s no longer stop it, the Drive radar updates 4 times a second, and a sensor range shorter than the stop
+  distance is refused.
+* **OLED:** new driver (one transfer per screen area, retries, heals itself every 10 s), Health → OLED face, and
+  `python3 ~/brightly_oled.py doctor` has a wire test.
 
 ## What's new (session 9, later): Brightly comes alive
 
@@ -54,7 +82,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
   guide or call a person, never invent facts). The console says "Customer".
 * **OLED face** (`brightly_oled.py`): 11 emotions on a 128×64 I2C OLED, following the robot. Wiring and
   setup: [docs/PARTS_GUIDE.md §12](docs/PARTS_GUIDE.md). One-time: `sudo raspi-config nonint do_i2c 0`
-  and `sudo apt install -y python3-smbus i2c-tools python3-pil`.
+  and `sudo apt install -y i2c-tools python3-pil`.
 
 ## What's new (session 7)
 
