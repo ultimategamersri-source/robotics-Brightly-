@@ -11,11 +11,11 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `claude/nice-goodall-h5xhx7`, or `main` if a PR merged it). First read `docs/HANDOFF.md` completely
+> branch `main`: session 11 was merged as PR #10). First read `docs/HANDOFF.md` completely
 > (section 7i is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
-> `claude/nice-goodall-h5xhx7` (or `main` if newer). Then do the "Next session: to-do list" in section 9,
+> `main`. Then do the "Next session: to-do list" in section 9,
 > in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
 
 ---
@@ -34,9 +34,9 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** session 11 worked on `claude/nice-goodall-h5xhx7` (started from `main` after PR ultimategamersri-source/robotics-Brightly-#8 = session 10 was
-  merged); no PR opened (KK didn't ask). Next session: start from that branch (or `main` if a PR merged it). The install
-  block (README, STARTUP_PROCEDURE §2, §4 here) points at `claude/nice-goodall-h5xhx7`: switch it to `main` once merged.
+* **Git:** session 11 worked on `claude/nice-goodall-h5xhx7` (started from `main` after PR ultimategamersri-source/robotics-Brightly-#8 = session 10);
+  merged into `main` as PR ultimategamersri-source/robotics-Brightly-#10 on 2026-12-10. The install block (README, STARTUP_PROCEDURE §2, §4 here) uses
+  `main`. Next session: start from `main`.
   Session 10 worked on `claude/youthful-hopper-9ifnry` (merged as #8). PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) held all of session 9 and is merged. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
   PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
   handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
@@ -144,7 +144,7 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
 * **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
   ```
-  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/nice-goodall-h5xhx7 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
   ```
   Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
 
@@ -772,7 +772,7 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 
 ## 9. Next session: to-do list (in this order)
 
-1. **KK updates the robot** (STARTUP_PROCEDURE §2, branch `claude/nice-goodall-h5xhx7`) and checks the start lines:
+1. **KK updates the robot** (STARTUP_PROCEDURE §2, from `main`) and checks the start lines:
    `Sensors: ready for sketch v4.2 (Data tab)`, `Smart: on (Today is …)`. Ask for the output if anything is red.
 2. **School chatbot:** Dashboard → School chatbot → **Test it** (`✓ working`)? Then on the tablet: a school question
    (goes to the chatbot), "which direction are you looking?" (stays with Brightly), switch off/on (address stays).
