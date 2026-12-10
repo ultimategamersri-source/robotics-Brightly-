@@ -195,8 +195,11 @@ def run():
           f"{r.get('reply')} / {life()['state']}")
     person(150, 3.0)
     time.sleep(2.5)
-    check('after stop following it does not drive after them', (jread('servos.json') or {}).get('dir') in ('S', 'L', 'R')
-          and (jread('world_state.json') or {}).get('dist', 0) > 2.0, str(jread('world_state.json')))
+    sv = jread('servos.json') or {}
+    w = sv.get('wheels') or [0, 0]
+    on_spot = sv.get('dir') in ('S', 'L', 'R') or (sv.get('dir') == 'M' and w[0] == -w[1])   # turning to face them is fine
+    check('after stop following it does not drive after them (may turn on the spot)',
+          on_spot and (jread('world_state.json') or {}).get('dist', 0) > 2.0, f"{sv.get('dir')} {w} {jread('world_state.json')}")
     # ---------- 8. go back to its spot ----------
     r = api('instruct', {'text': 'go back to your spot', 'source': 'tablet'})
     check('go back to your spot -> going', 'go back' in (r.get('reply') or ''), r.get('reply'))

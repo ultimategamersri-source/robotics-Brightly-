@@ -817,8 +817,7 @@ class Life:
         if not self.no_follow:
             self._follow(tr, c)
         else:
-            self.stop_moving()
-            self._body_face(tr, c)
+            self._body_face(tr, c)          # turns on the spot or stops (no stop + turn every tick: jerky motors)
         if now - self.engaged_t > 60 and tr.looking_for(now) < 1:
             self._end_conversation('quiet for a minute', speak=True)
 
