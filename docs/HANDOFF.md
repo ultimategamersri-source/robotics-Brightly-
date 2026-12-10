@@ -688,6 +688,9 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
   - Dashboard camera: thin green boxes + label for the other Coral objects (tv, chair, laptop…; `perception.status()
     ['objects']`). Needs the Coral. The COCO model has no "fan" class.
   - Fake robot: life_scenarios 55/55. Not tried on the real robot yet.
+  - Tanglish (Tamil in English letters, e.g. "library enga irukku") is detected like Hinglish (`ta-en`): the AI answers
+    the same way, the normal English voice speaks it. Tamil script → Tamil answer → eSpeak `ta` (no Piper Tamil voice known).
+  - session11.js: run it at least 3 min after the fake robot starts (`GAS_WARMUP_S` 180), or the 3 gas checks fail.
 
 ---
 

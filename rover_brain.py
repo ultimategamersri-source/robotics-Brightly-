@@ -1226,9 +1226,10 @@ def _speech_loop():
                     code = brightly_lang.detect(clean)
                 except Exception:
                     code = 'en'
-            if code not in ('en', 'hi-en') and _speak_language(clean, code):
+            mixed = code in ('en', 'hi-en', 'ta-en')       # English letters: the normal voice
+            if not mixed and _speak_language(clean, code):
                 continue
-            if code not in ('en', 'hi-en') and code not in _lang_warned:
+            if not mixed and code not in _lang_warned:
                 _lang_warned.add(code)
                 print(f"  [voice] no voice for language '{code}' (Settings > Language: install eSpeak or a Piper voice)")
             if _voice_engine() == 'espeak' or VOICE_STATUS['mode'] in ('robot-fallback', 'broken'):

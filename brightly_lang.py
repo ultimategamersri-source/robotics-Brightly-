@@ -33,6 +33,9 @@ NAMES = {   # code: (English name, own name, eSpeak voice)
 }
 # 'hi-en' = Hindi written in English letters ("Hinglish"): answered the same way, spoken with the English voice
 NAMES['hi-en'] = ('Hinglish (Hindi in English letters)', 'Hinglish', 'en-us')
+# 'ta-en' = Tamil written in English letters ("Tanglish", KK): the same way
+NAMES['ta-en'] = ('Tanglish (Tamil in English letters)', 'Tanglish', 'en-us')
+MIXED = {'hi-en': ('Hindi', 'Hinglish'), 'ta-en': ('Tamil', 'Tanglish')}
 
 # Piper voices that exist for Indian languages (rhasspy/piper-voices; download both .onnx and .onnx.json)
 PIPER_SUGGEST = {'hi': 'hi_IN-pratham-medium', 'te': 'te_IN-maya-medium', 'ml': 'ml_IN-meera-medium',
@@ -51,6 +54,12 @@ _WORDS = {   # very common words written in Latin letters
               'kyun', 'kyu', 'bhai', 'acha', 'accha', 'theek', 'thik', 'haan', 'batao', 'bataiye', 'chahiye', 'hoon',
               'hum', 'tum', 'tumhara', 'kitna', 'kaun', 'jao', 'chalo', 'raha', 'rahi', 'karo', 'kariye', 'dijiye',
               'namaste', 'shukriya', 'dhanyavaad', 'ji', 'yahan', 'wahan', 'abhi', 'kab', 'kuch', 'bahut'},
+    'ta-en': {'enna', 'ennaa', 'epdi', 'eppadi', 'enga', 'enge', 'engey', 'irukku', 'iruku', 'irukeenga', 'irukinga',
+              'irukkinga', 'vanakkam', 'vanakam', 'nandri', 'sollunga', 'sollu', 'yaar', 'yaaru', 'venum', 'vendum',
+              'illa', 'illai', 'aama', 'aamaa', 'seri', 'romba', 'konjam', 'theriyuma', 'theriyum', 'theriyadhu',
+              'pannunga', 'pannu', 'ponga', 'vaanga', 'naan', 'neenga', 'nee', 'unga', 'ungal', 'enakku', 'ungalukku',
+              'eppo', 'epo', 'ippo', 'inga', 'anga', 'evlo', 'evvalavu', 'yen', 'yenna', 'dhaan', 'thaan', 'kaatunga',
+              'poganum', 'pogalaam', 'vazhi'},
     'es': {'el', 'la', 'los', 'las', 'que', 'por', 'para', 'donde', 'dónde', 'cómo', 'como', 'hola', 'gracias',
            'quiero', 'necesito', 'está', 'esta', 'usted', 'qué', 'baño', 'es', 'una', 'un', 'yo', 'mi'},
     'fr': {'le', 'les', 'des', 'est', 'je', 'vous', 'nous', 'où', 'bonjour', 'merci', 'comment', 'pourquoi',
@@ -131,9 +140,10 @@ def prompt_rule(code):
     if code in (None, '', 'en'):
         return ("Language: answer in English. If the customer speaks another language, answer in that language "
                 "instead.")
-    if code == 'hi-en':
-        return ("Language: the customer writes Hindi in English letters (Hinglish). Answer the same way: simple "
-                "Hinglish in English letters, as people in India speak.")
+    if code in MIXED:
+        lang, mix = MIXED[code]
+        return (f"Language: the customer writes {lang} in English letters ({mix}). Answer the same way: simple "
+                f"{mix} in English letters, as people in India speak.")
     nm = name(code)
     return (f"Language: the latest message is in {nm}. Answer ONLY in {nm}, in its own script, in short, "
             f"natural, spoken sentences (no English unless it is a name or a word they used).")
@@ -158,7 +168,7 @@ def piper_voices():
 def voice_for(code):
     """('piper', path) | ('espeak', voice) | (None, None) for speaking this language. English: (None, None) =
     the normal voice."""
-    if code in (None, '', 'en', 'hi-en'):
+    if code in (None, '', 'en') or code in MIXED:
         return None, None
     c = settings()
     want = (c.get('voices') or {}).get(code)
@@ -186,7 +196,7 @@ STOP_WORDS = {'RUKO', 'RUKIYE', 'RUK', 'RUK JAO', 'BAS', 'THAMBO', 'NILLU', 'NIL
 
 if __name__ == '__main__':
     import sys
-    for s in sys.argv[1:] or ['where is the library', 'आप कैसे हैं?', 'mujhe library jana hai', 'dónde está el baño',
+    for s in sys.argv[1:] or ['where is the library', 'आप कैसे हैं?', 'mujhe library jana hai', 'library enga irukku', 'vanakkam', 'dónde está el baño',
                               'நூலகம் எங்கே?', 'లైబ్రరీ ఎక్కడ ఉంది?']:
         c = detect(s)
         print(f"{c:6} {name(c):12} {voice_for(c)}  {s}")
