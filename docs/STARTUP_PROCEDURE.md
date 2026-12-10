@@ -47,7 +47,7 @@ pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
@@ -124,7 +124,7 @@ Check: console → **Drive → What the Arduino says** shows `READY rover_motor 
 
 ### Way B: from the PC (Arduino IDE)
 
-1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/youthful-hopper-9ifnry.zip
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/main.zip
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
