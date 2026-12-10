@@ -11,7 +11,7 @@ const { chromium } = require('playwright');
   console.log('home:', await p.textContent('#pagetitle'), '| chat open:', await p.isVisible('#chat'), '| state:', await p.textContent('#facestate'), '| live:', await p.isVisible('#homelive'),
     '| kpis:', (await p.textContent('#kpis')).replace(/\s+/g, ' ').trim(), '| status rows:', await p.locator('#herofacts li').count(), '| chart:', await p.locator('#actchart svg').count());
   await p.screenshot({ path: 's_home.png' });
-  for (const r of ['drive', 'map', 'teach', 'teach/talks', 'teach/people', 'scan', 'health', 'logs', 'settings', 'help', 'talk', 'personality']) {
+  for (const r of ['drive', 'map', 'teach', 'teach/talks', 'teach/people', 'scan', 'health', 'logs', 'settings', 'data', 'help', 'talk', 'personality']) {
     await p.goto(U + '#' + r); await p.waitForTimeout(1300);
     console.log(r.padEnd(13), '->', location = await p.evaluate(() => location.hash), '|', await p.textContent('#pagetitle'), '/', await p.textContent('#pagesub'));
   }

@@ -63,6 +63,7 @@ HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
 # Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
 # this much above the middle of the picture (0.08 x the picture height).
 HEAD_GAIN, FACE_HIGH = 0.6, 0.08
+NOD_DEG = 7.0                                # a small nod while it talks (added on top of face contact)
 GREET_STRANGER = ["Hi, hello there! I am Brightly. Do you require any help?",
                   "Hello there! Do you require any assistance? I would be delighted to help.",
                   "Hi! Hello there. Is there anything I can help you with?"]
@@ -78,6 +79,60 @@ CRISIS_LINES = ["Please stay calm. Everything is going to be all right. Help is 
                 "If you can do it safely, move away from the danger. Do not use the lifts. Follow the exit signs.",
                 "Stay with me. You are doing very well. The rescuers know where you are."]
 CRISIS_CALL = "Hello? Is anyone there? I am Brightly, a rescue robot. If you can hear me, please call out or wave."
+
+# ---------- crisis plan (KK, session 11: "ask the operator how to proceed; no answer: look for people, ask if they are
+# ok and guide them to the entrance; if they say no need, I already know, leave them") ----------
+CRISIS_DECISIONS = {
+    'search': 'Search for people and guide them to the exit',
+    'stay': 'Stay here, calm people and report them',
+    'manual': 'I will drive it myself (it only talks and watches)',
+}
+CRISIS_ASK_LINE = "This is an emergency. I am asking my operator how to proceed. Please stay calm."
+CRISIS_ASK = ["Hello. I am Brightly, a rescue robot. Are you all right? Are you hurt?",
+              "{name}, it is Brightly. Are you all right? Are you hurt?"]
+CRISIS_ASK_AGAIN = "Can you hear me? If you are all right, say yes. If you are hurt, say hurt, or wave."
+CRISIS_GUIDE = "Good. Please follow me. I will take you to the {place}. Stay close behind me."
+CRISIS_GUIDE_NO_DRIVE = "Good. Please go to the {place} now, calmly. {how} Do not use the lifts."
+CRISIS_NO_EXIT = "Good. Please leave the building calmly by the nearest exit and follow the exit signs. Do not use the lifts."
+CRISIS_KNOWS = ["Understood. Please go to the exit calmly. I will look for others.",
+                "Very well. Go safely, and do not use the lifts. I will help the others."]
+CRISIS_HURT = ("Stay where you are and keep still. I have told the rescuers exactly where you are. Help is coming. "
+               "I will stay with you.")
+CRISIS_OTHERS = "Thank you. I have told the rescuers. I will look for them."
+CRISIS_ARRIVED = "This is the {place}. Please go outside and wait at a safe distance from the building. I am going back to help others."
+_C_KNOWS = re.compile(r"\b(?:no need|don'?t need|not needed|i know (?:the way|where)|i(?:'?m| am) (?:going|leaving|heading|on my way)|i will go|(?:go|get out|manage) (?:by )?myself|on my own|by myself|"
+                      r"leave me|go away|i can manage|i'?ll go|already know|know the way|i'?m fine,? (?:thanks|i'?ll)|"
+                      r"pata hai|zaroorat nahi|zarurat nahi|nahi chahiye|chala jaunga|chali jaungi|jaanta hoon|jaanti hoon)\b", re.I)
+_C_HURT = re.compile(r"\b(?:hurt|injur\w*|bleed\w*|pain|can'?t (?:move|walk|breathe|get up|see)|stuck|trapped|broken|faint\w*|"
+                     r"dizzy|help me|unconscious|chot|dard|madad|bachao|ghayal|khoon)\b|வலி|உதவி|నొప్పి|సహాయం|"
+                     r"दर्द|चोट|बचाओ|मदद", re.I)
+_C_OTHERS = re.compile(r"\b(?:someone|somebody|people|others?|my (?:friend|son|daughter|child|kid|mother|mom|father|dad|wife|"
+                       r"husband|brother|sister|teacher)|a (?:child|kid|man|woman|person))\b.{0,30}\b(?:inside|still there|"
+                       r"upstairs|downstairs|trapped|stuck|in the|back there|missing)\b", re.I)
+_C_OK = re.compile(r"\b(?:yes|yeah|yep|ok(?:ay)?|fine|alright|all right|not hurt|i can walk|lead (?:me|the way)|take me|"
+                   r"show me|let'?s go|i'?m good|haan|han ji|theek|thik|sahi)\b|ठीक|हाँ", re.I)
+_C_NO = re.compile(r"^\s*(?:no|nope|not really|nahi|nahin)\b", re.I)
+
+
+def crisis_reply_kind(text):
+    """What a person answered to "are you all right?": 'knows' (no need, they know the way), 'hurt', 'others'
+    (someone else is still inside), 'ok', or None (not an answer to it)."""
+    t = ' '.join(str(text or '').split())
+    if not t:
+        return None
+    if _C_KNOWS.search(t):
+        return 'knows'
+    if _C_OTHERS.search(t):
+        return 'others'
+    if _C_HURT.search(t):
+        return 'hurt'
+    if _C_NO.search(t):
+        return 'hurt'                     # "no" to "are you all right?" = they need help
+    if _C_OK.search(t):
+        return 'ok'
+    return None
+
+
 BORED = ["It is very quiet here. I shall keep watch.", "Hmm. Nobody about. I do enjoy a quiet moment.",
          "Still here, still watching. Do say hello if you pass by."]
 
@@ -154,6 +209,8 @@ class Life:
         self.nav = None                        # brightly_nav.Nav
         self.camera_want = lambda seconds, fast: None
         self.alert = lambda text, kind='info': None
+        self.on_customer_end = lambda why: None  # brain: the customer conversation ended -> next customer starts fresh
+        self.greeting = lambda name=None: None   # brain (brightly_social): a hello that fits the moment, or None
         self.state_obj = None                  # brightly_state.State (power, mode, settings)
         # ---- what it is doing ----
         self.state = 'off'
@@ -177,6 +234,10 @@ class Life:
         self.last_bored_t = time.time()
         self.last_behind_t = time.time()
         self.excuse_t = 0.0
+        self.heard_t = 0.0                     # last time a customer spoke (a conversation is going on)
+        self.hold_until = 0.0                  # photos / a careful look: keep the head steady, no greeting, no driving
+        self.hold_why = ''
+        self._nod_start = 0.0
         self.mood = None                       # (emotion for the OLED, until)
         self.gaze = None                       # (x, y) -1..1 where the eyes look
         self.msg = 'starting'
@@ -186,6 +247,9 @@ class Life:
         self._nod_t = 0.0
         self._crisis = {'line_t': 0.0, 'idx': 0, 'call_t': time.time(), 'alerted': set(), 'sweep_i': 0,
                         'sweep_t': 0.0}
+        self.crisis_plan = self._new_plan()
+        self.exit_place = lambda: None         # brain: the map place to guide people to (entrance / exit) or None
+        self.crisis_report = lambda text, kind='person': self.alert(text, kind)   # brain: tell the operator
         self._headings = deque(maxlen=80)     # (t, heading): where the body pointed, for the camera's late pictures
         self._lock = threading.RLock()
         self._thread = None
@@ -228,7 +292,7 @@ class Life:
         if p is None or self.target is None:
             return None
         tr = p.get(self.target)
-        if tr is not None and time.time() - tr.last < 0.8:
+        if tr is not None and (p.still_there(tr, 0.8) if hasattr(p, 'still_there') else time.time() - tr.last < 0.8):
             self.target_last = {'angle': tr.angle, 'dist': tr.dist, 't': tr.last, 'name': tr.name, 'speed': tr.speed}
             return tr
         return None
@@ -294,8 +358,9 @@ class Life:
         if now < self.stay_until:
             return False, 'asked to stay here'
         st = self._st()
-        if st is not None and st.mode == 'crisis' and self.state != 'follow':
-            return False, 'crisis mode: only on "follow me"'
+        if (st is not None and st.mode == 'crisis' and self.state != 'follow'
+                and self.crisis_plan.get('decision') != 'search'):
+            return False, 'crisis mode: only on "follow me", or when searching for people (Crisis card)'
         ok, why = self.motion_ok()
         return ok, why
 
@@ -314,6 +379,47 @@ class Life:
             self.wheels(0, 0)
             self.moving = False
 
+    # ---------- steady for photos (KK: "Alive kicks in and disturbs the photos / eye contact") ----------
+    def hold(self, why, seconds=8.0):
+        """Something needs the camera steady: 'remember my face' photos, 'who am I?', 'what do you see?'.
+        Until it ends (or release()): no hello, no glances or nods, no driving; the head only centres the face in
+        front of it, slowly, then keeps still."""
+        self.hold_until = max(self.hold_until, time.time() + float(seconds))
+        self.hold_why = why
+        self.stop_moving()
+
+    def release(self, name=None):
+        """The photos are done. name: the person who was just added / recognised (so no 'Oh, Raj! Hello' follows)."""
+        now = time.time()
+        self.hold_until = 0.0
+        self.cooldown_until = max(self.cooldown_until, now + 8)
+        if name:
+            self.greeted_names[name] = now
+        if self.perception is not None:
+            for tr in self.perception.people(max_age=3, confirmed=False):
+                tr.greeted = True
+        if self.state in ('idle', 'greet', 'offer'):
+            people = self.perception.people() if self.perception is not None else []
+            if people:
+                self.target = min(people, key=lambda t: t.dist or 9).id
+                self.engaged_t = now
+                self._set('engaged', 'after the photos: still talking with them')
+
+    def holding(self):
+        return time.time() < self.hold_until
+
+    def _tick_hold(self, people, c):
+        """Photos: centre the face in front of the camera slowly (small corrections), then keep still."""
+        self.stop_moving()
+        self.msg = f'holding still: {self.hold_why}'
+        tr = self._track()
+        if tr is None and people:
+            now = time.time()
+            tr = min(people, key=lambda t: (-(t.looking_for(now) > 0), t.dist or 9))
+            self.target = tr.id
+        if tr is not None and c.get('look_at_people'):
+            self._look_at(tr, speed=50, gain=0.35, dead=4.0, nod=False)
+
     # ---------- what people said (called by the brain) ----------
     def on_speech(self, text, who):
         """Every instruction heard. A customer talking = interest."""
@@ -321,6 +427,7 @@ class Life:
             return
         now = time.time()
         self.engaged_t = now
+        self.heard_t = now
         if _THANKS.search(text or ''):
             self._feel('love', 2.0)
             self._happy_wiggle()
@@ -490,6 +597,10 @@ class Life:
         # things that take over the robot
         if self.state == 'return':
             return self._tick_return()
+        if now < self.hold_until and not crisis:
+            if p is not None:
+                p.set_rate(2)                      # the face worker needs the processor for the photos
+            return self._tick_hold(people, c)
         scan = getattr(self, 'scan_busy', lambda: False)()
         if scan:
             self.stop_moving()
@@ -511,6 +622,9 @@ class Life:
         if crisis and self.state not in ('follow',):
             return self._tick_crisis(people, c)
         if not crisis and self.state == 'crisis':
+            if self.crisis_plan.get('guiding'):
+                self._stop_crisis_guiding('standby again')
+            self.crisis_plan['phase'] = 'over'
             self._set('idle', 'standby again')
 
         handler = {'idle': self._tick_idle, 'greet': self._tick_greet, 'offer': self._tick_offer,
@@ -549,8 +663,10 @@ class Life:
         """Someone it hasn't greeted yet, close enough, that it may greet now."""
         now = time.time()
         st = self._st()
-        if now < self.cooldown_until or not c.get('greet') or self._busy_talking():
+        if now < self.cooldown_until or not c.get('greet') or self._busy_talking() or now < self.hold_until:
             return None
+        if now - self.heard_t < 45:
+            return None                            # someone is already talking to it: no "Hi, hello there!" now
         greet_known = st.s.get('greet_people', True) if st is not None else True
         greet_strangers = st.s.get('greet_strangers', True) if st is not None else True
         best = None
@@ -574,6 +690,14 @@ class Life:
     def _tick_idle(self, people, c):
         now = time.time()
         self.stop_moving() if self.moving else None
+        if people and now - self.heard_t < 45:
+            # a customer is talking (tablet / mic) and now the camera sees someone: that is them. Face contact,
+            # no hello (they are already in a conversation)
+            tr = max(people, key=lambda t: (t.looking_for(now) > 0, -(t.dist or 9)))
+            self.target, tr.greeted = tr.id, True
+            self.engaged_t = now
+            self._set('engaged', 'the person talking to me')
+            return
         tr = self._new_person(people, c)
         if tr is not None:
             self.target, tr.greeted = tr.id, True
@@ -617,19 +741,41 @@ class Life:
         aimed = abs(self._bearing(tr) - self._head_pan()) < 12 or now - self.since > 1.2
         if not self._greet_said and aimed and not self._busy_talking():
             self._greet_said = True
+            self._customer_end('someone new')           # a new person = a fresh customer conversation
+            try:
+                smart = self.greeting(tr.name)
+            except Exception:
+                smart = None
             if tr.name:
                 self.greeted_names[tr.name] = now
                 self._feel('love', 3)
-                self._say(random.choice(GREET_KNOWN).format(name=tr.name))
+                self._say(smart or random.choice(GREET_KNOWN).format(name=tr.name))
             else:
                 self._feel('happy', 3)
-                self._say(random.choice(GREET_STRANGER))
+                self._say(smart or random.choice(GREET_STRANGER))
             self.alert(f"Said hello to {tr.name or 'someone'} ({direction_words(self._bearing(tr))})", 'person')
             return
         if self._greet_said and not self.is_talking() and now - self.said_t > 0.6:
             self.offer_t = now
             self.no_follow = False
             self._set('offer', f"waiting {c['interest_s']} s to see if they want help")
+
+    def offer_waiting(self, tid, line):
+        """brightly_social: someone has been waiting a while, looking at the robot. Offer help once (idle only)."""
+        st = self._st()
+        if (self.state != 'idle' or self.holding() or self._busy_talking() or not self.cfg().get("greet")
+                or st is None or not st.power or st.mode == 'crisis' or self.perception is None):
+            return False
+        tr = self.perception.get(tid)
+        if tr is None or not self.perception.still_there(tr, 1.0):
+            return False
+        self.target, tr.greeted = tr.id, True
+        self._customer_end('someone who waited')
+        self._say(line)
+        self.offer_t = time.time()
+        self.no_follow = False
+        self._set('offer', 'offered help to someone who was waiting')
+        return True
 
     def _tick_offer(self, people, c):
         now = time.time()
@@ -702,38 +848,274 @@ class Life:
             self.last_behind_t = time.time()
 
     # ---------- crisis ----------
+    def _new_plan(self):
+        return {'phase': None, 'decision': None, 'by': None, 'asked_t': None, 'decided_t': None,
+                'people': {}, 'current': None, 'q_t': 0.0, 'asks': 0, 'guiding': None, 'guide_t': 0.0,
+                'log': deque(maxlen=30), 'calm_t': 0.0}
+
+    def _plog(self, text):
+        self.crisis_plan['log'].append({'t': round(time.time()), 'text': text})
+        print(f"\n  [crisis] {text}")
+
+    def crisis_decide(self, decision, by='operator'):
+        """The operator chose how to proceed (console card), or nobody answered in time (by='timeout')."""
+        if decision not in CRISIS_DECISIONS:
+            return False, 'unknown choice'
+        cp = self.crisis_plan
+        cp.update(decision=decision, by=by, decided_t=time.time(), phase='go')
+        self._plog(('No answer from the operator: ' if by == 'timeout' else 'Operator: ') + CRISIS_DECISIONS[decision])
+        if by == 'operator' and decision == 'manual' and cp.get('guiding'):
+            self._stop_crisis_guiding('the operator drives')
+        return True, CRISIS_DECISIONS[decision]
+
+    def crisis_status(self):
+        cp = self.crisis_plan
+        st = self._st()
+        c = self._crisis_cfg()
+        wait = None
+        if cp['phase'] == 'ask' and cp['asked_t']:
+            wait = max(0, round(float(c.get('wait_s', 45)) - (time.time() - cp['asked_t'])))
+        ex = None
+        try:
+            ex = (self.exit_place() or {}).get('name')
+        except Exception:
+            pass
+        return {'active': bool(st is not None and st.mode == 'crisis'), 'phase': cp['phase'],
+                'decision': cp['decision'], 'decision_text': CRISIS_DECISIONS.get(cp['decision']),
+                'by': cp['by'], 'asking': cp['phase'] == 'ask', 'wait_s': wait, 'choices': CRISIS_DECISIONS,
+                'exit_place': ex, 'guiding': cp['guiding'],
+                'people': sorted(cp['people'].values(), key=lambda p: p['t']),
+                'log': list(cp['log'])[-12:]}
+
+    def _crisis_cfg(self):
+        st = self._st()
+        base = {'ask_operator': True, 'wait_s': 45, 'guide': True, 'exit_place': ''}
+        return dict(base, **((st.s.get('crisis') or {}) if st is not None else {}))
+
+    def _cperson(self, tr):
+        """The crisis record of a tracked person (a person is the same one if within 25 degrees in the room)."""
+        cp = self.crisis_plan
+        for rec in cp['people'].values():
+            if rec['track'] == tr.id or (tr.name and rec.get('name') == tr.name) or (
+                    time.time() - rec['seen_t'] < 120 and abs(_norm(rec['angle'] - tr.angle)) < 25):
+                rec.update(track=tr.id, angle=tr.angle, seen_t=time.time(), dist=tr.dist,
+                           where=direction_words(self._bearing(tr)), name=tr.name or rec.get('name'))
+                return rec
+        pid = f"p{len(cp['people']) + 1}"
+        rec = {'id': pid, 'track': tr.id, 'name': tr.name, 'angle': tr.angle, 'dist': tr.dist, 't': round(time.time()),
+               'seen_t': time.time(), 'where': direction_words(self._bearing(tr)), 'status': 'seen',
+               'status_text': 'seen', 'pose': self._pose()}
+        cp['people'][pid] = rec
+        d = f", about {round(tr.dist, 1)} m" if tr.dist else ''
+        self.crisis_report(f"Person found {rec['where']}{d}" + (f" ({tr.name})" if tr.name else ''), 'person')
+        return rec
+
+    def _set_pstatus(self, rec, status, text):
+        rec['status'], rec['status_text'], rec['status_t'] = status, text, round(time.time())
+
+    def crisis_hear(self, text, who='visitor'):
+        """Someone answered in crisis mode. Returns what to say, or None (then the brain answers as usual)."""
+        st = self._st()
+        if who != 'visitor' or st is None or st.mode != 'crisis':
+            return None
+        cp = self.crisis_plan
+        kind = crisis_reply_kind(text)
+        rec = cp['people'].get(cp['current']) if cp['current'] else None
+        if rec is None:
+            people = self.perception.people() if self.perception is not None else []
+            if people:
+                tr = min(people, key=lambda t: t.dist or 9)
+                self.target = tr.id
+                rec = self._cperson(tr)
+                cp['current'] = rec['id']
+        if kind is None:
+            return None
+        if rec is None:
+            rec = {'id': f"p{len(cp['people']) + 1}", 'track': None, 'name': None, 'angle': 0.0, 'dist': None,
+                   't': round(time.time()), 'seen_t': time.time(), 'where': 'near me (heard, not seen)',
+                   'status': 'seen', 'status_text': 'heard', 'pose': self._pose()}
+            cp['people'][rec['id']] = rec
+            cp['current'] = rec['id']
+        rec['said'] = str(text)[:120]
+        where = rec['where'] + (f", {round(rec['dist'], 1)} m" if rec.get('dist') else '')
+        if kind == 'hurt':
+            self._set_pstatus(rec, 'hurt', 'needs help: ' + str(text)[:60])
+            self.crisis_report(f"HURT / needs help {where}: \"{str(text)[:80]}\"", 'crisis')
+            cp['calm_t'] = time.time()
+            return CRISIS_HURT
+        if kind == 'others':
+            self.crisis_report(f"Person {where} says someone else is still there: \"{str(text)[:80]}\"", 'crisis')
+            rec['others'] = str(text)[:120]
+            if rec['status'] in ('seen', 'asked'):
+                self._set_pstatus(rec, 'asked', 'told me about others')
+            return CRISIS_OTHERS + " " + CRISIS_ASK_AGAIN.split('. ')[0] + ". Are you all right yourself?"
+        if kind == 'knows':
+            self._set_pstatus(rec, 'knows_way', 'knows the way out: left them')
+            self.crisis_report(f"Person {where} knows the way out: left them", 'person')
+            self._done_with(rec)
+            return random.choice(CRISIS_KNOWS)
+        # ok: guide them to the exit (or tell them the way)
+        self._set_pstatus(rec, 'ok', 'all right')
+        return self._offer_guide(rec)
+
+    def _offer_guide(self, rec):
+        cp = self.crisis_plan
+        cc = self._crisis_cfg()
+        place = None
+        try:
+            place = self.exit_place()
+        except Exception:
+            place = None
+        if place is None:
+            self._set_pstatus(rec, 'told_way', 'told to use the nearest exit (no exit place on the map)')
+            self._done_with(rec)
+            return CRISIS_NO_EXIT
+        ok, why = self.motion_ok()
+        manual = cp['decision'] == 'manual'
+        if cc.get('guide') and ok and not manual and self.nav is not None:
+            started, msg, _ = self.nav.go(place, level=max(1, min(4, int(self.cfg().get('max_speed', 4)))))
+            if started:
+                cp['guiding'] = {'place': place['name'], 'person': rec['id'], 't': time.time()}
+                cp['guide_t'] = time.time()
+                self.nav_mine = True
+                self._set_pstatus(rec, 'guiding', f"guiding to the {place['name']}")
+                self.crisis_report(f"Guiding a person to the {place['name']}", 'person')
+                return CRISIS_GUIDE.format(place=place['name'])
+        how = ''
+        try:
+            how = self.nav.describe(place) if self.nav is not None else ''
+        except Exception:
+            how = ''
+        self._set_pstatus(rec, 'told_way', f"told the way to the {place['name']}")
+        self._done_with(rec)
+        return CRISIS_GUIDE_NO_DRIVE.format(place=place['name'], how=how)
+
+    def _done_with(self, rec):
+        """This person is looked after: don't ask them again; look for others."""
+        cp = self.crisis_plan
+        rec['done'] = True
+        cp['current'] = None
+        cp['asks'] = 0
+        self.recent.append((time.time(), rec['angle'] % 360))
+        self.target = None
+        self._crisis['sweep_t'] = time.time() + 3              # turn away from them in a moment
+
+    def _stop_crisis_guiding(self, why):
+        cp = self.crisis_plan
+        g = cp.get('guiding')
+        if g and self.nav is not None and self.nav.active:
+            self.nav.cancel(why, quiet=True)
+        cp['guiding'] = None
+        self.nav_mine = False
+
+    def _tick_crisis_guiding(self, people, c):
+        cp = self.crisis_plan
+        g = cp['guiding']
+        rec = cp['people'].get(g['person'])
+        self._look(0, None, 80)
+        nav = self.nav
+        if nav is not None and nav.active:
+            if time.time() - cp['guide_t'] > 15 and not self._busy_talking():
+                cp['guide_t'] = time.time()
+                self._say(random.choice(["Please stay close behind me.", "We are nearly there. You are doing well.",
+                                         "Keep following me, calmly."]))
+            return
+        status = (nav.state.get('status') if nav is not None else 'error')
+        cp['guiding'] = None
+        self.nav_mine = False
+        if status == 'arrived':
+            if rec:
+                self._set_pstatus(rec, 'guided', f"guided to the {g['place']}")
+                self._done_with(rec)
+            self.crisis_report(f"Brought a person to the {g['place']}", 'person')
+            self._say(CRISIS_ARRIVED.format(place=g['place']))
+        else:
+            if rec:
+                self._set_pstatus(rec, 'told_way', f"guiding stopped ({status}): told the way")
+                self._done_with(rec)
+            self.crisis_report(f"Guiding to the {g['place']} stopped ({status})", 'crisis')
+            self._say(f"I cannot go further. Please go to the {g['place']} calmly and follow the exit signs.")
+
     def _tick_crisis(self, people, c):
         now = time.time()
-        st = self._st()
+        cp = self.crisis_plan
+        cc = self._crisis_cfg()
         if self.state != 'crisis':
             self.stop_moving()
-            self._set('crisis', 'looking for people to help')
+            self._set('crisis', 'crisis: asking the operator how to proceed' if cc.get('ask_operator') else
+                      'crisis: looking for people')
+            self.crisis_plan = cp = self._new_plan()
             self._crisis['call_t'] = now
+            if cc.get('ask_operator'):
+                cp.update(phase='ask', asked_t=now)
+                self._plog('Asking the operator how to proceed (' + str(cc.get('wait_s', 45)) + ' s)')
+                self.crisis_report('Crisis: how should Brightly proceed? Choose on the console (Crisis card).', 'crisis')
+                cp['said_ask'] = False
+            else:
+                self.crisis_decide('search', by='settings')
+        if cp['phase'] == 'ask':
+            if not cp.get('said_ask') and not self._busy_talking():
+                cp['said_ask'] = True
+                self._say(CRISIS_ASK_LINE)
+            if now - cp['asked_t'] >= float(cc.get('wait_s', 45)):
+                self.crisis_decide('search', by='timeout')
+        if cp['guiding']:
+            return self._tick_crisis_guiding(people, c)
+        decision = cp['decision'] or 'stay'               # while waiting for the operator: stay, calm, report
         cr = self._crisis
+        # the person it is talking to, or the nearest one it hasn't helped yet
         tr = self._track()
-        if tr is None and people:
-            tr = min(people, key=lambda t: t.dist or 9)
-            self.target = tr.id
         if tr is not None:
+            rec = self._cperson(tr)
+            if rec.get('done') and rec['status'] != 'hurt':
+                tr = None
+        if tr is None:
+            fresh = []
+            for t in people:
+                rec = self._cperson(t)
+                if not rec.get('done') or rec['status'] == 'hurt':
+                    fresh.append((t, rec))
+            if fresh:
+                tr, rec = min(fresh, key=lambda x: (x[1].get('done', False), x[0].dist or 9))
+                self.target = tr.id
+        if tr is not None:
+            rec = self._cperson(tr)
+            if cp['current'] != rec['id']:
+                cp['current'], cp['asks'], cp['q_t'] = rec['id'], 0, 0.0
             self._look_at(tr, speed=200)
             self._feel('caring', 1)
-            if tr.id not in cr['alerted']:
-                cr['alerted'].add(tr.id)
-                where = direction_words(self._bearing(tr))
-                self.alert(f"Person seen {where}, about {round(tr.dist, 1) if tr.dist else '?'} m"
-                           + (f" ({tr.name})" if tr.name else ''), 'person')
-                print(f"\n  [life] crisis: person {where} ({tr.name or 'unknown'})")
-                if not self._busy_talking() and now - cr['line_t'] > 6:
-                    cr['line_t'] = now
-                    self._say(CRISIS_FIRST[1].format(name=tr.name) if tr.name else CRISIS_FIRST[0])
-                    cr['idx'] = 0
-            elif now - cr['line_t'] > 22 and now - self.engaged_t > 10 and not self._busy_talking():
-                cr['line_t'] = now
-                self._say(CRISIS_LINES[cr['idx'] % len(CRISIS_LINES)])
-                cr['idx'] += 1
+            if decision == 'search' and not rec.get('done') and (tr.dist or 9) > 1.6:
+                self._follow(tr, dict(c, follow_cm=130)) if self._can_approach() else self.stop_moving()
+            else:
+                self.stop_moving()
+            if self._busy_talking():
+                return
+            if rec['status'] == 'hurt':                   # stay with them, calm lines now and then
+                if now - cp['calm_t'] > 25:
+                    cp['calm_t'] = now
+                    self._say(CRISIS_LINES[cr['idx'] % len(CRISIS_LINES)])
+                    cr['idx'] += 1
+                return
+            if rec['status'] in ('seen', 'asked') and now - self.heard_t > 4:
+                if cp['asks'] == 0 or (now - cp['q_t'] > 15 and cp['asks'] < 3):
+                    cp['asks'] += 1
+                    cp['q_t'] = now
+                    if cp['asks'] == 1:
+                        self._say(CRISIS_ASK[1].format(name=rec['name']) if rec.get('name') else CRISIS_ASK[0])
+                    elif cp['asks'] == 2:
+                        self._say(CRISIS_ASK_AGAIN)
+                    else:
+                        self._set_pstatus(rec, 'no_answer', 'does not answer (may be hurt)')
+                        self.crisis_report(f"Person {rec['where']} does not answer: may be hurt or unconscious", 'crisis')
+                        cp['calm_t'] = now
+                        rec['status'] = 'hurt'
+                        rec['status_text'] = 'does not answer (may be hurt)'
+                    if rec['status'] == 'seen':
+                        self._set_pstatus(rec, 'asked', 'asked if they are all right')
             return
-        # nobody: look around (faster than in standby), call out now and then
+        # nobody (new): look around faster than in standby, call out now and then
         self.target = None
+        self.stop_moving()
         sweep = [-90, -45, 0, 45, 90, 45, 0, -45]
         rig = self.rig()
         pl = rig.limits()[0] if rig is not None and hasattr(rig, 'limits') else 90
@@ -741,17 +1123,33 @@ class Life:
             cr['sweep_t'] = now
             cr['sweep_i'] += 1
             self._look(sweep[cr['sweep_i'] % len(sweep)] * pl / 90, (rig.level() + 18) if rig is not None and hasattr(rig, 'level') else None, 90)
+        st = self._st()
         if (st is None or st.s.get('crisis_scan', True)) and now - cr['call_t'] > 60 and not self._busy_talking():
             cr['call_t'] = now
             self._say(CRISIS_CALL)
         ok, _ = self.motion_ok()
-        if (ok and c.get('auto_move') and c.get('look_behind') and now - self.last_person_t > 20
+        if (decision == 'search' and ok and c.get('auto_move') and now - self.last_person_t > 20
                 and now - self.last_behind_t > 45 and not self.body_busy and self.nav is not None):
             self.last_behind_t = now
             self._turn_body_async(180, back_after=4.0)
 
+    def _can_approach(self):
+        """Crisis 'search': drive closer to a person (needs Moves by itself; never while the operator drives)."""
+        c = self.cfg()
+        if not c.get('auto_move') or time.time() < self.paused_until:
+            return False
+        ok, _ = self.motion_ok()
+        return ok
+
     # ---------- endings ----------
+    def _customer_end(self, why):
+        try:
+            self.on_customer_end(why)
+        except Exception as e:
+            print(f"  [life] {e}")
+
     def _not_interested(self, speak=True, why='no interest'):
+        self._customer_end(why)
         self._remember_person(self._track())
         if self.target_last and self._track() is None:
             self.recent.append((time.time(), self.target_last['angle'] % 360))
@@ -764,6 +1162,7 @@ class Life:
         self._go_back(why) if self._should_go_back() else self._set('idle', f'{why}: watching again')
 
     def _end_conversation(self, why, speak=False):
+        self._customer_end(why)
         self._remember_person(self._track())
         if self.target_last and self._track() is None:
             self.recent.append((time.time(), self.target_last['angle'] % 360))
@@ -805,10 +1204,12 @@ class Life:
             return False
         return rig.look(pan=pan, tilt=tilt, speed=speed)
 
-    def _look_at(self, tr, speed=200):
-        """Face contact: turn the head toward the person (part of the way each tick = smooth)."""
+    def _look_at(self, tr, speed=200, gain=None, dead=2.0, nod=True):
+        """Face contact: turn the head toward the person (part of the way each tick = smooth).
+        While it talks, a small nod is added on top (so nodding never pulls the head off their face)."""
         rig = self.rig()
         c = self.cfg()
+        gain = HEAD_GAIN if gain is None else gain
         b = self._bearing(tr)
         gx = _clamp(b / 60.0, -1, 1)
         gy = _clamp(tr.elev / 25.0, -1, 1)
@@ -818,9 +1219,11 @@ class Life:
         want_pan = b
         # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it
         want_tilt = rig.level() + tr.elev - FACE_HIGH * float(c.get('vfov', 48))
+        if nod and time.time() - self._nod_start < 0.35:
+            want_tilt += NOD_DEG
         cur_pan, cur_tilt = rig.angle('pan'), rig.angle('tilt')
-        new_pan = cur_pan + HEAD_GAIN * (want_pan - cur_pan) if abs(want_pan - cur_pan) > 2.0 else None
-        new_tilt = cur_tilt + HEAD_GAIN * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > 2.0 else None
+        new_pan = cur_pan + gain * (want_pan - cur_pan) if abs(want_pan - cur_pan) > dead else None
+        new_tilt = cur_tilt + gain * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > dead else None
         if new_pan is not None or new_tilt is not None:
             rig.look(pan=new_pan, tilt=new_tilt, speed=speed)
 
@@ -832,11 +1235,9 @@ class Life:
         if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None:
             return
         now = time.time()
-        if self.is_talking() and now - self._nod_t > 1.3:
+        if self.is_talking() and now - self._nod_t > 1.6:
             self._nod_t = now
-            t = rig.angle('tilt')
-            rig.look(tilt=t + 6, speed=60)
-            threading.Timer(0.4, lambda: rig.look(tilt=t, speed=60)).start()
+            self._nod_start = now              # _look_at adds the nod to where the face is (no fight with face contact)
 
     def _heat_check(self):
         """The Pi's temperature, every 5 s. A Pi 4 is fine up to about 75 °C and slows itself down from 80 °C:
@@ -953,6 +1354,8 @@ class Life:
         rig = self.rig()
         if not last or rig is None or not getattr(rig, 'tracking_ok', False):
             return
+        if time.time() - last['t'] < 2.0:
+            return                     # a face can vanish for a moment (turned head, blur): keep looking where they were
         pl = rig.limits()[0] if hasattr(rig, 'limits') else 90
         b = _norm(self._where_now() - self._heading())          # where they probably went, seen from here
         self._look(_clamp(b, -pl, pl), None, 150)
@@ -1065,6 +1468,8 @@ class Life:
                 'enabled': bool(c.get('enabled')), 'auto_move': bool(c.get('auto_move')),
                 'temp_c': getattr(self, 'temp_c', None), 'heat': getattr(self, 'heat', 'ok'),
                 'paused_s': max(0, round(self.paused_until - time.time())), 'error': self.error,
+                'holding': self.hold_why if self.holding() else None,
+                'crisis': self.crisis_status() if self.state == 'crisis' or self.crisis_plan.get('phase') else None,
                 'log': list(self.log)[-12:],
                 'perception': self.perception.status() if self.perception is not None else None}
 

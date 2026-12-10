@@ -1,5 +1,8 @@
 /*
- * BRIGHTLY / ROVER-1 controller  v4.1  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * BRIGHTLY / ROVER-1 controller  v4.2  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * v4.2: the new sensors (each one optional: a sensor that is not plugged in is simply left out):
+ *       rear HC-SR04 (stops reversing), DHT22 temperature/humidity, MQ-135 smoke/gas, MPU6050 tilt/bump,
+ *       battery voltage divider, wheel encoders. Sent once a second as an "E" line.
  * v4.1: servo travel (W): if a servo turns less (or more) than it is told, the console scales its pulses.
  * v4.0: Mega only. New ultrasonic pins (KK's tidy wiring), the two camera servos run here (steady pulses,
  *       limits that protect the camera cable), wheel-speed command M for smooth following.
@@ -21,7 +24,13 @@
  *   W1900,1900;   servo travel: microseconds of pulse for 180 degrees, pan,tilt (1000-3000, normal 1900 =
  *                 0.5-2.4 ms). The middle (90 deg = 1.45 ms) never moves, so the front and the mark stay put.
  * Sent to the Pi:
- *   D <front> <left> <right>          distances in cm every 0.25 s (-1 = nothing in range / no sensor)
+ *   D <front> <left> <right> <rear>   distances in cm every 0.25 s (-1 = nothing in range / no sensor)
+ *   E temp=23.4 hum=51.0 gas=312 batmv=3105 ax=12 ay=-8 az=1003 bump=40 encl=120 encr=118
+ *                                     the other sensors once a second; only the ones that answer
+ *                                     (temp/hum: DHT22 deg C / %, gas: MQ-135 0-1023 (relative, not ppm),
+ *                                     batmv: millivolts AT PIN A0 (the Pi multiplies by the divider),
+ *                                     ax ay az: MPU6050 in milli-g, bump: biggest jolt in the last second,
+ *                                     encl encr: wheel encoder pulses since the start)
  *   SV pan=<deg> tilt=<deg> on=<0|1>  the camera servos got where they were sent
  *   OBSTACLE ...  it was driving forward and stopped because something is close
  *   BLOCKED ...   a forward command was refused because something is close
@@ -29,7 +38,8 @@
  *
  * SAFETY: motors stop by themselves if no character arrives for 0.8 s (the Pi sends K or M while moving),
  * and forward driving stops when something is closer than STOP_CM_FRONT (front sensor) or
- * STOP_CM_SIDE (left/right sensors). Reversing is not protected (no rear sensor).
+ * STOP_CM_SIDE (left/right sensors). Reversing stops when the rear sensor sees closer than STOP_CM_SIDE
+ * (only if a rear sensor is fitted: without one, reversing is not protected).
  *
  * WIRING
  *   L298N:  ENA -> D5 (PWM)  IN1 -> D6  IN2 -> D7   (left)     ENB -> D10 (PWM)  IN3 -> D8  IN4 -> D9  (right)
@@ -43,7 +53,14 @@
  *           TILT (upper one, camera up/down)                orange -> D31
  *           red + brown of BOTH -> their own 5-6 V supply (5 V buck converter or 4xAA), never the Mega's 5V.
  *           The supply's minus ALSO to a Mega GND (common ground, or the signal doesn't work).
- *   Free: D2, D13, A0 (battery divider later), A1.., D20/D21 (I2C), D24.. (see docs/PARTS_GUIDE.md).
+ *           REAR  (middle of the back, facing backward):  TRIG -> D24  ECHO -> D25   (optional)
+ *   NEW SENSORS (all optional, see docs/PARTS_GUIDE.md section 6-9)
+ *           DHT22 / AM2302 data -> D26 (+ -> 5V, - -> GND; a bare 4-pin sensor also needs 10k from data to 5V)
+ *           MQ-135 AO -> A1 (VCC -> 5V, GND -> GND; DO not used)
+ *           MPU6050 SDA -> D20, SCL -> D21 (VCC -> 5V, GND -> GND)
+ *           battery: battery + -> 100k -> A0 -> 33k -> GND (battery - joined to the Mega GND)
+ *           wheel encoders: left signal -> D18, right signal -> D19 (VCC -> 5V, GND -> GND)
+ *   Free: D2, D13.
  *
  * SERVOS: Y<pan centre>,<pan limit>,<pan dir>,<tilt mark>,<tilt dir>,<tilt range>,<speed>[,<start pan>,<start tilt>];
  *   pan centre : the servo angle (0-180) at which the camera looks straight to the front (normally 90)
@@ -62,8 +79,9 @@
 #endif
 
 #include <Servo.h>
+#include <Wire.h>
 
-#define VERSION "v4.1"
+#define VERSION "v4.2"
 
 // ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
@@ -82,8 +100,10 @@ const uint8_t TURN_PERCENT = 85;
 const unsigned long REVERSE_PAUSE_MS = 60;
 
 // ---------------- ultrasonic sensors ----------------
-const uint8_t US_TRIG[3] = {3, 22, 11};     // front (middle), left, right
-const uint8_t US_ECHO[3] = {4, 23, 12};
+const uint8_t US_N = 4;
+const uint8_t US_TRIG[US_N] = {3, 22, 11, 24};     // front (middle), left, right, rear (optional)
+const uint8_t US_ECHO[US_N] = {4, 23, 12, 25};
+const uint8_t US_REAR = 3;
 int STOP_CM_FRONT = 25;                     // stop / refuse forward if the front sees closer than this
 int STOP_CM_SIDE  = 15;                     // same for the corner sensors (Z command changes both)
 // SENSOR RANGE: anything farther than RANGE_CM counts as "clear" (-1). Normal 400 (about 4 m).
@@ -113,14 +133,34 @@ float panSpd = 180, tiltSpd = 180;
 bool servoMoving = false;
 unsigned long lastServoMs = 0;
 
+// ---------------- the other sensors (v4.2) ----------------
+const uint8_t PIN_DHT = 26;
+const uint8_t PIN_GAS = A1;
+const uint8_t PIN_BAT = A0;
+const uint8_t PIN_ENC_L = 18, PIN_ENC_R = 19;
+const uint8_t MPU_ADDR = 0x68;
+const unsigned long SENSOR_REPORT_MS = 1000;
+const unsigned long DHT_EVERY_MS = 2500;    // a DHT22 may be read every 2 s at most
+const unsigned long MPU_EVERY_MS = 20;
+const unsigned long ANALOG_EVERY_MS = 100;
+const unsigned long PRESENT_EVERY_MS = 5000; // look again for sensors that were not there
+bool dhtOk = false; uint8_t dhtFails = 0; int dhtT10 = 0, dhtH10 = 0;
+unsigned long lastDhtMs = 0;
+bool mpuOk = false; int accX = 0, accY = 0, accZ = 0, bumpMg = 0;
+unsigned long lastMpuMs = 0, lastMpuLookMs = 0;
+bool gasOk = false, batOk = false;
+float gasAvg = -1, batAvg = -1;
+unsigned long lastAnalogMs = 0, lastPresentMs = 0, lastSensorReportMs = 0;
+volatile unsigned long encL = 0, encR = 0;
+
 // ---------------- state ----------------
 char currentDir = 'S';                      // F B L R, M (wheel speeds) or S
 uint8_t speedLevel = 6;
 int wheelL = 0, wheelR = 0;                 // % while currentDir == 'M'
 unsigned long lastRxMs = 0;
 bool guardOn = true;
-int distCm[3] = {-1, -1, -1};
-uint8_t nearCount[3] = {0, 0, 0};           // readings in a row under the limit (2 needed: ignores one-off echoes)
+int distCm[US_N] = {-1, -1, -1, -1};
+uint8_t nearCount[US_N] = {0, 0, 0, 0};     // readings in a row under the limit (2 needed: ignores one-off echoes)
 uint8_t usNext = 0;
 unsigned long lastUsMs = 0, lastReportMs = 0;
 
@@ -175,19 +215,28 @@ bool forwardBlocked() {
   return guardOn && (isNear(0) || isNear(1) || isNear(2));
 }
 
+bool backwardBlocked() {                    // only with a rear sensor (without one it reads -1 = clear)
+  return guardOn && isNear(US_REAR);
+}
+
 bool movingForward() {
   return currentDir == 'F' || (currentDir == 'M' && wheelL + wheelR > 0);
+}
+
+bool movingBackward() {
+  return currentDir == 'B' || (currentDir == 'M' && wheelL + wheelR < 0);
 }
 
 void printDistances() {
   Serial.print(distCm[0]); Serial.print(' ');
   Serial.print(distCm[1]); Serial.print(' ');
-  Serial.println(distCm[2]);
+  Serial.print(distCm[2]); Serial.print(' ');
+  Serial.println(distCm[3]);
 }
 
 void printNearest() {
-  const char *names[3] = {"front", "left", "right"};
-  for (uint8_t i = 0; i < 3; i++) {
+  const char *names[US_N] = {"front", "left", "right", "rear"};
+  for (uint8_t i = 0; i < US_N; i++) {
     if (isNear(i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(distCm[i]); Serial.print(F("cm ")); }
   }
   Serial.println();
@@ -219,6 +268,11 @@ void applyWheels(int l, int r) {
     Serial.print(F("BLOCKED forward: ")); printNearest();
     return;
   }
+  if (l + r < 0 && backwardBlocked()) {
+    stopMotors();
+    Serial.print(F("BLOCKED backward: ")); printNearest();
+    return;
+  }
   bool flip = (currentDir == 'M' && ((wheelL > 0 && l < 0) || (wheelL < 0 && l > 0) ||
                                      (wheelR > 0 && r < 0) || (wheelR < 0 && r > 0)))
               || (currentDir != 'S' && currentDir != 'M');
@@ -246,11 +300,11 @@ void updateSensors() {
   if (now - lastUsMs >= US_GAP_MS) {
     lastUsMs = now;
     uint8_t i = usNext;
-    usNext = (usNext + 1) % 3;
+    usNext = (usNext + 1) % US_N;
     distCm[i] = readCm(i);
     if (distCm[i] > 0 && distCm[i] < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
     else nearCount[i] = 0;
-    if (movingForward() && forwardBlocked()) {
+    if ((movingForward() && forwardBlocked()) || (movingBackward() && backwardBlocked())) {
       stopMotors();
       Serial.print(F("OBSTACLE stopped: "));
       printNearest();
@@ -261,6 +315,172 @@ void updateSensors() {
     Serial.print(F("D "));
     printDistances();
   }
+}
+
+// ---------------- the other sensors (v4.2) ----------------
+// DHT22: read with interrupts ON (the servo pulses keep running); a bad read fails its checksum and is ignored.
+uint16_t dhtWait(uint8_t level, uint16_t maxUs) {     // how long the pin stays at level (0 = too long)
+  unsigned long t0 = micros();
+  while (digitalRead(PIN_DHT) == level) {
+    if (micros() - t0 > maxUs) return 0;
+  }
+  return (uint16_t)(micros() - t0) + 1;
+}
+
+bool dhtRead() {
+  uint8_t d[5] = {0, 0, 0, 0, 0};
+  pinMode(PIN_DHT, OUTPUT);
+  digitalWrite(PIN_DHT, LOW);
+  delayMicroseconds(1100);                  // start signal (DHT22: at least 1 ms)
+  pinMode(PIN_DHT, INPUT_PULLUP);
+  if (!dhtWait(HIGH, 120)) return false;    // the sensor answers: low 80 us, high 80 us
+  if (!dhtWait(LOW, 120)) return false;
+  if (!dhtWait(HIGH, 120)) return false;
+  for (uint8_t i = 0; i < 40; i++) {
+    if (!dhtWait(LOW, 100)) return false;   // 50 us low before each bit
+    uint16_t h = dhtWait(HIGH, 120);        // then high: ~27 us = 0, ~70 us = 1
+    if (!h) return false;
+    d[i / 8] <<= 1;
+    if (h > 45) d[i / 8] |= 1;
+  }
+  if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;
+  int h10 = ((int)d[0] << 8) | d[1];
+  int t10 = ((int)(d[2] & 0x7F) << 8) | d[3];
+  if (d[2] & 0x80) t10 = -t10;
+  if (h10 > 1000 || t10 < -400 || t10 > 850) return false;
+  dhtH10 = h10; dhtT10 = t10;
+  return true;
+}
+
+// Is anything connected to this analog pin? A loose pin with the pull-up on reads 1023 at once;
+// the battery divider or the MQ-135 hold it lower. Then the pull-up goes off again.
+bool analogPresent(uint8_t pin) {
+  pinMode(pin, INPUT_PULLUP);
+  analogRead(pin);
+  int up = analogRead(pin);
+  pinMode(pin, INPUT);
+  analogRead(pin);
+  return up < 1000;
+}
+
+bool mpuWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(reg); Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+bool mpuLook() {                            // is an MPU6050 there? wake it up, +-2 g
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x75);                         // WHO_AM_I
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(MPU_ADDR, (uint8_t)1) != 1) return false;
+  uint8_t who = Wire.read();
+  if (who == 0x00 || who == 0xFF) return false;
+  return mpuWrite(0x6B, 0x00) && mpuWrite(0x1C, 0x00);
+}
+
+bool mpuRead() {
+  Wire.beginTransmission(MPU_ADDR);
+  Wire.write(0x3B);                         // ACCEL_XOUT_H
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(MPU_ADDR, (uint8_t)6) != 6) return false;
+  int16_t raw[3];
+  for (uint8_t i = 0; i < 3; i++) { uint8_t hi = Wire.read(); uint8_t lo = Wire.read(); raw[i] = (int16_t)((hi << 8) | lo); }
+  accX = (int)((long)raw[0] * 1000 / 16384);   // 16384 = 1 g at +-2 g
+  accY = (int)((long)raw[1] * 1000 / 16384);
+  accZ = (int)((long)raw[2] * 1000 / 16384);
+  long m2 = (long)accX * accX + (long)accY * accY + (long)accZ * accZ;
+  int jolt = (int)(sqrt((float)m2) - 1000);     // 0 when only gravity pulls
+  if (jolt < 0) jolt = -jolt;
+  if (jolt > bumpMg) bumpMg = jolt;
+  return true;
+}
+
+void reportSensors();
+
+void encLeftIsr()  { encL++; }
+void encRightIsr() { encR++; }
+
+void sensorsSetup() {
+  pinMode(PIN_DHT, INPUT_PULLUP);
+  pinMode(PIN_ENC_L, INPUT_PULLUP);
+  pinMode(PIN_ENC_R, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_L), encLeftIsr, RISING);
+  attachInterrupt(digitalPinToInterrupt(PIN_ENC_R), encRightIsr, RISING);
+  Wire.begin();
+  Wire.setClock(100000);
+#if defined(WIRE_HAS_TIMEOUT)
+  Wire.setWireTimeout(3000, true);          // a loose I2C wire can never freeze the motors' Arduino
+#endif
+  mpuOk = mpuLook();
+  gasOk = analogPresent(PIN_GAS);
+  batOk = analogPresent(PIN_BAT);
+  lastDhtMs = millis() - DHT_EVERY_MS + 1500;   // the DHT22 needs a second after power-on
+}
+
+void sensorsTick() {
+  unsigned long now = millis();
+  if (now - lastPresentMs >= PRESENT_EVERY_MS) {   // plugged in (or out) while running
+    lastPresentMs = now;
+    gasOk = analogPresent(PIN_GAS);
+    batOk = analogPresent(PIN_BAT);
+    if (!gasOk) gasAvg = -1;
+    if (!batOk) batAvg = -1;
+    if (!mpuOk && now - lastMpuLookMs >= PRESENT_EVERY_MS) { lastMpuLookMs = now; mpuOk = mpuLook(); }
+  }
+  if (now - lastAnalogMs >= ANALOG_EVERY_MS) {
+    lastAnalogMs = now;
+    if (gasOk) { int g = analogRead(PIN_GAS); gasAvg = gasAvg < 0 ? g : gasAvg * 0.8 + g * 0.2; }
+    if (batOk) { analogRead(PIN_BAT); int b = analogRead(PIN_BAT); batAvg = batAvg < 0 ? b : batAvg * 0.9 + b * 0.1; }
+  }
+  if (mpuOk && now - lastMpuMs >= MPU_EVERY_MS) {
+    lastMpuMs = now;
+    if (!mpuRead()) { mpuOk = false; lastMpuLookMs = now; }
+  }
+  if (now - lastDhtMs >= (dhtOk || dhtFails < 3 ? DHT_EVERY_MS : 10000UL)) {   // missing: try every 10 s
+    lastDhtMs = now;
+    if (dhtRead()) { dhtOk = true; dhtFails = 0; }
+    else if (dhtFails < 250 && ++dhtFails >= 3) dhtOk = false;
+    lastUsMs = millis();                    // the next ultrasonic reading waits its turn
+  }
+  if (now - lastSensorReportMs >= SENSOR_REPORT_MS) {
+    lastSensorReportMs = now;
+    reportSensors();
+  }
+}
+
+void printTenths(int v10) {
+  if (v10 < 0) { Serial.print('-'); v10 = -v10; }
+  Serial.print(v10 / 10); Serial.print('.'); Serial.print(v10 % 10);
+}
+
+void reportSensors() {
+  noInterrupts();
+  unsigned long l = encL, r = encR;
+  interrupts();
+  Serial.print('E');
+  if (dhtOk) { Serial.print(F(" temp=")); printTenths(dhtT10); Serial.print(F(" hum=")); printTenths(dhtH10); }
+  if (gasOk && gasAvg >= 0) { Serial.print(F(" gas=")); Serial.print((int)(gasAvg + 0.5)); }
+  if (batOk && batAvg >= 0) { Serial.print(F(" batmv=")); Serial.print((long)(batAvg * 5000.0 / 1023.0 + 0.5)); }
+  if (mpuOk) {
+    Serial.print(F(" ax=")); Serial.print(accX); Serial.print(F(" ay=")); Serial.print(accY);
+    Serial.print(F(" az=")); Serial.print(accZ); Serial.print(F(" bump=")); Serial.print(bumpMg);
+    bumpMg = 0;
+  }
+  if (l || r) { Serial.print(F(" encl=")); Serial.print(l); Serial.print(F(" encr=")); Serial.print(r); }
+  Serial.println();
+}
+
+void printSensorList() {
+  Serial.print(F(" sensors="));
+  bool any = false;
+  if (distCm[US_REAR] > 0) { Serial.print(F("rear,")); any = true; }
+  if (dhtOk) { Serial.print(F("dht22,")); any = true; }
+  if (gasOk) { Serial.print(F("mq135,")); any = true; }
+  if (batOk) { Serial.print(F("battery,")); any = true; }
+  if (mpuOk) { Serial.print(F("mpu6050,")); any = true; }
+  if (encL || encR) { Serial.print(F("encoders,")); any = true; }
+  if (!any) Serial.print(F("none"));
 }
 
 // ---------------- camera servos ----------------
@@ -356,7 +576,10 @@ void printPins() {
   Serial.print(F(" US front=")); Serial.print(US_TRIG[0]); Serial.print('/'); Serial.print(US_ECHO[0]);
   Serial.print(F(" left=")); Serial.print(US_TRIG[1]); Serial.print('/'); Serial.print(US_ECHO[1]);
   Serial.print(F(" right=")); Serial.print(US_TRIG[2]); Serial.print('/'); Serial.print(US_ECHO[2]);
-  Serial.print(F(" SERVO pan=")); Serial.print(PIN_PAN); Serial.print(F(" tilt=")); Serial.println(PIN_TILT);
+  Serial.print(F(" rear=")); Serial.print(US_TRIG[3]); Serial.print('/'); Serial.print(US_ECHO[3]);
+  Serial.print(F(" SERVO pan=")); Serial.print(PIN_PAN); Serial.print(F(" tilt=")); Serial.print(PIN_TILT);
+  Serial.print(F(" DHT=")); Serial.print(PIN_DHT); Serial.print(F(" GAS=A1 BAT=A0 I2C=20/21 ENC=18/19"));
+  Serial.println();
 }
 
 void printLimits() {
@@ -371,6 +594,7 @@ void printStatus() {
   Serial.print(F(" pwm=")); Serial.print(levelToPwm(speedLevel));
   Serial.print(F(" guard=")); Serial.print(guardOn ? F("on") : F("off"));
   Serial.print(' '); printServos();
+  printSensorList();
   Serial.print(F(" dist=")); printDistances();
   printPins();
 }
@@ -434,7 +658,7 @@ void runCommand() {
         cmdError(F("needs 3 numbers 1-400, e.g. Z25,15,400;")); return;
       }
       STOP_CM_FRONT = v[0]; STOP_CM_SIDE = v[1]; RANGE_CM = v[2];
-      for (uint8_t i = 0; i < 3; i++) nearCount[i] = 0;
+      for (uint8_t i = 0; i < US_N; i++) nearCount[i] = 0;
       Serial.print(F("OK limits ")); printLimits();
       return;
     case 'M':
@@ -545,7 +769,11 @@ void handleChar(char c) {
       if (forwardBlocked()) { stopMotors(); Serial.print(F("BLOCKED forward: ")); printNearest(); break; }
       applyDirection(c); Serial.println(F("OK F"));
       break;
-    case 'B': case 'L': case 'R':
+    case 'B':
+      if (backwardBlocked()) { stopMotors(); Serial.print(F("BLOCKED backward: ")); printNearest(); break; }
+      applyDirection(c); Serial.println(F("OK B"));
+      break;
+    case 'L': case 'R':
       applyDirection(c); Serial.print(F("OK ")); Serial.println(c);
       break;
     case 'S': stopMotors(); Serial.println(F("OK S")); break;
@@ -562,13 +790,15 @@ void handleChar(char c) {
 void setup() {
   pinMode(PIN_ENA, OUTPUT); pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
   pinMode(PIN_ENB, OUTPUT); pinMode(PIN_IN3, OUTPUT); pinMode(PIN_IN4, OUTPUT);
-  for (uint8_t i = 0; i < 3; i++) { pinMode(US_TRIG[i], OUTPUT); digitalWrite(US_TRIG[i], LOW); pinMode(US_ECHO[i], INPUT); }
+  for (uint8_t i = 0; i < US_N; i++) { pinMode(US_TRIG[i], OUTPUT); digitalWrite(US_TRIG[i], LOW); pinMode(US_ECHO[i], INPUT); }
+  pinMode(US_ECHO[US_REAR], INPUT_PULLUP);  // no rear sensor plugged in: the pin stays high = "nothing near"
   stopMotors();
   Serial.begin(9600);
   lastRxMs = millis();
   Serial.print(F("READY rover_motor " VERSION " mega range=")); Serial.print(RANGE_CM);
-  Serial.println(F("cm (F B L R S 1-9 K ? T + - X Z M Y P U)"));
+  Serial.println(F("cm (F B L R S 1-9 K ? T + - X Z M Y P U W)"));
   printPins();
+  sensorsSetup();
 }
 
 void loop() {
@@ -579,5 +809,6 @@ void loop() {
     Serial.println(F("WATCHDOG stop (no command from Pi)"));
   }
   updateSensors();
+  sensorsTick();
   servoTick();
 }

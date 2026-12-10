@@ -10,4 +10,6 @@ if [ "$1" = "--help" ]; then
   exit 0
 fi
 [ -n "$W" ] && echo "$*" > "$W/whisper_args.txt"
+# like a multilingual model with "-l auto": say which language it heard ($W/say_lang.txt, default en)
+case " $* " in *" -l auto "*) echo "whisper_full_with_state: auto-detected language: $(cat "$W/say_lang.txt" 2>/dev/null || echo en) (p = 0.93)" >&2;; esac
 sleep 0.3; cat "${FAKE_SAY_FILE:-/dev/null}" 2>/dev/null || echo "what is your name"

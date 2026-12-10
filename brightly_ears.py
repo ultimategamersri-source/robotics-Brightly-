@@ -73,7 +73,45 @@ def _find_whisper():
 WHISPER_BIN, WHISPER_MODEL = _find_whisper()
 
 
+def _find_multi():
+    """A MULTILINGUAL model (any language; the .en models only know English). WHISPER_MODEL_MULTI, else in
+    ~/whisper.cpp/models: base (best for Indian languages on a Pi 4), then tiny, then the quantised ones."""
+    home = os.path.expanduser('~/whisper.cpp')
+    models = [os.environ.get('WHISPER_MODEL_MULTI', '')]
+    if WHISPER_MODEL and '.en' not in os.path.basename(WHISPER_MODEL):
+        models.append(WHISPER_MODEL)
+    for name in ('base', 'base-q5_1', 'base-q8_0', 'tiny', 'tiny-q5_1', 'tiny-q8_0', 'small-q5_1', 'small'):
+        models.append(f'{home}/models/ggml-{name}.bin')
+    return next((m for m in models if m and os.path.isfile(m) and os.path.getsize(m) > 1_000_000), None)
+
+
+WHISPER_MODEL_MULTI = _find_multi()
+
+
+def language_setting():
+    try:
+        import brightly_state
+        return (brightly_state.get_state().s.get('language') or {}).get('hear', 'auto') or 'auto'
+    except Exception:
+        return os.environ.get('WHISPER_LANG', 'en')
+
+
+def model_for(hear):
+    """(model path, whisper -l value, note) for Settings > Language > hear ('en', 'auto' or a code)."""
+    if hear == 'en' or not WHISPER_MODEL_MULTI:
+        note = None if hear == 'en' else ('only English: no multilingual whisper model yet (Settings > Language '
+                                          'shows the download block)')
+        return WHISPER_MODEL, 'en', note
+    return WHISPER_MODEL_MULTI, hear, None
+
+
 def whisper_status():
+    hear = language_setting()
+    if WHISPER_BIN and WHISPER_MODEL and hear != 'en':
+        m, l, note = model_for(hear)
+        if note:
+            return f'ok ({os.path.basename(m)}, {note})'
+        return f'ok ({os.path.basename(m)}, language: {"any" if l == "auto" else l})'
     if not WHISPER_BIN:
         return 'whisper.cpp program not found (build it in ~/whisper.cpp, or set WHISPER_BIN)'
     if not WHISPER_MODEL:
@@ -134,15 +172,47 @@ def whisper_args(seconds):
 LAST_STT = {}                  # the last transcription: seconds of sound, seconds taken, options (for Health)
 
 
-def transcribe(wav_path, timeout=60):
-    """Return (text, seconds_taken, error). text is '' if nothing was understood."""
+_DETECTED = re.compile(r"auto-detected language:\s*([a-z]{2,3})\s*\(p\s*=\s*([0-9.]+)\)")
+
+
+def loudness_db(wav_path):
+    """How loud the speech was: dB below full scale of the loudest 0.3 s (about -12 = shouting into it, -30 = normal
+    talk a metre away, -45 = quiet). None if unreadable."""
+    try:
+        with wave.open(wav_path, 'rb') as w:
+            if w.getsampwidth() != 2:
+                return None
+            rate, n = w.getframerate() or RATE, w.getnframes()
+            data = array.array('h', w.readframes(min(n, rate * 20)))
+            ch = w.getnchannels() or 1
+        if ch > 1:
+            data = data[::ch]
+        step = max(1, int(rate * 0.3))
+        best = 0.0
+        for i in range(0, max(1, len(data) - step + 1), max(1, step // 2)):
+            part = data[i:i + step]
+            if part:
+                rms = math.sqrt(sum(x * x for x in part[::4]) / max(1, len(part[::4])))
+                best = max(best, rms)
+        return round(20 * math.log10(best / 32768.0), 1) if best > 0 else -90.0
+    except Exception:
+        return None
+
+
+def transcribe(wav_path, timeout=60, hear=None):
+    """Return (text, seconds_taken, error). text is '' if nothing was understood.
+    LAST_STT then also says the language ('lang') whisper heard and how loud it was ('loud_db')."""
     if not WHISPER_BIN or not WHISPER_MODEL:
         return '', 0.0, whisper_status()
     t0 = time.time()
     dur = _wav_seconds(wav_path)
     fast = whisper_args(dur)
-    base = [WHISPER_BIN, '-m', WHISPER_MODEL, '-f', wav_path, '-l', 'en', '-nt', '-np',
-            '-t', str(min(4, os.cpu_count() or 4)), '--prompt', WHISPER_PROMPT]
+    hear = hear or language_setting()
+    model, lang, _ = model_for(hear)
+    # The English word list helps English; with other languages it would push whisper to English
+    prompt = WHISPER_PROMPT if lang == 'en' else 'Rover, Brightly.'
+    base = [WHISPER_BIN, '-m', model, '-f', wav_path, '-l', lang, '-nt', '-np',
+            '-t', str(min(4, os.cpu_count() or 4)), '--prompt', prompt]
     try:
         r = subprocess.run(base + fast, capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0 and fast:        # an option this build doesn't like: once more the plain way
@@ -158,8 +228,12 @@ def transcribe(wav_path, timeout=60):
     text = ' '.join(r.stdout.split())
     text = re.sub(r'\[[^\]]*\]|\([^)]*\)', '', text).strip()   # [BLANK_AUDIO], (wind), ...
     took = time.time() - t0
+    m = _DETECTED.search(r.stderr or '')
+    heard = m.group(1) if m else (lang if lang != 'auto' else None)
     LAST_STT.update({'t': time.time(), 'audio_s': round(dur, 1), 'took_s': round(took, 2),
-                     'fast': ' '.join(fast) or 'off', 'model': os.path.basename(WHISPER_MODEL)})
+                     'fast': ' '.join(fast) or 'off', 'model': os.path.basename(model),
+                     'lang': heard, 'lang_p': float(m.group(2)) if m else None, 'loud_db': loudness_db(wav_path),
+                     'text': text[:200]})
     return text, took, None
 
 
@@ -169,6 +243,17 @@ def write_wav(path, pcm_bytes, rate=RATE):
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(pcm_bytes)
+
+
+OVERHEARD = []                 # fn(text, to_me, source): sentences not meant for the robot (the brain's social sense)
+
+
+def overheard(text, source='tablet'):
+    for fn in list(OVERHEARD):
+        try:
+            fn(text, False, source)
+        except Exception as e:
+            print(f"  [ears] overheard hook: {e}", flush=True)
 
 
 def strip_wake_word(text):
@@ -333,6 +418,7 @@ class Ears:
         self.last_heard = {'t': time.time(), 'text': text, 'command': command, 'took_s': round(took, 1)}
         if command is None:
             print(f"  [ears] heard (no wake word, ignored): {text}", flush=True)
+            overheard(text, 'ears')
             return
         print(f"\n  [ears] heard: {text}  ->  {command}   ({took:.1f}s)", flush=True)
         try:

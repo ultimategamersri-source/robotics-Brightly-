@@ -579,3 +579,43 @@ details.more summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .headsliders label{display:flex;flex-direction:column;gap:4px}
 .headsliders label b{font-weight:600;color:var(--accent)}
 .headsliders input[type=range]{width:100%}
+
+/* session 11: crisis plan, the room now, the school chatbot, Data tab */
+.crisiscard{border:2px solid var(--bad);background:color-mix(in srgb,var(--bad) 7%,var(--card));margin-bottom:var(--gap)}
+.crisiscard h2 svg{color:var(--bad)}
+.crq{margin:10px 0 8px;font-size:15px}
+.crgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:6px 22px;margin-top:6px}
+.crgrid h3{margin:10px 0 0}
+.banner.crisis button{background:#fff;color:#7f1d3a;border-color:#fff}
+.banner.crisis button.primary{background:#fde68a;color:#3b1d00;border-color:#fde68a}
+.tag.ok{border-color:var(--ok);color:var(--ok)}.tag.warn{border-color:var(--warn);color:var(--warn)}.tag.bad{border-color:var(--bad);color:var(--bad)}
+.pav{width:34px;height:34px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:var(--s1);background:color-mix(in srgb,var(--s1) 14%,transparent)}
+.pav svg{width:16px;height:16px}.pav.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 14%,transparent)}.pav.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.plist .grow{min-width:0;flex:1}
+.plist li .tag{flex:none;font-size:11.5px}
+.roomline{margin:8px 0 0;font-size:14.5px}
+.roomcard .plist{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
+.botcard .field.col1 .row{display:flex;gap:8px;margin-top:4px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:var(--gap);margin-top:var(--gap)}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:2px;min-width:0}
+.tile>small{font-size:13px;font-weight:600;color:var(--muted)}
+.tile>b{font-size:28px;line-height:1.2;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile>b .u{font-size:15px;font-weight:600;color:var(--muted);margin-left:2px}
+.tile .sub,.tile .where{font-weight:400;font-size:12.5px;color:var(--muted);display:flex;gap:5px;align-items:center}
+.tile .sub svg{width:14px;height:14px}
+.tile.bad{border-color:var(--bad)}.tile.bad .sub{color:var(--bad);font-weight:600}
+.tile.warn{border-color:var(--warn)}.tile.warn .sub{color:var(--warn);font-weight:600}
+.tile.missing{box-shadow:none;background:var(--bg2)}
+.datahead{margin-top:20px}
+.chartgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:var(--gap);margin-top:12px}
+.chartgrid>.hint{grid-column:1/-1}
+.chartcard h3{margin:0;font-size:14px}
+.datarow{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--gap);margin-top:var(--gap)}
+#datasensors{grid-template-columns:1fr}
+#datasensors small{color:var(--muted);font-size:12.5px}
+#datasensors .grow{flex:1;min-width:0}
+details.numbers.card{margin-top:var(--gap);padding:14px 18px}
+.numtable td,.numtable th{white-space:nowrap}
+#datatable{overflow-x:auto}
+#set-guides .docbtns{flex-direction:row;flex-wrap:wrap}
+#set-guides .doc{margin-top:14px;max-height:70vh;overflow:auto}
