@@ -144,11 +144,16 @@ async function until(fn, ms = 8000) { const end = Date.now() + ms; while (Date.n
   check('handover: after Done the robot answers again', !!(await post('instruct', { text: 'tell me a joke', source: 'tablet' })).reply);
 
   // 7 conversations + who said what for the AI
+  // session 11 (KK): the customer and the operator are on separate tracks
+  const lastPrompt = () => (fs.existsSync(W + '/last_prompt.txt') ? fs.readFileSync(W + '/last_prompt.txt', 'utf8') : '');
   await post('instruct', { text: 'please greet the visitor', source: 'portal text' });
   await post('instruct', { text: 'tell me a joke', source: 'tablet' });
-  const prompt = fs.existsSync(W + '/last_prompt.txt') ? fs.readFileSync(W + '/last_prompt.txt', 'utf8') : '';
-  check('AI context: rules about who is talking', prompt.includes('Who is talking'));
-  check('AI context: operator and visitor labelled', prompt.includes('[Operator] please greet the visitor') && prompt.includes('[Customer] tell me a joke'));
+  let prompt = lastPrompt();
+  check('AI context (customer): only their own conversation, no operator lines', prompt.includes('ONLY between you and this customer') && prompt.includes('[Customer] tell me a joke') && !prompt.includes('please greet the visitor'));
+  await post('instruct', { text: 'what did the customer want?', source: 'portal text' });
+  prompt = lastPrompt();
+  check('AI context (operator): rules about who is talking', prompt.includes('Who is talking'));
+  check('AI context (operator): sees both, labelled', prompt.includes('[Operator] please greet the visitor') && prompt.includes('[Customer] tell me a joke'));
   await p.goto(U + '#conversations'); await p.waitForTimeout(2500);
   const ct = await p.textContent('#convlist');
   check('conversations: visitor, operator and robot lines', ct.includes('Customer') && ct.includes('Operator') && ct.includes('Brightly') && ct.includes('I want to see the supervisor'));

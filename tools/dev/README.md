@@ -5,10 +5,11 @@ whole console can be tested in a browser:
 
 | Fake | File | Notes |
 |---|---|---|
-| Arduino Mega with sketch v4.1 | `fake_arduino.py` | pty; replies, `D f l r` distances from `$W/dist.txt` ("front left right", -1 = clear), guard, watchdog, Z/M commands, camera servos (Y/P/U/X, same limits) written to `$W/servos.json`; commands logged to `$W/ard.log` |
+| Arduino Mega with sketch v4.2 | `fake_arduino.py` | pty; replies, `D f l r rear` distances from `$W/dist.txt` ("front left right [rear]", -1 = clear; rear guard), `E` sensor line every second (normal classroom values, or `$W/sensors.json`, e.g. `{"gas": 650, "temp": null}`: null = unplugged), guard, watchdog, Z/M commands, camera servos (Y/P/U/X, same limits) written to `$W/servos.json`; commands logged to `$W/ard.log` |
 | Camera (rpicam-vid MJPEG) | `fake_camera.py` | moving test picture; streams a photo when `$W/camsrc` holds a JPEG path (use a face photo to test people) |
 | Piper / aplay / eSpeak | `bin/piper`, `bin/aplay`, `bin/espeak-ng` | write/play short WAVs; plays logged to `$W/aplay.log`; `FAKE_MODE=broken` makes Piper fail |
-| whisper.cpp | `bin/whisper-cli` | "hears" the text in `$W/say.txt` |
+| whisper.cpp | `bin/whisper-cli` | "hears" the text in `$W/say.txt`; with `-l auto` reports the language in `$W/say_lang.txt` (e.g. `hi`; default `en`); `$W/ggml-base.bin` = a fake multilingual model |
+| School chatbot (KK's msss-backend) | `fake_chatbot.py` | port 8840 (the rig saves it as the chatbot address), `/ask` with per-session memory, a few school facts, "I'm not sure…" otherwise; log `$W/chatbot.log`; `touch $W/chatbot.log.down` = it fails |
 | llama-server (offline brain) | `fake_llama.py` | port 8080, also used as the "internet" check host |
 | Gemini vision | in `harness.py` | fixed description with a `SAY:` line |
 | Servos | the fake Arduino (driver 'mega'); old Pi driver: gpiozero `MockFactory` | |
@@ -55,7 +56,7 @@ look-around, opens `/ears` with Chromium's fake microphone, checks the phone lay
 drawers) and prints `ERRORS: none` when the pages have no script errors. Screenshots: `s_home.png`,
 `s_settings.png`, `s_scan.png`, `s_ears.png`, `s_phone.png`.
 
-`scenarios.js` checks whole stories (about 90 checks incl. 17 from session 10: driving on after an obstacle, range
+`scenarios.js` checks whole stories (81 checks incl. 17 from session 10: driving on after an obstacle, range
 check, tablet hears fast, suggestions on the tablet, Health cards; prints `FAILED: none`; screenshots `c_*.png`):
 crisis colours in both looks, adding a person in the browser (needs a photo with one face), "who am
 I?", forget, tablet ears Stop ↔ Settings ↔ reload, power OFF on the chat + ears page, the offline
@@ -72,18 +73,29 @@ Handy: `echo '18 80 -1' > /tmp/brightly_fake/dist.txt` (obstacle in front),
 `echo /path/face.jpg > /tmp/brightly_fake/camsrc` (a face in view),
 `curl -s -u a:pw -H X-Brightly:1 -H Content-Type:application/json -d '{"text":"who am I?"}' localhost:8830/api/instruct`.
 
+### Session 11 console checks
+
+```bash
+cd /tmp/brightly_fake && node ~/robotics-Brightly-/tools/dev/session11.js
+```
+33 checks (not at the same time as life_scenarios.py): no Checks & help tab, the School chatbot card (off / on keeps the
+address, Test it), The room now, the crisis card + banner choices (a click decides), the Data tab (tiles, one chart per
+measure, a gas alarm from `sensors.json`, an unplugged sensor, ranges, alarm levels, the Parts guide link), Settings
+crisis plan / languages / smart behaviour. `FAILED: none`; screenshots `d_*.png`.
+
 ## Life engine (head, greeting, following): whole stories in the fake world
 
 ```bash
 cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py /path/face.jpg
 ```
-46 checks (incl. the Head position card), prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
+53 checks (incl. the Head position card and, since session 11, the crisis plan: asks the operator, countdown, decides,
+"no need, I know the way" → left, timeout → search, "I'm hurt" → alert), prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
 of it as "the face". Session 10 used scikit-image's astronaut photo with the face moved there (any face photo: find the
 face with YuNet, paste it at that spot on a grey canvas). The greet / follow checks depend on timing: run 2-3 times
 before trusting a FAIL (old and new code both missed one now and then). Checks: servo set-up wizard + limits, greets a person at +20°, the head turns to them,
 5 s without interest → watching again, the head follows them, talking = interest, "follow me" (refused while
 moving by itself is off), catches up to ~1 m, turns the body when they go behind, "stop following",
-"go back to your spot" (back within 0.5 m), crisis calming + operator alert, power off/on, heat guard (75 / 79 / 72 °C).
+"go back to your spot" (back within 0.5 m), crisis plan, power off/on, heat guard (75 / 79 / 72 °C).
 `fake_world.py` writes `$W/world_state.json` (robot pose, person, where the camera points) for debugging.
 
 ## Look-around without a robot
@@ -100,4 +112,6 @@ once). Prints `ALL OK`.
 bash ~/robotics-Brightly-/tools/dev/firmware_test/run.sh
 ```
 Compiles the real `firmware/rover_motor/rover_motor.ino` with a fake Arduino layer (`Arduino.h`, `Servo.h`) and
-checks 50 rules (servo limits, no jump on attach, a lost `;` can't swallow `S`, watchdog, M, new pins, W travel). `ALL OK`.
+and `Wire.h` (a fake MPU6050), with a fake DHT22 waveform, and checks 72 rules (servo limits, no jump on attach, a lost `;`
+can't swallow `S`, watchdog, M, new pins, W travel, v4.2: rear guard, E line, DHT22 / MQ-135 / battery / MPU6050 /
+encoders present or unplugged). `ALL OK`.

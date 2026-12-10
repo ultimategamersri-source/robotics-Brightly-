@@ -38,6 +38,7 @@ const ICONS = {
   logs: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
   settings: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+  chart: '<path d="M4 19h16"/><path d="M5 15l4-5 4 3 6-7"/>',
   ear: '<path d="M7 9a5 5 0 0 1 10 0c0 3-3 4-3 7a3 3 0 0 1-6 0"/><path d="M10 9a2 2 0 0 1 4 0"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a5 5 0 0 1 5.5 5.5"/>',
   mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
@@ -64,10 +65,10 @@ const PAGES = {
   map: ['Map & guide', 'where it is · take people to rooms'], teach: ['Teach', 'what it knows · how it talks · people'],
   scan: ['Look around', 'scan the surroundings with the camera servos'], health: ['Health', 'is everything OK?'],
   logs: ['Logs', 'everything it heard, said, saw and did'],
-  conversations: ['Conversations', 'every conversation, noted on the robot'], settings: ['Settings', 'voice, tablet ears, people, servos'],
-  help: ['Checks & help', 'test list and guides'],
+  conversations: ['Conversations', 'every conversation, noted on the robot'], settings: ['Settings', 'voice, languages, people, servos, guides'],
+  data: ['Data', 'the sensors: temperature, air, battery, tilt, rear distance'],
 };
-const ALIASES = { talk: 'drive', personality: 'teach/talks', people: 'teach/people', memory: 'teach', servos: 'settings/servos' };
+const ALIASES = { talk: 'drive', personality: 'teach/talks', people: 'teach/people', memory: 'teach', servos: 'settings/servos', help: 'settings/guides', sensors: 'data' };
 let page = 'home', sub = '', mapApi = null;
 function route() {
   let want = (location.hash || '#home').slice(1);
@@ -81,14 +82,14 @@ function route() {
   $('pagetitle').textContent = PAGES[p][0]; $('pagesub').textContent = PAGES[p][1];
   if (prev === 'map' && p !== 'map' && mapApi) mapApi.hide();
   if (p === 'map') { if (!mapApi) mapApi = initMap({ api, toast, esc, $, dur }); mapApi.show(); }
-  if (p === 'home') { loadProfile(); renderActivity(true); setTimeout(pollLife, 60); }   // later: pollLife's timer is declared below
+  if (p === 'home') { loadProfile(); renderActivity(true); setTimeout(pollLife, 60); setTimeout(pollHome, 80); }   // later: the timers are declared below
+  if (p === 'data') setTimeout(pollData, 60);
   if (p === 'drive') setTimeout(pollSensors, 60);                                       // fast radar (declared below)
   setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
   if (p === 'logs') { unread = 0; badge(); renderLogs(); }
   if (p === 'settings') { loadSettings().then(() => { if (sub) $('set-' + sub)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }
-  if (p === 'help') loadChecks();
   if (p === 'conversations') loadConvs();
   syncCam();
   if (ST) renderStatus(ST);
@@ -171,7 +172,10 @@ function banners(s) {
   else {
     const st = s.state || {};
     if (st.power === false) out.push('<div class="banner warn">The robot is switched OFF. Press the OFF button at the top to switch it on.</div>');
-    if (st.mode === 'crisis') { const g = s.gps || {}; out.push(`<div class="banner crisis">CRISIS MODE: rescue operations${g.state === 'fix' ? ` · GPS ${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}` : ''}</div>`); }
+    if (st.mode === 'crisis') { const g = s.gps || {}, cr = s.life?.crisis;
+      const ask = cr?.asking ? ` · <b>How should Brightly proceed?</b>${cr.wait_s != null ? ` (it decides by itself in ${cr.wait_s} s)` : ''} ${crisisChoices(cr, true)}`
+        : cr?.decision_text ? ` · ${esc(cr.decision_text)}` : '';
+      out.push(`<div class="banner crisis">CRISIS MODE: rescue operations${g.state === 'fix' ? ` · GPS ${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}` : ''}${ask}</div>`); }
     if (s.net && !s.net.online) out.push(`<div class="banner bad">NO INTERNET for ${dur(s.net.for_s)}: the robot uses its offline brain.</div>`);
     const now = Date.now() / 1000;
     const newest = {}; for (const a of st.alerts || []) newest[a.kind] = a;     // one (the newest) per kind
@@ -236,7 +240,7 @@ function renderStatus(s) {
   const so = sonarState(s.arduino); pill($('sonarpill'), so.text, so.cls);
   const t = s.tablet;
   pill($('earspill'), t?.online ? (t.state === 'off' ? 'tablet ears paused' : 'tablet ears on') : 'tablet ears closed', t?.online ? (t.state === 'off' ? 'warn' : 'ok') : '');
-  homeStatus(s); vitals(s);
+  homeStatus(s); vitals(s); dataBadge(s);
   if (page === 'drive') renderDrive(s);
   if (page === 'health') renderHealth(s);
 }
@@ -374,9 +378,11 @@ function lineChart(box, { xs, series, height = 170, yMin = 0, yMax, yfmt = (v) =
   const kept = [];                                          // drop axis labels that would touch each other (keep the last one)
   for (const x of xticks) { while (kept.length && X(x) - X(kept[kept.length - 1]) < 46) { if (x === xticks[xticks.length - 1]) kept.pop(); else break; } if (!kept.length || X(x) - X(kept[kept.length - 1]) >= 46) kept.push(x); }
   const xt = kept.map((x, i) => `<text x="${X(x)}" y="${H - 5}" class="ax" text-anchor="${kept.length > 1 && i === kept.length - 1 && X(x) > W - pad.r - 20 ? 'end' : 'middle'}">${esc(xfmt(x))}</text>`).join('');
-  const pts = (s) => s.values.map((v, i) => [X(xs[i]), Y(v ?? lo)]);
-  const line = (p) => p.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
-  const paths = series.map((s) => { const p = pts(s);
+  const pts = (s) => s.values.map((v, i) => [X(xs[i]), v == null ? null : Y(v)]);
+  const line = (p) => { let pen = 'M'; return p.map(([x, y]) => { if (y == null) { pen = 'M'; return ''; } const c = `${pen}${x.toFixed(1)},${y.toFixed(1)}`; pen = 'L'; return c; }).join(''); };
+  const paths = series.map((s) => { const p = pts(s); const gaps = p.some((q) => q[1] == null);
+    if (gaps) { const lone = p.filter((q, i) => q[1] != null && (i === 0 || p[i - 1][1] == null) && (i === p.length - 1 || p[i + 1][1] == null));
+      return `<path d="${line(p)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` + lone.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.5" fill="${s.color}"/>`).join(''); }
     return `${area ? `<path d="${line(p)}L${p[p.length - 1][0].toFixed(1)},${Y(lo)}L${p[0][0].toFixed(1)},${Y(lo)}Z" fill="${s.color}" fill-opacity=".12" stroke="none"/>` : ''}<path d="${line(p)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`; }).join('');
   let ends = '';
   if (labels && series.length > 1) {                     // direct labels at the right end, pushed apart so they never overlap
@@ -392,9 +398,9 @@ function lineChart(box, { xs, series, height = 170, yMin = 0, yMax, yfmt = (v) =
     let i = 0, best = Infinity; xs.forEach((x, k) => { const d = Math.abs(X(x) - mx); if (d < best) { best = d; i = k; } });
     g.hidden = false; const cx = X(xs[i]);
     g.querySelector('.cross').setAttribute('x1', cx); g.querySelector('.cross').setAttribute('x2', cx);
-    g.querySelectorAll('.hdot').forEach((c, k) => { c.setAttribute('cx', cx); c.setAttribute('cy', Y(series[k].values[i] ?? lo)); });
+    g.querySelectorAll('.hdot').forEach((c, k) => { const v = series[k].values[i]; c.style.display = v == null ? 'none' : ''; c.setAttribute('cx', cx); c.setAttribute('cy', Y(v ?? lo)); });
     tip.hidden = false;
-    tip.innerHTML = `<b>${esc(xfmt(xs[i], true))}</b>` + series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}<b>${esc(yfmt(s.values[i] ?? 0))}</b></span>`).join('');
+    tip.innerHTML = `<b>${esc(xfmt(xs[i], true))}</b>` + series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}<b>${s.values[i] == null ? '–' : esc(yfmt(s.values[i]))}</b></span>`).join('');
     const left = cx / W * r.width; tip.style.left = Math.min(Math.max(0, left + 12), r.width - tip.offsetWidth) + 'px';
     if (left + 12 + tip.offsetWidth > r.width) tip.style.left = Math.max(0, left - 12 - tip.offsetWidth) + 'px';
   };
@@ -613,7 +619,7 @@ function drawRadar(a) {
     g.fillText(!d ? '–' : v == null ? 'clear' : v + ' cm', tx, ty);
   }
   g.fillStyle = css.getPropertyValue('--accent'); g.beginPath(); g.roundRect ? g.roundRect(cx - 22, cy - 10, 44, 30, 7) : g.rect(cx - 22, cy - 10, 44, 30); g.fill();
-  $('sonartext').textContent = !d ? (a?.firmware?.includes('v3') ? 'Sketch v3 is running but no distances yet: check the sensor wires.' : 'No distances: flash the Arduino sketch v3 and connect the 3 sensors (see Checks & help → Parts guide).')
+  $('sonartext').textContent = !d ? (a?.firmware?.includes('v3') ? 'Sketch v3 is running but no distances yet: check the sensor wires.' : 'No distances: flash the Arduino sketch v3 and connect the sensors (see Settings → Guides → Parts guide).')
     : 'Green = clear, yellow = getting close, red = too close (it won\'t drive forward). "clear" = nothing within the sensor range. Change the distances below.';
 }
 
@@ -1192,6 +1198,7 @@ async function loadSettings() {
   for (const k of LF_CHECKS) $('lf-' + k).checked = !!L[k];
   for (const k of LF_NUMS) if (L[k] !== undefined) $('lf-' + k).value = L[k];
   renderLifeStatus(lf);
+  await loadSettings11(s);
 }
 const SV_FIELDS = ['driver', 'pan', 'tilt', 'look_floor'];
 // the easy Head position sliders: saved as soon as you let go
@@ -1256,8 +1263,6 @@ $('gpeople').onchange = () => saveSetting({ greet_people: $('gpeople').checked }
 $('gstrangers').onchange = () => saveSetting({ greet_strangers: $('gstrangers').checked });
 document.querySelectorAll('input[name=rmic]').forEach((r) => (r.onchange = () => saveSetting({ robot_mic: r.value }, r.value === 'off' ? 'Robot microphone off' : 'Robot microphone on: watch Logs for "[ears]"')));
 $('rmicsave').onclick = () => saveSetting({ robot_mic_device: $('rmicdev').value || 'default' });
-$('cscan').onchange = () => saveSetting({ crisis_scan: $('cscan').checked });
-$('cscansave').onclick = async () => { const r = await saveSetting({ crisis_scan_s: +$('cscans').value }); if (r) $('cscans').value = r.crisis_scan_s; };
 $('sesssave').onclick = async () => { const r = await saveSetting({ session_timeout_s: Math.round(+$('sesstimeout').value * 60) }); if (r) $('sesstimeout').value = Math.round(r.session_timeout_s / 60); };
 function servoForm() {
   const o = {}; for (const k of ['driver', 'pan', 'tilt']) o[k] = $('sv-' + k).value;
@@ -1316,33 +1321,7 @@ function drawLife(lf) {
   }).join('');
 }
 
-// ═════════ checks & help ═════════
-let CHECKS = [], RESULTS = {};
-async function loadChecks() {
-  if (!CHECKS.length) { try { CHECKS = await (await fetch('/static/checks.json', { cache: 'no-store' })).json(); } catch { CHECKS = []; } }
-  RESULTS = (await api('checks')).results || {}; renderChecks();
-}
-function renderChecks() {
-  const groups = [...new Set(CHECKS.map((c) => c.group))];
-  $('checklist').innerHTML = groups.map((g) => `<div class="checkgroup"><h3>${esc(g)}</h3>${CHECKS.filter((c) => c.group === g).map((c) => {
-    const r = RESULTS[c.id] || {};
-    return `<div class="check ${r.status || ''}" data-id="${esc(c.id)}"><div><div class="t">${esc(c.title)}</div><div class="how">How: ${esc(c.how)}</div><div class="exp">Expected: <b>${esc(c.expect)}</b></div></div>
-      <div class="btns">${['pass', 'fail', 'skip'].map((s) => `<button class="${s}${r.status === s ? ' on' : ''}" data-s="${s}">${s === 'pass' ? '✓ Works' : s === 'fail' ? '✗ Problem' : 'Skip'}</button>`).join('')}</div>
-      ${r.status === 'fail' || r.note ? `<input class="cnote" placeholder="What happened? (saved on the robot)" value="${esc(r.note || '')}">` : ''}</div>`; }).join('')}</div>`).join('');
-  const done = CHECKS.filter((c) => RESULTS[c.id]).length, passed = CHECKS.filter((c) => RESULTS[c.id]?.status === 'pass').length;
-  $('checkcount').textContent = `${passed} working · ${done}/${CHECKS.length} checked`;
-  $('checkbar').style.width = (CHECKS.length ? Math.round(done / CHECKS.length * 100) : 0) + '%';
-}
-$('checklist').onclick = async (e) => {
-  const s = e.target.dataset?.s; if (!s) return; const id = e.target.closest('.check').dataset.id;
-  const r = await api('checks', { id, status: RESULTS[id]?.status === s ? '' : s, note: RESULTS[id]?.note || '' }); if (r.ok === false) return toast(r.error, true);
-  RESULTS = r.results; renderChecks();
-};
-$('checklist').onchange = async (e) => {
-  if (!e.target.classList.contains('cnote')) return; const id = e.target.closest('.check').dataset.id;
-  const r = await api('checks', { id, status: RESULTS[id]?.status || 'fail', note: e.target.value }); if (r.ok !== false) RESULTS = r.results;
-};
-$('checkreset').onclick = async () => { if (!confirm('Clear all test results?')) return; for (const id of Object.keys(RESULTS)) await api('checks', { id, status: '' }); RESULTS = {}; renderChecks(); };
+// ═════════ guides (Settings → Guides) ═════════
 function md(src) {
   const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, txt, href) => /\.md$/.test(href) ? `<a href="#" data-doc="${esc(href.split('/').pop())}">${txt}</a>` : /^https?:\/\//.test(href) ? `<a href="${esc(href)}" target="_blank" rel="noopener">${txt}</a>` : txt);
@@ -1364,7 +1343,206 @@ function md(src) {
   return out.join('');
 }
 async function openDoc(name) { $('docview').innerHTML = '<p class="hint">Loading…</p>'; const r = await api('doc?name=' + encodeURIComponent(name)); $('docview').innerHTML = r.text ? md(r.text) : `<p class="bad">${esc(r.error || 'not found')}</p>`; $('docview').scrollIntoView({ behavior: 'smooth' }); }
-document.addEventListener('click', (e) => { const d = e.target.closest?.('[data-doc]')?.dataset.doc; if (d) { e.preventDefault(); openDoc(d); } });
+document.addEventListener('click', (e) => { const d = e.target.closest?.('[data-doc]')?.dataset.doc; if (d) { e.preventDefault(); if (page !== 'settings') location.hash = '#settings/guides'; setTimeout(() => openDoc(d), page !== 'settings' ? 400 : 0); } });
+
+// ═════════ dashboard: crisis plan, the room now, the school chatbot (session 11) ═════════
+let homeTimer = null, CRISIS = null, BOT = null, botTyping = false;
+async function pollHome() {
+  clearTimeout(homeTimer);
+  if (page !== 'home' || document.hidden) return;
+  const inCrisis = ST?.state?.mode === 'crisis';
+  const [room, cr, bot] = await Promise.all([api('room'), inCrisis ? api('crisis') : null,
+    !BOT || Date.now() - BOT.at > 8000 ? api('chatbot') : null]);
+  renderRoom(room);
+  CRISIS = inCrisis ? cr : null; renderCrisis(CRISIS);
+  if (bot && bot.ok !== false) { BOT = Object.assign(bot, { at: Date.now() }); renderBot(BOT); }
+  homeTimer = setTimeout(pollHome, inCrisis ? 1000 : 2000);
+}
+const mins = (s) => (s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+function renderRoom(r) {
+  if (!r || r.ok === false || r.running === false) { $('room-line').textContent = r?.error || 'Starts with the robot (start_rover.sh).'; $('room-people').innerHTML = ''; $('room-mood').textContent = ''; return; }
+  const rm = r.room || {};
+  $('room-mood').textContent = { heated: 'heated', tense: 'tense', busy: 'busy', calm: 'calm', quiet: 'quiet', unknown: 'not seeing' }[rm.mood] || '';
+  $('room-mood').className = 'tag' + (rm.mood === 'heated' ? ' bad' : rm.mood === 'tense' ? ' warn' : '');
+  $('room-line').textContent = rm.seeing === false ? 'The camera is not watching (Alive off, or starting).' : rm.text || 'Nobody in view.';
+  const ppl = rm.people || [];
+  $('room-people').innerHTML = ppl.length ? ppl.map((m) => `<li><span class="pav">${icon('people')}</span><span class="grow"><b>${esc(m.name || 'Someone')}</b> <small>${esc(m.where)}${m.dist ? ' · ' + m.dist + ' m' : ''} · here ${mins(m.here_s)}</small></span>` +
+    `${m.talking ? '<span class="tag">talking</span>' : m.waiting ? '<span class="tag warn">waiting</span>' : m.group != null ? '<span class="tag">together</span>' : ''}</li>`).join('') : '';
+  const ai = r.room_ai?.text ? ` · Seen ${ago(r.room_ai.t)}: ${r.room_ai.text}` : '';
+  const g = r.last_greeting ? ` · Last hello: “${r.last_greeting.text}”` : '';
+  $('room-note').textContent = (r.today || '') + ai + g;
+}
+function renderBot(b) {
+  const box = $('botstatus');
+  const words = { ok: ['ok', 'Working'], off: ['warn', 'Switched off: Brightly answers everything itself'], off_there: ['warn', "Switched off in the chatbot's own dashboard"],
+    unknown: ['', 'Not used yet (press Test it)'], down: ['bad', 'Not answering: Brightly answers with its own AI meanwhile'], error: ['bad', 'Problem'] };
+  const [cls, w] = words[b.state] || (b.fails ? ['bad', 'Not answering'] : ['', b.state || '…']);
+  box.className = 'statusbox ' + cls;
+  box.innerHTML = `<b class="${cls}">${esc(w)}</b>${b.detail ? ` · ${esc(b.detail)}` : ''}${b.latency_s != null ? ` · ${b.latency_s} s` : ''}${b.answered ? ` · ${b.answered} answered` : ''}` +
+    (b.last_q ? `<p class="hint">Last: “${esc(b.last_q)}” → “${esc((b.last_a || '').slice(0, 140))}”</p>` : '');
+  $('bot-on').checked = !!b.enabled;
+  if (!botTyping) { $('bot-url').value = b.url || ''; $('bot-who').value = b.who || 'customers'; }
+}
+$('bot-url').addEventListener('input', () => (botTyping = true));
+$('bot-on').onchange = async () => {
+  const r = await saveSetting({ chatbot: { enabled: $('bot-on').checked } }, $('bot-on').checked ? 'School chatbot ON: school questions go to it' : 'School chatbot OFF: Brightly answers everything itself');
+  if (r) { BOT = null; pollHome(); }
+};
+$('botsave').onclick = async () => { const r = await saveSetting({ chatbot: { url: $('bot-url').value.trim() } }, 'Chatbot address saved'); if (r) { botTyping = false; BOT = null; pollHome(); } };
+$('bot-who').onchange = () => saveSetting({ chatbot: { who: $('bot-who').value } });
+$('bottest').onclick = async () => {
+  $('bottest').disabled = true; $('botres').textContent = 'Asking it “hello”…';
+  if (botTyping) { await saveSetting({ chatbot: { url: $('bot-url').value.trim() } }, 'Chatbot address saved'); botTyping = false; }
+  const r = await api('chatbot', { action: 'test' });
+  $('bottest').disabled = false;
+  $('botres').textContent = (r.ok ? '✓ ' : '✗ ') + (r.detail || r.error || '');
+  if (r.status) { BOT = Object.assign(r.status, { at: Date.now() }); renderBot(BOT); }
+};
+
+// crisis: Brightly asks the operator how to proceed (card on the Dashboard + buttons in the banner on every page)
+const PSTATUS = { seen: ['', 'seen'], asked: ['', 'asked if OK'], ok: ['ok', 'OK'], guiding: ['ok', 'being guided out'], knows_way: ['ok', 'knows the way: left alone'],
+  guided: ['ok', 'brought to the exit'], hurt: ['bad', 'hurt / needs help'], no_answer: ['bad', 'no answer'], told_way: ['ok', 'told the way'] };
+function crisisChoices(cr, small) {
+  if (!cr?.choices) return '';
+  return Object.entries(cr.choices).map(([k, v]) => `<button class="${k === 'search' ? 'primary' : ''}${small ? ' small' : ''}" data-crisis="${esc(k)}">${esc(v)}</button>`).join('');
+}
+function renderCrisis(cr) {
+  const card = $('crisiscard');
+  if (!cr || cr.running === false || !cr.active) { card.hidden = true; return; }
+  card.hidden = false;
+  $('cr-phase').textContent = cr.asking ? 'waiting for you' : cr.decision_text ? (cr.by === 'timeout' ? 'decided by itself' : 'your choice') : '';
+  $('cr-exit').textContent = cr.exit_place ? `Exit: ${cr.exit_place}` : 'No exit place on the map (Settings → Crisis)';
+  $('cr-ask').innerHTML = cr.asking
+    ? `<p class="crq"><b>How should Brightly proceed?</b>${cr.wait_s != null ? ` If you don't answer within <b>${cr.wait_s} s</b>, it searches for people by itself.` : ''}</p><div class="row wrap">${crisisChoices(cr)}</div>`
+    : cr.decision_text ? `<p class="crq">Now: <b>${esc(cr.decision_text)}</b>${cr.guiding ? ` · guiding someone to ${esc(cr.guiding.place || 'the exit')}` : ''}</p><div class="row wrap"><span class="muted">Change:</span>${crisisChoices(cr, true)}</div>` : '';
+  const ppl = cr.people || [];
+  $('cr-people').innerHTML = ppl.length ? ppl.map((p) => { const [c, w] = PSTATUS[p.status] || ['', p.status_text || p.status];
+    return `<li><span class="pav ${c}">${icon(c === 'bad' ? 'alert' : 'people')}</span><span class="grow"><b>${esc(p.name || 'Person ' + p.id.slice(1))}</b> <small>${esc(p.where || '')}${p.dist ? ' · ' + (Math.round(p.dist * 10) / 10) + ' m' : ''} · ${ago(p.t)}</small></span><span class="tag ${c}">${esc(w)}</span></li>`; }).join('') : '<li class="empty">Nobody found yet.</li>';
+  $('cr-log').innerHTML = (cr.log || []).slice().reverse().map((l) => `<li><span class="fic ${/hurt|no answer|not answer/i.test(l.text) ? 'bad' : 's1'}">${icon(/hurt|no answer/i.test(l.text) ? 'alert' : 'chat')}</span><span class="grow">${esc(l.text)}</span><small class="muted">${new Date(l.t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</small></li>`).join('') || '<li class="empty">…</li>';
+}
+document.addEventListener('click', async (e) => {
+  const d = e.target.closest?.('[data-crisis]')?.dataset.crisis; if (!d) return;
+  const r = await api('crisis', { action: 'decide', decision: d });
+  if (r.ok === false) return toast(r.error, true);
+  toast('Brightly: ' + r.message); if (page === 'home') pollHome();
+});
+
+// ═════════ Data: the sensors (sketch v4.2) ═════════
+let dataTimer = null, dataRange = +store.get('brightly.datarange', '600'), DATA = null;
+async function pollData() {
+  clearTimeout(dataTimer);
+  if (page !== 'data' || document.hidden) return;
+  DATA = await api('data?range=' + dataRange);
+  renderData(DATA);
+  dataTimer = setTimeout(pollData, dataRange > 3600 ? 10000 : 2000);
+}
+document.querySelectorAll('#datarange button').forEach((b) => { b.classList.toggle('on', +b.dataset.r === dataRange);
+  b.onclick = () => { dataRange = +b.dataset.r; store.set('brightly.datarange', String(dataRange)); document.querySelectorAll('#datarange button').forEach((x) => x.classList.toggle('on', x === b)); pollData(); }; });
+const fmt1 = (v) => (v == null ? '–' : Math.round(v * 10) / 10);
+function tile(name, value, unit, sub, cls = '', missing = '') {
+  return `<div class="tile ${cls}${missing ? ' missing' : ''}"><small>${esc(name)}</small>` + (missing ? `<b class="muted">–</b><small class="where">${esc(missing)}</small>` :
+    `<b>${esc(value)}<span class="u">${esc(unit)}</span></b><small class="sub">${sub}</small>`) + '</div>';
+}
+function renderData(d) {
+  if (!d || d.ok === false) { $('dataproblem').innerHTML = `<div class="statusbox bad"><b class="bad">Can't read the sensors.</b> ${esc(d?.error || '')}</div>`; return; }
+  const n = d.now || {}, pr = d.present || {}, set = d.settings || {}, S = d.sensors || {};
+  const fw = d.firmware || '';
+  const old = fw && !/v4\.[2-9]|v[5-9]/.test(fw);
+  $('dataproblem').innerHTML = !d.running ? '<div class="statusbox warn"><b class="warn">The brain is not running.</b> Start the robot with start_rover.sh.</div>'
+    : !fw ? '<div class="statusbox warn"><b class="warn">No Arduino connected.</b></div>'
+    : old ? `<div class="statusbox warn"><b class="warn">The Arduino runs ${esc(fw.split(' ')[1] || fw)}.</b> The sensors need sketch <b>v4.2</b>: upload firmware/rover_motor (Settings → Guides → Startup procedure §3).</div>`
+    : !d.any ? '<div class="statusbox"><b>Sketch v4.2 is running, no extra sensors plugged in yet.</b> Plug one in (see the list below): it appears here by itself.</div>' : '';
+  const gasHigh = n.gas != null && n.gas >= (set.gas_alert || 400), hot = n.temp != null && n.temp >= (set.hot_c || 45), tipped = n.tilt != null && n.tilt >= (set.tilt_alert || 30);
+  const batCls = n.battery_pct == null ? '' : n.battery_pct <= 15 ? 'bad' : n.battery_pct <= 35 ? 'warn' : 'ok';
+  const miss = (k) => (pr[k] ? '' : `not plugged in · ${S[k]?.where || ''}`);
+  $('datatiles').innerHTML = [
+    tile('Temperature', fmt1(n.temp), ' °C', hot ? `${icon('alert')} too hot` : 'near the robot', hot ? 'bad' : '', miss('climate')),
+    tile('Humidity', fmt1(n.hum), ' %', 'air moisture', '', miss('climate')),
+    tile('Air (smoke / gas)', n.gas ?? '–', '', d.warming_up ? 'warming up (first minutes)' : gasHigh ? `${icon('alert')} HIGH: check the room` : 'normal', gasHigh ? 'bad' : '', miss('air')),
+    tile('Battery', fmt1(n.battery_v), ' V', n.battery_pct != null ? `about ${n.battery_pct} %${batCls === 'bad' ? ' · charge it' : ''}` : '', batCls === 'bad' ? 'bad' : batCls === 'warn' ? 'warn' : '', miss('battery')),
+    tile('Tilt', fmt1(n.tilt), '°', tipped ? `${icon('alert')} tipped over?` : n.bump != null ? `bumps ${(n.bump / 1000).toFixed(2)} g` : '', tipped ? 'bad' : '', miss('motion')),
+    tile('Behind the robot', n.rear ?? 'clear', n.rear != null ? ' cm' : '', 'rear distance sensor', '', pr.rear ? '' : `clear, or not plugged in · ${S.rear?.where || ''}`),
+    tile('Wheels', n.speed_l != null ? `${Math.round(n.speed_l)} / ${Math.round(n.speed_r)}` : '–', '', 'pulses per second, left / right', '', miss('wheels')),
+  ].join('');
+  // small multiples: one chart per measure (each its own scale)
+  const sr = d.series || { t: [] }, xs = sr.t || [];
+  const t1 = xs[xs.length - 1] || Date.now() / 1000;
+  const xfmt = (x, full) => (full ? new Date(x * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: dataRange <= 3600 ? '2-digit' : undefined })
+    : t1 - x < 30 ? 'now' : dataRange > 3600 ? `-${Math.round((t1 - x) / 3600)} h` : `-${Math.round((t1 - x) / 60)} min`);
+  const CH = [['temp', 'Temperature', (v) => `${v} °C`, null], ['hum', 'Humidity', (v) => `${v} %`, 0], ['gas', 'Air sensor (0–1023, higher = worse)', (v) => v, 0],
+    ['battery_v', 'Battery', (v) => `${v} V`, null], ['tilt', 'Tilt', (v) => `${v}°`, 0], ['bump', 'Bumps (milli-g)', (v) => v, 0], ['rear', 'Behind the robot (cm)', (v) => `${v} cm`, 0]];
+  const box = $('datacharts');
+  const have = CH.filter(([k]) => (sr[k] || []).some((v) => v != null));
+  if (!have.length || xs.length < 2) { box.innerHTML = `<p class="hint">${d.any ? 'Collecting… (a point every second; the 24-hour view every 10 s)' : 'Charts appear when a sensor sends data.'}</p>`; }
+  else {
+    const want = have.map(([k]) => k).join(',');
+    if (box.dataset.keys !== want) { box.innerHTML = have.map(([k, label]) => `<div class="card chartcard"><h3>${esc(label)}</h3><div class="spark" id="dc-${k}"></div></div>`).join(''); box.dataset.keys = want; }
+    const first = xs[0], ticks = [first, t1];
+    for (const [k, label, yf, yMin] of have) lineChart($('dc-' + k), { xs, series: [{ name: label, color: seriesColor(1, $('dc-' + k)), values: sr[k] }],
+      height: 120, yMin, yfmt: yf, xfmt, xticks: ticks, labels: false, area: yMin === 0 });
+  }
+  $('datasensors').innerHTML = Object.entries(S).map(([k, v]) => `<li class="${v.present ? 'ok' : ''}"><i>${v.present ? '✓' : '–'}</i><span class="grow"><b>${esc(v.label)}</b> <small>${esc(v.where)}</small></span><span class="tag${v.present ? ' ok' : ''}">${v.present ? 'working' : k === 'rear' ? 'clear / not fitted' : 'not plugged in'}</span></li>`).join('');
+  const al = (d.alerts || []).slice().reverse();
+  $('dataalerts').innerHTML = al.length ? al.map((a) => `<li><span class="fic bad">${icon('alert')}</span><span class="grow">${esc(a.text)}</span><small class="muted">${ago(a.t)}</small></li>`).join('') : '<li class="empty">No alerts.</li>';
+  for (const k of ['gas_alert', 'hot_c', 'tilt_alert', 'battery_full_v', 'battery_empty_v', 'divider']) { const el = $('sn-' + k); if (document.activeElement !== el && set[k] != null) el.value = set[k]; }
+  const rows = xs.map((t, i) => [t, i]).slice(-30).reverse();
+  $('datatable').innerHTML = rows.length ? `<table class="numtable"><tr><th>Time</th>${CH.map(([, l]) => `<th>${esc(l.split(' (')[0])}</th>`).join('')}</tr>` +
+    rows.map(([t, i]) => `<tr><td>${new Date(t * 1000).toLocaleTimeString()}</td>${CH.map(([k]) => `<td>${sr[k]?.[i] ?? '–'}</td>`).join('')}</tr>`).join('') + '</table>' : '<p class="hint">No numbers yet.</p>';
+}
+$('snsave').onclick = async () => {
+  const o = {}; for (const k of ['gas_alert', 'hot_c', 'tilt_alert', 'battery_full_v', 'battery_empty_v', 'divider']) o[k] = +$('sn-' + k).value;
+  const r = await saveSetting({ sensors: o }, 'Sensor settings saved'); if (r) pollData();
+};
+function dataBadge(s) {
+  const al = s?.sensors?.alerts || [], fresh = al.some((a) => Date.now() / 1000 - a.t < 600);
+  $('databadge').hidden = !fresh;
+}
+
+// ═════════ Settings: crisis, languages, smart behaviour (session 11) ═════════
+let SMART_AI = 0;
+async function loadSettings11(s) {
+  const c = s.crisis || {};
+  $('cr-ask_operator').checked = c.ask_operator !== false; $('cr-wait_s').value = c.wait_s ?? 45; $('cr-guide').checked = c.guide !== false;
+  let places = [];
+  try { const m = await api('map'); places = (m.places || []).map((p) => p.name); } catch {}
+  $('cr-exit_place').innerHTML = `<option value="">a place called entrance / exit / gate (automatic)</option>` + places.map((n) => `<option${n === c.exit_place ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const m = s.smart || {};
+  for (const k of ['greetings', 'room', 'step_in', 'side_talk']) $('sm-' + k).checked = m[k] !== false;
+  $('sm-room_ai_min').value = m.room_ai_min ?? 0; SMART_AI = m.room_ai_min || 0;
+  const lg = await api('language');
+  const names = lg.names || {}, L = s.language || {};
+  const opts = (first, cur) => first + Object.entries(names).map(([k, [en, own]]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(en)}${own && own !== en ? ' · ' + esc(own) : ''}</option>`).join('');
+  $('lg-hear').innerHTML = opts(`<option value="auto"${(L.hear || 'auto') === 'auto' ? ' selected' : ''}>Any language (it finds out which)</option>`, L.hear);
+  $('lg-reply').innerHTML = opts(`<option value="same"${(L.reply || 'same') === 'same' ? ' selected' : ''}>The language the person speaks</option>`, L.reply);
+  const ears = lg.ears || {}, pv = lg.piper || {};
+  const multi = !!ears.multi_model;
+  $('langstatus').className = 'statusbox ' + (multi ? 'ok' : 'warn');
+  $('langstatus').innerHTML = `<b class="${multi ? 'ok' : 'warn'}">${multi ? 'Hears other languages' : 'Hears English only'}</b> · ${esc(ears.status || '')}` +
+    `<br>Natural voices: ${Object.keys(pv).length ? Object.entries(pv).map(([k, f]) => `${esc(names[k]?.[0] || k)} (${esc(f)})`).join(', ') : 'English only'} · other languages use the eSpeak robot voice` +
+    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '');
+  const sug = lg.suggest || {};
+  $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 140 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
+    `<p class="hint">2) A natural voice for a language (example: Hindi). It first checks the file exists:</p><pre>${esc(voiceBlock(sug.hi || 'hi_IN-pratham-medium'))}</pre>` +
+    `<p class="hint">Other voices to try: ${Object.entries(sug).map(([k, v]) => `${esc(names[k]?.[0] || k)}: <code>${esc(v)}</code>`).join(' · ')}. Then restart the robot. No voice file = the eSpeak robot voice speaks that language (<code>sudo apt install -y espeak-ng</code>).</p>`;
+}
+function voiceBlock(v) {
+  const m = v.match(/^([a-z]{2})_([A-Z]{2})-(.+)-(x_low|low|medium|high)$/);
+  if (!m) return v;
+  const base = `https://huggingface.co/rhasspy/piper-voices/resolve/main/${m[1]}/${m[1]}_${m[2]}/${m[3]}/${m[4]}/${v}`;
+  return `cd ~/piper/piper && curl -fsI ${base}.onnx >/dev/null && curl -fLO ${base}.onnx && curl -fLO ${base}.onnx.json && echo VOICE OK || echo "VOICE NOT FOUND: pick another name"`;
+}
+$('crsave').onclick = async () => {
+  const r = await saveSetting({ crisis: { ask_operator: $('cr-ask_operator').checked, wait_s: +$('cr-wait_s').value, guide: $('cr-guide').checked, exit_place: $('cr-exit_place').value },
+    crisis_scan: $('cscan').checked, crisis_scan_s: +$('cscans').value }, 'Crisis settings saved');
+  if (r) { $('cr-wait_s').value = r.crisis.wait_s; $('cscans').value = r.crisis_scan_s; }
+};
+$('lg-hear').onchange = () => saveSetting({ language: { hear: $('lg-hear').value } }, 'Hearing language saved (from the next sentence)');
+$('lg-reply').onchange = () => saveSetting({ language: { reply: $('lg-reply').value } }, 'Answer language saved');
+$('smsave').onclick = async () => {
+  const o = { room_ai_min: +$('sm-room_ai_min').value }; for (const k of ['greetings', 'room', 'step_in', 'side_talk']) o[k] = $('sm-' + k).checked;
+  if (o.room_ai_min > 0 && !(SMART_AI > 0) && !confirm('Every ' + o.room_ai_min + ' minutes a photo of the room goes to the cloud vision AI (only while people are there).\n\nPlease make sure the school agrees. Switch it on?')) return;
+  const r = await saveSetting({ smart: o }, 'Smart behaviour saved'); if (r) { $('sm-room_ai_min').value = r.smart.room_ai_min; SMART_AI = r.smart.room_ai_min; }
+};
 
 // ═════════ start ═════════
 setTheme(theme(), false);

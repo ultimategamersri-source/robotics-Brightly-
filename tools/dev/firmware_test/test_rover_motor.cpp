@@ -1,6 +1,14 @@
 #define __AVR_ATmega2560__ 1
 #include "Arduino.h"
-unsigned long g_ms = 0; int g_pin[80]; int g_pwm[80]; long g_echo_us[80]; S_ Serial;
+#include "Wire.h"
+unsigned long g_ms = 0, g_us = 0; int g_pin[80]; int g_mode[80]; int g_pwm[80]; long g_echo_us[80]; int g_analog[80]; S_ Serial;
+bool g_dht_present = false; uint8_t g_dht_bytes[5]; unsigned long g_dht_release = 0; void (*g_isr[80])();
+bool g_mpu_present = false; int g_acc[3] = {0, 0, 16384}; int g_mpu_regs_written = 0; Wire_ Wire;
+void dhtSet(int h10, int t10, bool badSum = false) {
+  int ta = t10 < 0 ? -t10 : t10;
+  g_dht_bytes[0] = h10 >> 8; g_dht_bytes[1] = h10 & 0xFF; g_dht_bytes[2] = ((ta >> 8) & 0x7F) | (t10 < 0 ? 0x80 : 0); g_dht_bytes[3] = ta & 0xFF;
+  g_dht_bytes[4] = (uint8_t)(g_dht_bytes[0] + g_dht_bytes[1] + g_dht_bytes[2] + g_dht_bytes[3] + (badSum ? 1 : 0));
+}
 #include "../../../firmware/rover_motor/rover_motor.ino"
 #include <cassert>
 int fails = 0;
@@ -11,11 +19,11 @@ std::string take() { std::string o = Serial.out; Serial.out.clear(); return o; }
 bool has(const std::string &o, const char *s) { return o.find(s) != std::string::npos; }
 int usFor(float a) { return 500 + (int)(a * 1900 / 180.0 + 0.5); }
 int main() {
-  for (int i = 0; i < 80; i++) g_echo_us[i] = 0;   // all clear
+  for (int i = 0; i < 80; i++) { g_echo_us[i] = 0; g_analog[i] = -1; }   // all clear, nothing on the analog pins
   setup(); run(50);
   std::string o = take();
-  CHECK(has(o, "READY rover_motor v4.1 mega range=400cm"), "READY v4.1 mega");
-  CHECK(has(o, "US front=3/4 left=22/23 right=11/12 SERVO pan=30 tilt=31"), "new pins reported");
+  CHECK(has(o, "READY rover_motor v4.2 mega range=400cm"), "READY v4.2 mega");
+  CHECK(has(o, "US front=3/4 left=22/23 right=11/12 rear=24/25 SERVO pan=30 tilt=31 DHT=26"), "pins reported (with the rear sensor + DHT)");
   // servos stay off until set up
   send("P30;"); run(20); o = take();
   CHECK(has(o, "ERR P servos are not set up yet"), "P before Y refused");
@@ -102,7 +110,7 @@ int main() {
   CHECK(tiltServo.attached() && tiltServo.attaches == before + 1, "U after X re-attaches");
   // status
   send("?"); run(10); o = take();
-  CHECK(has(o, "STATUS v4.1 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
+  CHECK(has(o, "STATUS v4.2 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
   // W: servo travel (v4.1). The middle (1450 us) never moves; wider travel = bigger real angles; pulses clamped 400..2700
   send("Y90,90,1,90,1,90,600,0,0;"); run(400); take();
   send("P0;"); run(800); take();
@@ -126,6 +134,61 @@ int main() {
   // half command timeout
   send("P1"); run(400); send("2"); run(10); o = take();
   CHECK(has(o, "OK speed 2"), "half command times out, digit is a speed again");
+  // ───── v4.2: the new sensors ─────
+  run(1100); o = take();
+  CHECK(has(o, "D -1 -1 -1 -1"), "D line has 4 distances (rear = -1 without a sensor)");
+  CHECK(has(o, "E\n") && !has(o, "temp=") && !has(o, "gas=") && !has(o, "batmv=") && !has(o, "ax=") && !has(o, "encl="),
+        "E line without sensors: nothing made up (floating pins are left out)");
+  // rear sensor: protects reversing
+  g_echo_us[25] = 10 * 58; run(400); take();
+  send("B"); run(10); o = take();
+  CHECK(currentDir == 'S' && has(o, "BLOCKED backward: rear 10cm"), "B refused when the rear sensor sees 10 cm");
+  send("M-40,-40;"); run(10); o = take();
+  CHECK(currentDir == 'S' && has(o, "BLOCKED backward"), "M backward refused when the rear is blocked");
+  send("F"); run(10); o = take(); CHECK(currentDir == 'F', "forward still allowed with the rear blocked");
+  send("S"); run(10); take();
+  g_echo_us[25] = 0; run(400); take();
+  send("B"); run(10); take(); CHECK(currentDir == 'B', "B allowed when the rear is clear");
+  g_echo_us[25] = 12 * 58; for (int i = 0; i < 4; i++) { send("K"); run(200); } o = take();
+  CHECK(currentDir == 'S' && has(o, "OBSTACLE stopped: rear 12cm"), "reversing stops when something comes close behind");
+  g_echo_us[25] = 0; run(400); o = take();
+  // DHT22
+  dhtSet(551, 234); g_dht_present = true; run(3000); o = take();
+  CHECK(has(o, " temp=23.4 hum=55.1"), "DHT22 23.4 C 55.1 % read (interrupts on, checksum OK)");
+  dhtSet(480, -52); run(2600); o = take();
+  CHECK(has(o, " temp=-5.2 hum=48.0"), "DHT22 below zero");
+  dhtSet(480, 300, true); run(2600); o = take();
+  CHECK(has(o, " temp=-5.2"), "a bad checksum is ignored (the last good value stays)");
+  g_dht_present = false; run(8000); o = take();
+  std::string last = o.substr(o.rfind("E"));
+  CHECK(!has(last, "temp="), "DHT22 unplugged: left out after 3 failed reads");
+  // analog: MQ-135 and the battery divider
+  g_analog[A1] = 300; g_analog[A0] = 650; run(6000); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(has(last, " gas=300"), "MQ-135 on A1 found and read");
+  CHECK(has(last, " batmv=3177"), "battery divider on A0: millivolts at the pin");
+  g_analog[A1] = -1; run(6000); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(!has(last, "gas=") && has(last, "batmv="), "MQ-135 unplugged: left out, the battery stays");
+  // MPU6050 (found later: looked for every 5 s)
+  g_mpu_present = true; run(6000); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(has(last, " ax=0 ay=0 az=1000 bump=0"), "MPU6050 found: 1 g down, no jolt");
+  g_acc[0] = 16384; run(40); g_acc[0] = 0; run(1100); o = take();
+  CHECK(has(o, "bump=414"), "a jolt is reported as bump (milli-g)");
+  run(1100); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(has(last, "bump=0"), "bump resets after the report");
+  g_acc[0] = 11585; g_acc[2] = 11585; run(1100); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(has(last, " ax=707") && has(last, " az=707"), "tilted 45 degrees: ax = az = 707 mg");
+  g_mpu_present = false; run(1100); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(!has(last, "ax="), "MPU6050 unplugged: left out");
+  // wheel encoders
+  for (int i = 0; i < 5; i++) g_isr[18]();
+  for (int i = 0; i < 7; i++) g_isr[19]();
+  run(1100); o = take(); last = o.substr(o.rfind("E"));
+  CHECK(has(last, " encl=5 encr=7"), "wheel encoder pulses counted (D18 / D19 interrupts)");
+  send("?"); run(10); o = take();
+  CHECK(has(o, "sensors=") && has(o, "battery,") && has(o, "encoders,"), "status lists the sensors that answer");
+  // the motors still stop by themselves while sensors are read
+  send("F"); run(10); run(900); o = take();
+  CHECK(currentDir == 'S' && has(o, "WATCHDOG"), "watchdog still works with all the sensor reading");
   printf(fails ? "FAILED %d\n" : "ALL OK\n", fails);
   return fails != 0;
 }

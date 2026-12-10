@@ -63,6 +63,7 @@ class Track:
         self.speed = 0.0                    # degrees per second (+ = moving to the robot's right)
         self.frontal_since = None
         self.greeted = False                # the life engine marks people it already talked to
+        self.seen_n = 0                     # the perception's picture count when they were last seen
         self.update(det, t)
 
     def update(self, det, t):
@@ -132,6 +133,8 @@ class Perception:
         self.last = None             # the last picture's result
         self.motion = None           # (t, angle, elev) where something moved
         self.fps = 0.0
+        self.result_n = 0            # pictures analysed so far (to tell "no new picture yet" from "they are gone")
+        self.result_t = 0.0          # when the newest picture was taken
         self._n, self._n_t = 0, time.time()
         self._detect = {}            # id -> [event, result]
         self._detect_id = 0
@@ -303,6 +306,8 @@ class Perception:
         dets = self._detections(res, head)
         now = time.time()
         with self.lock:
+            self.result_n += 1
+            self.result_t = t
             # match: nearest direction first, similar distance
             pairs = []
             for tr in self.tracks.values():
@@ -318,14 +323,19 @@ class Perception:
                 if tid in took_t or j in took_d:
                     continue
                 self.tracks[tid].update(dets[j], t)
+                self.tracks[tid].seen_n = self.result_n
                 took_t.add(tid)
                 took_d.add(j)
             for j, d in enumerate(dets):
                 if j not in took_d:
                     tr = Track(self._next_id, d, t)
+                    tr.seen_n = self.result_n
                     self.tracks[tr.id] = tr
                     self._next_id += 1
-            for tid in [k for k, tr in self.tracks.items() if now - tr.last > FORGET_S]:
+            # forget someone only when NEW pictures came without them (a busy Pi, e.g. while the voice talks,
+            # gives fewer pictures: that is not the person leaving)
+            for tid in [k for k, tr in self.tracks.items()
+                        if now - tr.last > FORGET_S and (self.result_n - tr.seen_n >= 3 or now - tr.last > 10)]:
                 del self.tracks[tid]
             if res.get('motion'):
                 cx, cy, _ = res['motion']
@@ -396,11 +406,21 @@ class Perception:
                 pass
 
     # ---------- what the life engine asks ----------
+    def missed(self, tr):
+        """How many newer pictures did NOT show this person (0 = no new picture since: the Pi is just slow)."""
+        return max(0, self.result_n - getattr(tr, 'seen_n', self.result_n))
+
+    def still_there(self, tr, max_age=0.7, now=None):
+        """Seen within max_age, or not seen only because no new picture came yet (slow pictures while the robot
+        talks: the voice uses the processor). A person is only 'gone' when 2 newer pictures missed them."""
+        age = (now or time.time()) - tr.last
+        return age <= max_age or (self.missed(tr) < 2 and age <= 3.0)
+
     def people(self, max_age=0.7, confirmed=True):
         now = time.time()
         with self.lock:
             return [tr for tr in self.tracks.values()
-                    if now - tr.last <= max_age and (tr.confirmed or not confirmed)]
+                    if self.still_there(tr, max_age, now) and (tr.confirmed or not confirmed)]
 
     def get(self, tid):
         with self.lock:

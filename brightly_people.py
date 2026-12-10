@@ -54,6 +54,8 @@ class PeopleService:
         self.opencv = None
         self.lock = threading.Lock()
         self.capture = None          # fn() -> path of a fresh JPEG (set by the brain / portal)
+        self.before_photos = None    # fn(seconds) -> the life engine keeps the head still for that long (brain)
+        self.after_photos = None     # fn(name or None) -> the life engine carries on (no new hello for them)
         self.seen = {}               # name -> time last seen
         self.last = {'t': 0, 'faces': []}
         self._started = False
@@ -156,6 +158,12 @@ class PeopleService:
         watches it, so right after opening a page it can still be starting)."""
         if self.capture is None:
             raise RuntimeError('no camera available')
+        if self.before_photos is not None:
+            try:
+                self.before_photos(n * gap + wait_s + 3)
+                time.sleep(0.4)                  # let the head settle: a moving camera gives blurred faces
+            except Exception:
+                pass
         out = []
         for i in range(n):
             src = self.capture()
@@ -223,6 +231,11 @@ class PeopleService:
             shutil.move(thumb, os.path.join(THUMBS, person['id'] + '.jpg'))
         self._save(people)
         self.seen[name] = time.time()
+        if self.after_photos is not None:
+            try:
+                self.after_photos(name)
+            except Exception:
+                pass
         return {'id': person['id'], 'name': name, 'samples': len(person['embeddings']), 'added': len(embs)}
 
     def forget(self, who):

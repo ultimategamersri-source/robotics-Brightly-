@@ -1,7 +1,8 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-02, session 10 (heat 75/79 °C + what uses the processor, OLED driver rewrite, hearing ~3x faster,
-customer suggestions on the tablet, AI health "Gemini DOWN", driving after an obstacle / Wi-Fi hiccups). This file is the single source of truth for continuing the
+Updated 2026-12-10, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
+conversations, the school chatbot service, many languages, a real crisis plan, social sense, sketch v4.2 sensors + Data
+tab, Checks & help tab removed). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
 Be honest in every message to KK: say what was tested **on the real robot** and what only **with fakes**.
 
@@ -10,11 +11,11 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `main`: session 10 was merged as PR #8). First read `docs/HANDOFF.md` completely (sections 7g and 7h
-> are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> branch `claude/nice-goodall-h5xhx7`, or `main` if a PR merged it). First read `docs/HANDOFF.md` completely
+> (section 7i is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
-> `main`. Then do the "Next session: to-do list" in section 9,
+> `claude/nice-goodall-h5xhx7` (or `main` if newer). Then do the "Next session: to-do list" in section 9,
 > in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
 
 ---
@@ -33,9 +34,10 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   Do **not** add port auto-detection to `rover_brain.py` (its `SerialLink` only reconnects to the
   same `SERIAL_PORT`, `/dev/ttyACM0`). (The standalone `brightly_portal.py` main() has its own
   fallback scan; that's older code and only used when the portal runs without the brain.)
-* **Git:** session 10 worked on `claude/youthful-hopper-9ifnry` (started from `main` after PR #7 was merged); it was
-  merged into `main` as PR ultimategamersri-source/robotics-Brightly-#8 on 2026-12-07 and the branch deleted. The install
-  block now uses `main`. Next session: start from `main`. PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) held all of session 9 and is merged. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
+* **Git:** session 11 worked on `claude/nice-goodall-h5xhx7` (started from `main` after PR ultimategamersri-source/robotics-Brightly-#8 = session 10 was
+  merged); no PR opened (KK didn't ask). Next session: start from that branch (or `main` if a PR merged it). The install
+  block (README, STARTUP_PROCEDURE §2, §4 here) points at `claude/nice-goodall-h5xhx7`: switch it to `main` once merged.
+  Session 10 worked on `claude/youthful-hopper-9ifnry` (merged as #8). PR ultimategamersri-source/robotics-Brightly-#7 (branch `claude/friendly-ride-uxm4pa` → main) held all of session 9 and is merged. Session 9 worked on `claude/friendly-ride-uxm4pa` (started from `claude/gallant-knuth-l20x3a` = sessions 6–8; sessions 4–5: `claude/practical-wozniak-pm2xy4`).
   PRs #4, #5 merged into `main`; #6 (startup procedure) open at the end of session 8, plus the session-8
   handover commit on the branch. A new session: start from `main` (after merging the open PR) or from
   `claude/friendly-ride-uxm4pa`, whichever is newer; develop on the branch your session is given.
@@ -46,7 +48,7 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
   KK asks. Commit messages end with the attribution lines your session's system gives, e.g.:
   ```
   Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_013Hw1MCUBD9qVJX1vnPVBxx
+  Claude-Session: https://claude.ai/code/session_013Hw1MGzrnf3od75C7FzFU3
   ```
   (a new session should use the attribution lines its own system gives). No model identifiers in
   commits, code comments or docs.
@@ -101,8 +103,14 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
 * **OLED face (session 9): works on the Pi** (KK first had SDA/SCL on the Arduino; moved to the Pi's pins 3/5).
   128×64 I2C SSD1306 (or SH1106): VCC pin 17 (3.3 V), GND pin 9, SDA pin 3 (GPIO2), SCL pin 5 (GPIO3).
 * **Tablet** (Samsung, Chrome) on the robot = the robot's ears (page `/ears`).
-* **Not present yet:** GPS module (planned on UART GPIO14/15), wheel encoders, battery-voltage
-  sensor, a microphone on the Pi.
+* **Not present yet:** GPS module (planned on UART GPIO14/15), a microphone on the Pi.
+* **New sensors coming (KK, session 11):** rear HC-SR04, DHT22, MQ-135, MPU6050, battery divider, wheel encoders.
+  Sketch **v4.2** reads all of them (pins: PARTS_GUIDE pin map + "Where to fit the new sensors"); console → **Data**.
+* **School chatbot (KK's other repo `ultimategamersri-source/msss-testing`, folder `Brightly/`):** a FastAPI service
+  on Cloud Run, `https://msss-backend-961983851669.asia-south1.run.app` (`POST /ask {question, session_id}` →
+  `{answer, session_id}`, `GET /health`, `POST /session/end`). **KK: never change that repo** ("just find and paste the
+  URL, everything is fine already"). It has its own dashboard / on-off. Its folder holds a credential file
+  (`sheets-test/…key.json`): never read, copy or print it.
 * **No ESP32** (KK's decision, session 9): robot mic = USB mic; sensors go on the Mega.
 * **Friend Sriram's parts** (not available now): ESP32-S3 (not used), INMP441 mic, MAX98357A amp, DHT22,
   MQ-135, MPU6050, HC-SR04. Where each would go: docs/VOICE_INTEGRATION.md and docs/PARTS_GUIDE.md.
@@ -136,7 +144,7 @@ Plus **power ON/OFF** (off = stops, quiet, ignores everything except "wake up").
   `chrome://flags/#unsafely-treat-insecure-origin-as-secure` = `http://192.168.68.109:8000`.
 * **Install / update = one block** (tools/pi/install.sh; backs up first; never touches data):
   ```
-  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+  cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/nice-goodall-h5xhx7 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
   ```
   Then restart: `~/start_rover.sh`. The old `tools/pi/patch_*.py` scripts are superseded.
 
@@ -242,7 +250,7 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_oled.py` (session 9, driver rewritten session 10) | OLED face: 15 emotions; SSD1306/SH1106 driver writing `/dev/i2c-1` directly (one transfer per changed screen area, smbus only as fallback), one retry per transfer, set-up + full redraw every 10 s; `summary()` for Health; `demo`, `show <emotion>`, `sheet out.png`, `doctor [seconds]` (+ wire test); env `OLED`, `OLED_ADDR`, `OLED_BUS`, `OLED_FLIP` | session 10: simulated SSD1306/SH1106 chip decoding the bytes back to pixels, with 5 % injected I2C errors (0 wrong pictures); **KK's real OLED still drops out (old driver)** |
 | `brightly_static/ears.html` | **tablet ears v2** (session 5): 24 h listening, face | Chromium fake mic |
 | `brightly_static/map.js` | map page: 2D editor + 3D (three.js r160 in `vendor/`) | Playwright |
-| `brightly_static/checks.json` | 74 test checks in 13 groups (Checks & help page) | – |
+| `brightly_static/checks.json` | test checks used by `tools/make_test_sheet.py` (the Checks & help page was removed in session 11, KK) | – |
 | `brightly_state.py` | power, modes, settings, personalities, memory, alerts, examples | unit + browser |
 | `brightly_nav.py` | map, dead reckoning, A*, closed-loop moves, obstacle waits | simulation only |
 | `brightly_gps.py` | NMEA reader, stuck flag, demo mode | fake GPS on a pty |
@@ -253,19 +261,23 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `brightly_people.py` (new) | people store + face worker client, commands, C-3PO greetings | real photos (Lena) via the fake robot |
 | `faces_worker.py` (new) | OpenCV YuNet 2023mar (needs OpenCV ≥ 4.8) + SFace; JSON lines; match ≥ 0.40 | real photos: same person 0.90–1.0, stranger 0.16 |
 | `brightly_scan.py` | **MegaRig** (session 9: servos via the Mega, limits, set-up wizard, angle estimate) + old ServoRig (Pi GPIO) + look-around (±90 + body turn to see behind) | fake Mega + fake world |
-| `brightly_life.py` (session 9) | the life engine (behaviour state machine, head/body control, crisis, liveliness, voice commands) | fake world: life_scenarios.py 34/34 |
+| `brightly_life.py` (session 9) | the life engine (behaviour state machine, head/body control, crisis plan (s11), hold for photos (s11), liveliness, voice commands) | fake world: life_scenarios.py 53 checks (s11) |
 | `brightly_perception.py` (session 9) | starts perception_worker, tracks people in room directions, distances, names in the background | fake world |
 | `perception_worker.py` (session 9) | Coral people + YuNet faces (480 px) + motion, JSON lines; `detect` command for photo files; `--fake` | YuNet on photos; **Coral path NOT tested** (no Coral here) |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
-| `firmware/rover_motor/rover_motor.ino` (**v4.1**, session 10: W = servo turn range) | Mega only: motors, 3 sonars (new pins), guard, Z, **M**, camera servos **Y/P/U/X** with limits | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
+| `brightly_chatbot.py` (session 11) | the school chatbot service as Brightly's answerer for customers' school questions; sessions per customer; robot/room questions and "no answer" replies stay with Brightly; status for the Dashboard card | fake chatbot (`tools/dev/fake_chatbot.py`); **the real service was not reachable from the cloud box (proxy)** |
+| `brightly_lang.py` (session 11) | language of a message (script + Hinglish words), names, reply rule for the AI, Piper voice per language / eSpeak | unit + fake whisper `-l auto` |
+| `brightly_social.py` (session 11) | social sense: date + special days, AI-made greetings (pool + personal), people it knows (`~/brightly_data/social.json`), room picture, heated-argument scoring + calm lines, side-talk [QUIET] rule, someone waiting | self-test + fake robot (no cloud AI there: fallback lines) |
+| `brightly_sensors.py` (session 11) | sketch v4.2 E lines → values, battery %, tilt, wheel speed, history (15 min / 24 h), CSV per day (30 days), alerts | self-test + fake Arduino + session11.js |
+| `firmware/rover_motor/rover_motor.ino` (**v4.2**, session 11: rear sonar guard D24/D25, DHT22 D26, MQ-135 A1, battery A0, MPU6050 D20/D21, encoders D18/D19, `E` line) | Mega only: motors, 3+1 sonars, guard, Z, **M**, camera servos **Y/P/U/X** with limits, W, the new sensors | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), `vision()` + `GeminiProvider.see()`; session 10: per-provider state (ok / trouble / down + plain reason, `plain_reason()`), longer rests while failing (15→30→…→300 s, 404 = 10 min), `probe()`, `start_watch()` (failing provider skipped, re-checked in the background) | 22 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
 | `tools/pi/get_face_models.sh` (new) | downloads YuNet + SFace into ~/brightly_models, checks OpenCV version | URLs checked in session 5 |
 | `tools/pi/voice_test.py` (→ `~/brightly_voice_test.py`) | **voice doctor** (session 7): Pi/memory/power, piper + libs + espeak-ng-data, every voice, one-shot + kept-loaded Piper, aplay, eSpeak, then RESULT with fixes | fake Piper only |
 | `tools/pi/powerlog.sh` | power logger | – |
-| `tools/dev/*` | **fake robot test rig** (see tools/dev/README.md); `smoke.js` (all pages, chat, theme, phone drawers, scan, ears) and new `scenarios.js` (crisis colours, add a person, ears sync, power off, offline) | used in sessions 5–6 |
+| `tools/dev/*` | **fake robot test rig** (see tools/dev/README.md); session 11: `fake_chatbot.py`, `session11.js` (33 console checks), `sensors.json`, `say_lang.txt`; `smoke.js` (all pages, chat, theme, phone drawers, scan, ears) and new `scenarios.js` (crisis colours, add a person, ears sync, power off, offline) | used in sessions 5–6 |
 | `docs/PARTS_GUIDE.md` | where to plug every part; §10 camera servos, §10b face recognition (session 6) | – |
 | `docs/TEST_SHEET.md` | printable **74** tests, generated by `tools/make_test_sheet.py` from checks.json | – |
 | `docs/VOICE_INTEGRATION.md`, `docs/PLAN.md`, `README.md` | voice/mic options, plan, install + "what's new" | – |
@@ -601,7 +613,97 @@ slower"; "look around recognises the same person twice".
 
 ---
 
+## 7i. What session 11 built (2026-12-10)
+
+KK's list (session start): (1) "Alive ruins the other functions: remember me, picture taking, Alive kicks in and disturbs
+eye contact, photos…"; (2) multilingual; (3) use the school chatbot service (other repo) on the rover, with a Dashboard
+on/off that keeps the address; (4) "the bot never follows (face tracking) while talking"; (5) operator and customer
+conversation memory mixed ("what was the last thing I asked" gave the operator's question): separate tracks; (6) remove
+the Checks & help tab; (7) crisis mode should do something useful: ask the operator how to proceed, no answer → look for
+people, ask if they are OK, guide them to the entrance, leave those who say "no need, I already know" ("improve this
+seriously"); (8) **never change the chatbot repo**; (9) real intelligence: context-aware greetings (the day), a real
+picture of who is in the room, notice a heated argument and stop it, advice like a human (not "I am Brightly, do you need
+help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit them + a **Data** tab.
+
+* **(1) Steady for photos:** `Life.hold(why, s)` / `release(name)` / `holding()`, `_tick_hold` (head eases onto the person,
+  slow small corrections, no hello / glances / nods / driving, perception at 2 pictures/s). Used by "remember my face"
+  (brain: hold 30 s, waits until it stopped talking, then the photos), the people photos in the console
+  (`PeopleService.before_photos/after_photos`) and "what do you see". The learned person counts as greeted.
+* **(4) Face contact while talking:** `Perception.result_n` + `Track.seen_n`: "still there" counts pictures, not seconds
+  (a slow / hot Pi no longer drops the person); while a customer talks (`heard_t` < 45 s) the person in view is them →
+  engaged + face contact, no "Hi, hello there!"; a face lost for a moment keeps the head on their last place; the talking
+  nod is added on top of face contact (`_nod_start`, `NOD_DEG`) instead of fighting it.
+* **(5) Tracks:** `history_for(who)`: customer = only their own lines (+ "[Operator] (made you say this…)" lines),
+  operator = everything labelled; `new_customer(why)` at goodbye / they left / someone new (`Life.on_customer_end`), also
+  starts a new chatbot session. `CUSTOMER_CONTEXT_RULES` in the customer's prompt.
+* **(3) School chatbot:** `brightly_chatbot.py`, settings `chatbot{enabled, url, who: customers|everyone, timeout_s}`
+  (URL = KK's service by default). Routing in `_run_instruct`: customers' questions that are not about the robot / room /
+  moving / emergencies (`_ROBOT_TOPIC`) go to `/ask` with that customer's session id; slow (> 10 s), down, "disabled" or an
+  "I'm not sure / no information" answer (`_NO_ANSWER`) → Brightly's own AI. Dashboard card "School chatbot": switch,
+  address + Save, who, **Test it**, status (working / not answering / switched off in its own dashboard, last Q→A).
+* **(2) Languages:** `brightly_lang.py` + ears: multilingual whisper model found by itself (`WHISPER_MODEL_MULTI`, else
+  `~/whisper.cpp/models/ggml-base.bin`…), `-l auto` with the detected language + probability (`LAST_STT`); settings
+  `language{hear: auto|en|code, reply: same|code, voices}`; the AI answers in the turn's language; speech: Piper voice for
+  that language if present (suggested names in `PIPER_SUGGEST`, **not checked live: huggingface was blocked here**; the
+  console's download block checks the URL with `curl -fsI` first), else eSpeak; stop words in Hindi / Tamil / Telugu /
+  Kannada… Settings → Languages card (status, lists, help blocks).
+* **(7) Crisis plan:** see HOW_IT_WORKS §7 "Crisis". `crisis{ask_operator, wait_s 45 (10-600), guide, exit_place}`;
+  `CRISIS_DECISIONS` search / stay / manual; GET `/api/crisis`, POST `{action:'decide', decision}`; Dashboard Crisis card
+  (question + countdown, people with their state, plan log) + choice buttons in the crisis banner on every page; Settings
+  → Crisis plan card. Brain: `crisis_hear()` before the AI in crisis mode, `_exit_place()` (setting, else a map place
+  called entrance / exit / gate / main door / reception / assembly), `_crisis_report()` → console alerts.
+* **(9/10) Social sense:** `brightly_social.py` (HOW_IT_WORKS §7 "Social sense"); prompt gets `today_text()` (special
+  days, fixed dates only: no lunar festivals like Diwali, they move every year), `room_text()`, `ADVICE_RULES`, the
+  `[QUIET]` side-talk rule; ears/tablet lines without the wake word go to `overheard()` (loudness from whisper's clip,
+  `loud_db`); step-in → calm line (AI-made, fallback lines) + operator alert; `offer_waiting()`; greetings pool via the
+  cloud AI (`Life.greeting` hook). Settings → Smart behaviour (greetings, room, room photo every N min = **0 by default**,
+  asks before enabling because photos go to the cloud, step in, side talk). Dashboard "The room now" card.
+* **(11) Sensors:** sketch **v4.2** (firmware_test 72 checks: D with 4 distances, E line, rear guard for B / M / OBSTACLE,
+  DHT22 good / negative / bad checksum / unplugged, analog present / floating, MPU6050 found / 45° / unplugged, bump,
+  encoders, status list). `SerialLink` parses 4-5 numbers in D (rear) and `E` lines → `brightly_sensors`. GET
+  `/api/data?range=600|3600|86400`. Console **Data** tab: 7 tiles (missing sensor = "not plugged in · where"), one
+  chart per measure (small multiples, crosshair + tooltip, gaps where a sensor was unplugged), sensor list with pins,
+  alerts, alarm levels, a numbers table; nav badge on a fresh alert. Fitting positions: PARTS_GUIDE.
+* **(6)** Checks & help tab removed: old links `#help` → Settings → **Guides** (the docs viewer). `checks.json` stays for
+  the printable test sheet.
+* Other: the console shows "Raspberry Pi 4 + Arduino Mega"; installer copies the 4 new modules; console v5.9 · session 11.
+* **Tests (fakes only):** firmware 72/72; life_scenarios 3 runs of 53 checks, 52 each time, a different miss each time:
+  the old greeting-text check (now accepts the day-aware hello), "after stop following it does not drive" (the body was
+  turning on the spot with stop + turn sent 10 times a second: fixed in `_tick_engaged`, the check now allows turning on
+  the spot), and once "person at +20°: greet" (greeted later than the 15 s window: the known timing flakiness, §8); new crisis checks (ask operator, countdown, alert,
+  "are you all right", decide stay, "no need I know the way" → left, timeout → search, "I'm hurt" → HURT alert) all pass;
+  scenarios.js 81 checks `FAILED: none` (2 old checks rewritten: the customer's prompt must NOT show the operator's lines);
+  session11.js 33/33; smoke.js `ERRORS: none`; test_scan ALL OK; LLM 22/22. Chatbot routing on the fake chatbot
+  (library/fee → chatbot, "which direction are you looking?" → Brightly, Hindi → Brightly's AI, Hinglish "mujhe library
+  ka time batao" → chatbot). **Nothing of session 11 has run on the real robot; the real chatbot URL and the Piper voice
+  names could not be reached from the cloud box.**
+
+---
+
 ## 8. Known problems / honest limits
+
+* **Session 11, all on fakes only.** Not tried on the real robot: hold for photos, face contact while talking, separate
+  tracks, the chatbot routing, languages, the crisis plan, social sense, sketch v4.2 and the Data tab.
+* **The real school chatbot** was not reachable from the cloud test box (its proxy refused the host), so the routing was
+  only tested against `fake_chatbot.py` (same API as KK's `api.py`). First check on the Pi: Dashboard → School chatbot →
+  **Test it**. Which questions count as "about the robot" (`_ROBOT_TOPIC`) is a word list: tune it with KK's real questions.
+* **Piper voice names** for other languages (`PIPER_SUGGEST`) come from memory of the rhasspy list and could not be checked
+  (huggingface blocked here): the download block checks first and says VOICE NOT FOUND. eSpeak always works as fallback.
+* **Multilingual hearing is slower:** `ggml-base.bin` (multilingual) is bigger than tiny.en; KK's Pi took 6.5 s with base.en
+  vs 4.5 s with tiny.en on the 11 s sample, expect about that. "Hears: English" in Settings → Languages keeps the fast English model.
+* **Smart greetings / calm lines / room picture need the cloud AI** (Gemini / NVIDIA). Offline it uses fixed lines.
+  Special days are fixed dates only (no Diwali, Holi, Eid… which move each year). The room photo to the vision AI is off
+  (0 min) until KK and the school agree.
+* **Heated-argument detection** = words + shouting + "!" + loudness compared with the room's usual; it can miss quiet
+  arguments and may react to loud play. It only hears lines the ears / tablet transcribe (no wake word needed). Cooldown
+  90 s; the operator gets an alert each time. Switch: Settings → Smart behaviour.
+* **Crisis guiding** drives only with "Moves by itself" ON and needs an exit place on the map (dead reckoning drifts);
+  without driving it tells people the way. The person matching (same person within 25°) can mix up two people standing
+  close together.
+* **Sensors (v4.2):** MQ-135 values are relative (no ppm) and drift with temperature; set the alarm after watching a normal
+  day. The battery % is for a resting 12 V lead-acid (12.7 V full, 11.8 V empty); it reads low while the motors pull.
+  Encoders count pulses only (no direction). DHT22 read with interrupts on (the encoders keep counting); a failed read is
+  skipped, 3 in a row = "not plugged in" (re-tried every 10 s).
 
 * **Natural voice on the real Pi failed (session 7): cause found** (newer voice files, old Piper; see
   §7c.1), fix pushed, **not yet confirmed on the Pi**. If it still fails: doctor output again.
@@ -670,28 +772,28 @@ slower"; "look around recognises the same person twice".
 
 ## 9. Next session: to-do list (in this order)
 
-0. Session 10 later: KK uploads **sketch v4.1**, then Settings → Camera servos → Head position: Full left / right / up,
-   raise Turn range until ±90° is real (no buzzing); set the front / straight ahead / lowest point there; Head speed to
-   taste. Then: does Alive use the tilt now, does face contact keep the face in the picture, does Look around count
-   each person once? Also: which OLED test picture looked right, Health → Speech-to-text times with tiny.en.
-   Then the rest of this item: ask KK for the results of the session-10 blocks (STARTUP_PROCEDURE): update installed + clean start output; Health →
-   "CPU temperature" + "What uses the processor" after 10 min with Alive on (and whether a heatsink/fan is fitted);
-   `python3 ~/brightly_oled.py doctor 30` output (robot stopped; touch each wire during the wire test); the
-   speech-to-text speed test (old vs new options) and the Health "Speech-to-text" time; whether driving still stops
-   ("no 'still holding' signal … X s" lines) and `iw wlan0 get power_save`; Health → AI cards (is Gemini DOWN with 503
-   "high demand"? then maybe another Gemini model, checked live). Fix what they show.
-1. (from session 9, still open) Update installed? Sketch **v4.1** uploaded (needs `~/bin/arduino-cli lib install Servo`
-   once; port /dev/ttyUSB0)? Drive → "What the Arduino says": `READY rover_motor v4.1 mega`. Check the 3 sensors on the
-   Drive radar (now 4 updates a second).
-2. Servos: wired to D30/D31 with their own 5 V supply + common GND? Run the set-up wizard (PARTS_GUIDE §10), then the
-   checks in group 9 and "life-face-contact".
-3. Behaviour with "Moves by itself" OFF: watch, face contact, greet, 5 s interest, crisis (checks group 15). Then ON with
-   the wheels lifted, then on the floor: follow me / stop following / go back. Tune speeds/gains.
-4. Coral: confirm the perception worker sees whole people ("sees with the Coral (people)" in Settings → Behaviour).
-5. Hardware advice still open: heatsink + fan, official 5.1 V 3 A supply. Next new part (KK may agree): battery divider
-   on A0 → `V 12.6` from the sketch → battery % in the console.
-6. Still open: OLED emotions on the real screen; RANGE (collision) on-floor tests; Coral + crisis scan; battery divider →
-   A0; map calibration on the floor; GPS; USB mic; institutional chat API; supervisor call to a phone.
+1. **KK updates the robot** (STARTUP_PROCEDURE §2, branch `claude/nice-goodall-h5xhx7`) and checks the start lines:
+   `Sensors: ready for sketch v4.2 (Data tab)`, `Smart: on (Today is …)`. Ask for the output if anything is red.
+2. **School chatbot:** Dashboard → School chatbot → **Test it** (`✓ working`)? Then on the tablet: a school question
+   (goes to the chatbot), "which direction are you looking?" (stays with Brightly), switch off/on (address stays).
+   Tune `_ROBOT_TOPIC` / `_NO_ANSWER` with KK's real questions and the service's real "don't know" wording.
+3. **Photos + face contact:** "remember my face" with Alive on: does the head stay still and keep the face in the picture?
+   Talk to it from the tablet while standing in front of it: does it keep face contact (no new hello)?
+4. **Two tracks:** operator types something in the console, then a customer asks on the tablet "what did I ask last?" →
+   their own question (or "you haven't asked yet").
+5. **Languages:** download `ggml-base.bin` (§4 block), say something in Hindi / Tamil / Telugu at the tablet: Settings →
+   Languages "Last heard"; the answer language; eSpeak / a Piper voice speaking it; the hearing time (Health).
+6. **Crisis test day** (wheels lifted first, then on the floor with Moves by itself ON and an Entrance place on the map):
+   switch to Crisis → the console asks → answer / let it time out → stand in front, answer "yes" (guided), "no need, I
+   know the way" (left alone), "I'm hurt" (HURT alert, stays). Adjust the wait time and the words.
+7. **Smart behaviour:** greetings on the real AI (do they fit the day? not too long?), "The room now" card with 2-3 people,
+   an acted argument near the tablet (does it step in, too early / too late?), two people chatting in front of it (quiet?).
+8. **Sensors, one at a time** (PARTS_GUIDE "Where to fit"): upload **v4.2** (STARTUP_PROCEDURE §3), `?` in the serial
+   monitor lists what it found; Data tab tiles fill in. Battery: compare with a multimeter, adjust Divider. MQ-135: watch a
+   normal day, then set the alarm. MPU6050: tilt the robot by hand (Tilt chart).
+9. Still open from session 10 (if not done): sketch v4.1/v4.2 Turn range + Head position, OLED test picture answer,
+   whisper times, Health → AI cards, heatsink + fan, official 5.1 V 3 A supply, Coral people detection, floor tests of
+   follow / go back / guiding, GPS, USB mic, supervisor call to a phone.
 
 ---
 
@@ -716,5 +818,9 @@ slower"; "look around recognises the same person twice".
 * Session 10: heat 75/79 °C + what uses the processor, OLED driver rewrite + wire test, hearing ~3x faster (whisper
   options) + words first, customer suggestions on the tablet, AI health (Gemini DOWN, watcher, Test the AI), driving
   after an obstacle / Wi-Fi hiccups, fast radar.
+* Session 11: Alive steady for photos + face contact while talking, separate customer / operator conversations, the
+  school chatbot service (Dashboard switch), many languages, crisis plan (ask the operator → search, ask, guide, leave
+  those who know the way, report the hurt), social sense (day-aware greetings, room picture, step into arguments, quiet
+  side talk, someone waiting, advice like a person), sketch v4.2 sensors + Data tab, Checks & help removed.
 * Session 7: everything in §7c (voice recovery + doctor, mic tap/tap, touch driving, Speak exactly,
   conversation notes, who-said-what context, moves only when asked, supervisor call, 74 checks).

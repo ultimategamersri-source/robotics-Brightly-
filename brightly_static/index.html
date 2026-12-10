@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.8">
+<link rel="stylesheet" href="/static/app.css?v=5.9">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -25,14 +25,14 @@
     <a href="#conversations" data-nav="conversations"><i data-icon="chat"></i><span>Conversations</span><span id="helpbadge" class="badge" hidden>!</span></a>
     <a href="#teach" data-nav="teach"><i data-icon="teach"></i><span>Teach</span></a>
     <a href="#scan" data-nav="scan"><i data-icon="scan"></i><span>Look around</span></a>
+    <a href="#data" data-nav="data"><i data-icon="chart"></i><span>Data</span><span id="databadge" class="badge" hidden>!</span></a>
     <a href="#health" data-nav="health"><i data-icon="health"></i><span>Health</span></a>
     <a href="#logs" data-nav="logs"><i data-icon="logs"></i><span>Logs</span><span id="lbadge2" class="badge" hidden>0</span></a>
     <a href="#settings" data-nav="settings"><i data-icon="settings"></i><span>Settings</span></a>
-    <a href="#help" data-nav="help"><i data-icon="help"></i><span>Checks &amp; help</span></a>
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.8 · session 10</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.9 · session 11</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -64,6 +64,14 @@
 <main>
 <!-- ═══════════ HOME (dashboard) ═══════════ -->
 <section class="page" data-page="home">
+  <div class="card crisiscard" id="crisiscard" hidden>
+    <div class="row wrap"><h2 style="margin:0"><i data-icon="alert"></i> Crisis</h2><span class="tag" id="cr-phase"></span><span class="spacer"></span><span class="muted" id="cr-exit"></span></div>
+    <div id="cr-ask"></div>
+    <div class="crgrid">
+      <div><h3>People found</h3><ul class="plist" id="cr-people"><li class="empty">Nobody yet.</li></ul></div>
+      <div><h3>What happened</h3><ul class="feed" id="cr-log"><li class="empty">…</li></ul></div>
+    </div>
+  </div>
   <div class="kpis" id="kpis">
     <div class="kpi navy"><span class="kl"><i data-icon="people"></i>People</span><b id="k-people">–</b><small id="k-people-s">known by face</small><a class="kact" href="#teach/people" title="Introduce someone" aria-label="Introduce someone"><i data-icon="plus"></i></a></div>
     <div class="kpi navy"><span class="kl"><i data-icon="chat"></i>Talks today</span><b id="k-heard">–</b><small id="k-heard-s">things heard</small><button type="button" class="kact" data-openchat title="Talk to Brightly" aria-label="Talk to Brightly"><i data-icon="send"></i></button></div>
@@ -112,6 +120,25 @@
   </div>
 
   <div class="homerow">
+    <div class="card roomcard" id="roomcard">
+      <div class="row wrap"><h2 style="margin:0"><i data-icon="people"></i> The room now</h2><span class="spacer"></span><span class="tag" id="room-mood"></span></div>
+      <p class="roomline" id="room-line">…</p>
+      <ul class="plist" id="room-people"><li class="empty">Nobody in view.</li></ul>
+      <p class="hint" id="room-note"></p>
+    </div>
+    <div class="card botcard" id="botcard">
+      <div class="row"><h2 style="margin:0"><i data-icon="chat"></i> School chatbot</h2><span class="spacer"></span>
+        <label class="switch" title="Use the school chatbot for school questions"><input type="checkbox" id="bot-on" aria-label="Use the school chatbot"><span></span></label></div>
+      <div id="botstatus" class="statusbox" style="margin-top:10px">…</div>
+      <label class="field col1">Service address
+        <span class="row"><input id="bot-url" type="url" spellcheck="false" placeholder="https://…run.app" style="flex:1;min-width:0" aria-label="Chatbot service address"><button id="botsave">Save</button></span></label>
+      <label class="field">Answers <select id="bot-who" aria-label="Who the chatbot answers"><option value="customers">customers</option><option value="everyone">customers and me (the operator)</option></select></label>
+      <div class="row wrap" style="margin-top:10px"><button id="bottest" class="primary">Test it</button><span id="botres" class="muted"></span></div>
+      <p class="hint">School questions go to this chatbot. Questions about the robot, the room, moving, people and emergencies stay with Brightly's own AI. Switched off, Brightly answers everything itself; the address stays saved.</p>
+    </div>
+  </div>
+
+  <div class="homerow">
     <div class="card recent">
       <div class="row"><h2 style="margin:0">Recent activity</h2><span class="spacer"></span><a href="#logs" class="seeall">See all <i data-icon="arrow"></i></a></div>
       <ul class="feed" id="feed"><li class="empty">Nothing yet today.</li></ul>
@@ -127,7 +154,7 @@
     <span><b>New here?</b> Introduce yourself in Teach → People so Brightly greets you by name, then ask it something in the chat.</span>
     <span class="spacer"></span>
     <a class="btn small primary" href="#teach/people">Introduce yourself</a>
-    <a class="btn small ghost" href="#help">Test list</a>
+    <a class="btn small ghost" href="#settings/guides">Guides</a>
   </div>
 </section>
 
@@ -444,6 +471,41 @@
   <div id="loglist"></div>
 </section>
 
+<!-- ═══════════ DATA (the new sensors, sketch v4.2) ═══════════ -->
+<section class="page" data-page="data" hidden>
+  <div class="card explainer"><p>What the robot's sensors measure, live. Each sensor is optional: plug it into the <b>Arduino Mega</b>, upload sketch <b>v4.2</b>, and it shows up here by itself within a few seconds. Kept on the robot for 30 days in <code>~/brightly_data/sensors</code>.</p></div>
+  <div id="dataproblem"></div>
+  <div class="tiles" id="datatiles"></div>
+  <div class="row wrap datahead">
+    <h2 style="margin:0">Over time</h2><span class="spacer"></span>
+    <div class="seg small" id="datarange" role="group" aria-label="Time range"><button data-r="600" class="on">10 min</button><button data-r="3600">1 hour</button><button data-r="86400">24 hours</button></div>
+  </div>
+  <div class="chartgrid" id="datacharts"></div>
+  <div class="datarow">
+    <div class="card">
+      <h2>Sensors and where they plug in</h2>
+      <ul class="checkrows" id="datasensors"></ul>
+      <p class="hint">Wiring with pictures: <a href="#settings/guides" data-doc="PARTS_GUIDE.md">Parts guide</a> §6–9. A sensor that is not plugged in is simply left out: nothing is made up.</p>
+    </div>
+    <div class="card">
+      <h2>Alerts</h2>
+      <ul class="feed" id="dataalerts"><li class="empty">No alerts.</li></ul>
+      <details class="more"><summary>Alarm levels and the battery</summary>
+        <div class="formgrid">
+          <label>Smoke / gas alarm from (0–1023) <input id="sn-gas_alert" type="number" min="50" max="1023"></label>
+          <label>Too hot from (°C) <input id="sn-hot_c" type="number" min="20" max="90"></label>
+          <label>Tipped over from (°) <input id="sn-tilt_alert" type="number" min="5" max="90"></label>
+          <label>Battery full (V) <input id="sn-battery_full_v" type="number" min="5" max="30" step="0.1"></label>
+          <label>Battery empty (V) <input id="sn-battery_empty_v" type="number" min="4" max="29" step="0.1"></label>
+          <label>Divider (100k + 33k = 4.03) <input id="sn-divider" type="number" min="1" max="20" step="0.01"></label>
+        </div>
+        <div class="row wrap" style="margin-top:10px"><button id="snsave" class="primary">Save</button><span class="hint" style="margin:0">Battery %: 12 V lead-acid, measured at rest (it reads lower while the motors pull).</span></div>
+      </details>
+    </div>
+  </div>
+  <details class="numbers card"><summary>Show the numbers (newest first)</summary><div id="datatable"></div></details>
+</section>
+
 <!-- ═══════════ SETTINGS ═══════════ -->
 <section class="page" data-page="settings" hidden>
   <div class="settingsgrid">
@@ -575,40 +637,51 @@
     </div>
     <div class="card" id="set-crisis">
       <h2><i data-icon="alert"></i> Crisis mode</h2>
+      <label class="radio"><input type="checkbox" id="cr-ask_operator"><span><b>Ask me first how to proceed</b><small>When crisis mode starts, Brightly asks on this console: search for people and guide them out, stay and help who comes, or you drive it.</small></span></label>
+      <label class="field">If I don't answer within <input type="number" id="cr-wait_s" min="10" max="600" aria-label="seconds"> s, it searches for people by itself</label>
+      <label class="radio"><input type="checkbox" id="cr-guide"><span><b>Take people to the exit</b><small>Drives them to the exit place on the map. Needs a map place and "Moves by itself" (Behaviour). Otherwise it explains the way.</small></span></label>
+      <label class="field">Exit place <select id="cr-exit_place" aria-label="Exit place"></select></label>
       <label class="radio"><input type="checkbox" id="cscan"><span><b>Look for people with the camera</b><small>Checks every few seconds; announces only after seeing a person twice in a row.</small></span></label>
-      <label class="field">Check every <input type="number" id="cscans" min="5" max="120" aria-label="seconds"> seconds <button id="cscansave">Save</button></label>
+      <label class="field">Check every <input type="number" id="cscans" min="5" max="120" aria-label="seconds"> seconds</label>
+      <div class="row wrap" style="margin-top:10px"><button id="crsave" class="primary">Save</button></div>
+      <p class="hint">People who answer "no need, I know the way" are left alone. Anyone who doesn't answer, or says they are hurt, is reported to you with where they are.</p>
+    </div>
+    <div class="card" id="set-language">
+      <h2><i data-icon="chat"></i> Languages</h2>
+      <div id="langstatus" class="statusbox">…</div>
+      <label class="field">It hears <select id="lg-hear" aria-label="Language it hears"></select></label>
+      <label class="field">It answers in <select id="lg-reply" aria-label="Language it answers in"></select></label>
+      <p class="hint">"Any language" needs the multilingual whisper model (see below); English-only models hear English only. A natural voice per language is used when its Piper file is on the Pi, otherwise the eSpeak robot voice speaks that language.</p>
+      <details class="more"><summary>Add hearing and voices for other languages (PuTTY)</summary><div id="langhelp"></div></details>
+    </div>
+    <div class="card" id="set-smart">
+      <h2><i data-icon="spark"></i> Smart behaviour</h2>
+      <label class="radio"><input type="checkbox" id="sm-greetings"><span><b>Thoughtful greetings</b><small>Hellos that fit the moment: the day, the time, a special day, or what a known person asked last time. Made by the AI in the background, so the hello isn't slower.</small></span></label>
+      <label class="radio"><input type="checkbox" id="sm-room"><span><b>Understand the room</b><small>Keeps a picture of who is here, for how long, who stands together, who waits. The AI uses it in its answers.</small></span></label>
+      <label class="field">Describe the room with the vision AI every <input type="number" id="sm-room_ai_min" min="0" max="120" aria-label="minutes"> min (0 = never)</label>
+      <label class="radio"><input type="checkbox" id="sm-step_in"><span><b>Calm heated arguments</b><small>Notices loud, angry talk between people nearby, steps in like a calm adult (no robot speech) and tells you.</small></span></label>
+      <label class="radio"><input type="checkbox" id="sm-side_talk"><span><b>Don't interrupt</b><small>When people talk to each other (not to Brightly), it keeps quiet.</small></span></label>
+      <div class="row wrap" style="margin-top:10px"><button id="smsave" class="primary">Save</button></div>
     </div>
     <div class="card" id="set-memory">
       <h2><i data-icon="logs"></i> Conversation memory</h2>
       <label class="field">New conversation after <input type="number" id="sesstimeout" min="1" max="60" aria-label="minutes"> minutes of quiet <button id="sesssave">Save</button></label>
       <p class="hint">After this, short-term memory is cleared (a new customer). Long-term facts stay.</p>
     </div>
+    <div class="card wide" id="set-guides">
+      <h2><i data-icon="help"></i> Guides</h2>
+      <div class="docbtns row wrap">
+        <button data-doc="STARTUP_PROCEDURE.md">Startup procedure: every command</button>
+        <button data-doc="PARTS_GUIDE.md">Parts guide: where to plug what</button>
+        <button data-doc="TEST_SHEET.md">Test sheet (printable)</button>
+        <button data-doc="VOICE_INTEGRATION.md">Voice and microphones</button>
+        <button data-doc="HANDOFF.md">Project status</button>
+      </div>
+      <div class="doc" id="docview"><p class="hint">Pick a guide above.</p></div>
+    </div>
   </div>
 </section>
 
-<!-- ═══════════ HELP ═══════════ -->
-<section class="page" data-page="help" hidden>
-  <div class="grid-help">
-    <div class="card">
-      <div class="row wrap"><h2 style="margin:0">Test list</h2><span class="spacer"></span><span id="checkcount" class="tag"></span><button id="checkreset" class="ghost small">Clear all</button></div>
-      <div class="progress big"><i id="checkbar"></i></div>
-      <div id="checklist"></div>
-    </div>
-    <div class="col">
-      <div class="card">
-        <h2>Guides</h2>
-        <div class="docbtns">
-          <button data-doc="STARTUP_PROCEDURE.md">Startup procedure: every command</button>
-          <button data-doc="PARTS_GUIDE.md">Parts guide: where to plug what</button>
-          <button data-doc="TEST_SHEET.md">Test sheet (printable)</button>
-          <button data-doc="VOICE_INTEGRATION.md">Voice and microphones</button>
-          <button data-doc="HANDOFF.md">Project status</button>
-        </div>
-      </div>
-      <div class="card doc" id="docview"><p class="hint">Pick a guide above.</p></div>
-    </div>
-  </div>
-</section>
 </main>
 </div>
 
@@ -641,6 +714,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.8"></script>
+<script type="module" src="/static/app.js?v=5.9"></script>
 </body>
 </html>

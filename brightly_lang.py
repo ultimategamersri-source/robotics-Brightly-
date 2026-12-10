@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+BRIGHTLY LANG: many languages (KK, session 11: "multilingual coverage needed").
+
+  hearing   whisper.cpp with a MULTILINGUAL model (ggml-base.bin / ggml-tiny.bin, not the .en ones) and
+            "-l auto" understands ~100 languages and says which one it heard (brightly_ears).
+  answering the AI is told the language of the latest message and answers in it (also mixed Hindi-English
+            "Hinglish": it answers the same way). Settings > Language: reply = 'same' or one fixed language.
+  speaking  a Piper voice for that language if one is in ~/piper/piper (e.g. hi_IN-pratham-medium.onnx),
+            otherwise the eSpeak voice for it (robotic, but it pronounces the language), otherwise English.
+
+detect(text) works on the text itself: the script (Devanagari, Tamil, Telugu, Arabic, ...) gives the language
+at once; for Latin letters a few very common words decide (Spanish, French, German, Hinglish...); else English.
+Run it to test:  python3 brightly_lang.py "आप कैसे हैं?"
+"""
+import glob
+import os
+import re
+
+NAMES = {   # code: (English name, own name, eSpeak voice)
+    'en': ('English', 'English', 'en-us'), 'hi': ('Hindi', 'हिन्दी', 'hi'), 'ta': ('Tamil', 'தமிழ்', 'ta'),
+    'te': ('Telugu', 'తెలుగు', 'te'), 'kn': ('Kannada', 'ಕನ್ನಡ', 'kn'), 'ml': ('Malayalam', 'മലയാളം', 'ml'),
+    'bn': ('Bengali', 'বাংলা', 'bn'), 'mr': ('Marathi', 'मराठी', 'mr'), 'gu': ('Gujarati', 'ગુજરાતી', 'gu'),
+    'pa': ('Punjabi', 'ਪੰਜਾਬੀ', 'pa'), 'or': ('Odia', 'ଓଡ଼ିଆ', 'or'), 'ur': ('Urdu', 'اردو', 'ur'),
+    'ne': ('Nepali', 'नेपाली', 'ne'), 'ar': ('Arabic', 'العربية', 'ar'), 'fa': ('Persian', 'فارسی', 'fa'),
+    'es': ('Spanish', 'Español', 'es'), 'fr': ('French', 'Français', 'fr'), 'de': ('German', 'Deutsch', 'de'),
+    'it': ('Italian', 'Italiano', 'it'), 'pt': ('Portuguese', 'Português', 'pt'), 'nl': ('Dutch', 'Nederlands', 'nl'),
+    'ru': ('Russian', 'Русский', 'ru'), 'uk': ('Ukrainian', 'Українська', 'uk'), 'el': ('Greek', 'Ελληνικά', 'el'),
+    'tr': ('Turkish', 'Türkçe', 'tr'), 'zh': ('Chinese', '中文', 'cmn'), 'ja': ('Japanese', '日本語', 'ja'),
+    'ko': ('Korean', '한국어', 'ko'), 'th': ('Thai', 'ไทย', 'th'), 'vi': ('Vietnamese', 'Tiếng Việt', 'vi'),
+    'id': ('Indonesian', 'Bahasa Indonesia', 'id'), 'ms': ('Malay', 'Bahasa Melayu', 'ms'),
+    'sw': ('Swahili', 'Kiswahili', 'sw'), 'pl': ('Polish', 'Polski', 'pl'),
+}
+# 'hi-en' = Hindi written in English letters ("Hinglish"): answered the same way, spoken with the English voice
+NAMES['hi-en'] = ('Hinglish (Hindi in English letters)', 'Hinglish', 'en-us')
+
+# Piper voices that exist for Indian languages (rhasspy/piper-voices; download both .onnx and .onnx.json)
+PIPER_SUGGEST = {'hi': 'hi_IN-pratham-medium', 'te': 'te_IN-maya-medium', 'ml': 'ml_IN-meera-medium',
+                 'ne': 'ne_NP-google-medium', 'es': 'es_ES-davefx-medium', 'fr': 'fr_FR-siwis-medium',
+                 'de': 'de_DE-thorsten-medium', 'ar': 'ar_JO-kareem-medium', 'ru': 'ru_RU-irina-medium',
+                 'zh': 'zh_CN-huayan-medium'}
+
+_SCRIPTS = [   # (first, last codepoint, language)
+    (0x0900, 0x097F, 'hi'), (0x0980, 0x09FF, 'bn'), (0x0A00, 0x0A7F, 'pa'), (0x0A80, 0x0AFF, 'gu'),
+    (0x0B00, 0x0B7F, 'or'), (0x0B80, 0x0BFF, 'ta'), (0x0C00, 0x0C7F, 'te'), (0x0C80, 0x0CFF, 'kn'),
+    (0x0D00, 0x0D7F, 'ml'), (0x0600, 0x06FF, 'ar'), (0x0E00, 0x0E7F, 'th'), (0x0370, 0x03FF, 'el'),
+    (0x0400, 0x04FF, 'ru'), (0xAC00, 0xD7AF, 'ko'), (0x3040, 0x30FF, 'ja'), (0x4E00, 0x9FFF, 'zh'),
+]
+_WORDS = {   # very common words written in Latin letters
+    'hi-en': {'kya', 'hai', 'hain', 'aap', 'mujhe', 'mera', 'meri', 'kaise', 'kaisa', 'nahi', 'nahin', 'kahan', 'kaha',
+              'kyun', 'kyu', 'bhai', 'acha', 'accha', 'theek', 'thik', 'haan', 'batao', 'bataiye', 'chahiye', 'hoon',
+              'hum', 'tum', 'tumhara', 'kitna', 'kaun', 'jao', 'chalo', 'raha', 'rahi', 'karo', 'kariye', 'dijiye',
+              'namaste', 'shukriya', 'dhanyavaad', 'ji', 'yahan', 'wahan', 'abhi', 'kab', 'kuch', 'bahut'},
+    'es': {'el', 'la', 'los', 'las', 'que', 'por', 'para', 'donde', 'dónde', 'cómo', 'como', 'hola', 'gracias',
+           'quiero', 'necesito', 'está', 'esta', 'usted', 'qué', 'baño', 'es', 'una', 'un', 'yo', 'mi'},
+    'fr': {'le', 'les', 'des', 'est', 'je', 'vous', 'nous', 'où', 'bonjour', 'merci', 'comment', 'pourquoi',
+           'suis', 'avez', 'êtes', 'une', 'un', 'pas', 'cest', "c'est", 'oui', 'toilettes', 'moi'},
+    'de': {'der', 'die', 'das', 'und', 'ist', 'ich', 'sie', 'wo', 'wie', 'hallo', 'danke', 'bitte', 'nicht', 'ein',
+           'eine', 'ja', 'nein', 'mein', 'haben', 'bin', 'toilette'},
+    'it': {'il', 'gli', 'che', 'dove', 'come', 'ciao', 'grazie', 'sono', 'voglio', 'perché', 'questo', 'bagno'},
+    'pt': {'onde', 'obrigado', 'obrigada', 'você', 'não', 'olá', 'quero', 'estou', 'banheiro', 'uma', 'um'},
+    'id': {'apa', 'saya', 'anda', 'dimana', 'terima', 'kasih', 'tidak', 'ini', 'itu', 'mau', 'bisa', 'selamat'},
+    'tr': {'nerede', 'merhaba', 'teşekkür', 'ederim', 'evet', 'hayır', 'ben', 'bir', 'bu', 'nasıl'},
+    'sw': {'habari', 'asante', 'wapi', 'ndiyo', 'hapana', 'mimi', 'wewe', 'jambo', 'karibu'},
+}
+_EN = {'the', 'is', 'are', 'you', 'what', 'where', 'how', 'can', 'please', 'thank', 'thanks', 'hello', 'i', 'my',
+       'me', 'to', 'of', 'and', 'a', 'it', 'do', 'want', 'need', 'help', 'go', 'here', 'there', 'this', 'that'}
+_URDU_HINT = re.compile('[ٹڈڑںھےۓ]')
+
+
+def detect(text, hint=None):
+    """Language code of a sentence. hint = what whisper said it heard (trusted for Latin-letter text)."""
+    t = str(text or '')
+    counts = {}
+    for ch in t:
+        o = ord(ch)
+        for lo, hi, code in _SCRIPTS:
+            if lo <= o <= hi:
+                counts[code] = counts.get(code, 0) + 1
+                break
+    letters = sum(1 for ch in t if ch.isalpha())
+    if counts:
+        code, n = max(counts.items(), key=lambda kv: kv[1])
+        if n >= max(2, 0.3 * letters):
+            if code == 'ar' and _URDU_HINT.search(t):
+                return 'ur'
+            if code == 'hi' and hint in ('mr', 'ne'):
+                return hint
+            if code == 'ja' or (code == 'zh' and counts.get('ja')):
+                return 'ja'
+            return code
+    words = re.findall(r"[a-zà-ÿ'ıışğç]+", t.lower())
+    if not words:
+        return hint if hint in NAMES else 'en'
+    score = {code: sum(1 for w in words if w in vocab) for code, vocab in _WORDS.items()}
+    en = sum(1 for w in words if w in _EN)
+    best, n = max(score.items(), key=lambda kv: kv[1])
+    if n >= 2 and n > en:
+        return best
+    if n >= 1 and len(words) <= 3 and en == 0:
+        return best
+    if hint and hint in NAMES and hint != 'en' and en == 0 and hint not in ('hi', 'ta', 'te', 'kn', 'ml', 'bn', 'ar'):
+        return hint                                # Latin-letter languages whisper recognised (e.g. 'nl', 'pl')
+    return 'en'
+
+
+def name(code):
+    return NAMES.get(code, (code, code, code))[0]
+
+
+def settings():
+    try:
+        import brightly_state
+        return dict({'hear': 'auto', 'reply': 'same', 'voices': {}},
+                    **(brightly_state.get_state().s.get('language') or {}))
+    except Exception:
+        return {'hear': 'auto', 'reply': 'same', 'voices': {}}
+
+
+def reply_language(heard_code):
+    """Which language the answer should be in."""
+    c = settings()
+    fixed = c.get('reply', 'same')
+    if fixed and fixed != 'same':
+        return fixed
+    return heard_code or 'en'
+
+
+def prompt_rule(code):
+    """One line for the AI about the language of its answer."""
+    if code in (None, '', 'en'):
+        return ("Language: answer in English. If the customer speaks another language, answer in that language "
+                "instead.")
+    if code == 'hi-en':
+        return ("Language: the customer writes Hindi in English letters (Hinglish). Answer the same way: simple "
+                "Hinglish in English letters, as people in India speak.")
+    nm = name(code)
+    return (f"Language: the latest message is in {nm}. Answer ONLY in {nm}, in its own script, in short, "
+            f"natural, spoken sentences (no English unless it is a name or a word they used).")
+
+
+# ---------- voices ----------
+PIPER_DIR = os.path.expanduser('~/piper/piper')
+
+
+def piper_voices():
+    """{language code: [voice file names]} found in ~/piper/piper."""
+    out = {}
+    for p in sorted(glob.glob(os.path.join(PIPER_DIR, '*.onnx'))):
+        b = os.path.basename(p)
+        if os.path.getsize(p) < 1_000_000 or not os.path.isfile(p + '.json'):
+            continue
+        code = b.split('_', 1)[0].split('-', 1)[0].lower()
+        out.setdefault(code, []).append(b)
+    return out
+
+
+def voice_for(code):
+    """('piper', path) | ('espeak', voice) | (None, None) for speaking this language. English: (None, None) =
+    the normal voice."""
+    if code in (None, '', 'en', 'hi-en'):
+        return None, None
+    c = settings()
+    want = (c.get('voices') or {}).get(code)
+    if want and os.path.isfile(os.path.join(PIPER_DIR, want)):
+        return 'piper', os.path.join(PIPER_DIR, want)
+    found = piper_voices().get(code)
+    if found:
+        medium = [v for v in found if 'medium' in v] or found
+        return 'piper', os.path.join(PIPER_DIR, medium[0])
+    return 'espeak', NAMES.get(code, (None, None, code))[2]
+
+
+def status():
+    """For the console: languages with a natural voice here, and what to download."""
+    pv = piper_voices()
+    return {'piper': pv, 'suggest': PIPER_SUGGEST,
+            'names': {k: [v[0], v[1]] for k, v in NAMES.items()}, 'settings': settings()}
+
+
+# ---------- "stop" in other languages (works before the AI, even switched off) ----------
+STOP_WORDS = {'RUKO', 'RUKIYE', 'RUK', 'RUK JAO', 'BAS', 'THAMBO', 'NILLU', 'NILLUNGA', 'NIRUTHU', 'AAGU', 'AAPU',
+              'NILLISU', 'PARA', 'ALTO', 'ARRETE', 'ARRÊTE', 'HALT STOP', 'STOPP', 'FERMA',
+              'रुको', 'रुकिए', 'बस', 'நில்லு', 'நிறுத்து', 'ఆగు', 'ఆపు', 'നിൽക്കൂ', 'ನಿಲ್ಲಿಸು', 'থামো'}
+
+
+if __name__ == '__main__':
+    import sys
+    for s in sys.argv[1:] or ['where is the library', 'आप कैसे हैं?', 'mujhe library jana hai', 'dónde está el baño',
+                              'நூலகம் எங்கே?', 'లైబ్రరీ ఎక్కడ ఉంది?']:
+        c = detect(s)
+        print(f"{c:6} {name(c):12} {voice_for(c)}  {s}")

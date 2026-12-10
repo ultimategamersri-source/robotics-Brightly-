@@ -694,7 +694,8 @@ class Portal:
                        'fps': round(self.camera.fps, 1), 'error': self.camera.error,
                        'idle': self.camera.idle and not self.camera.wanted()},
             'pi': pi_telemetry(),
-            'battery': 'not measured yet (no voltage sensor)',
+            'battery': self._battery(),
+            'sensors': self._sensors_summary(),
             'llm': llm,
             'vision': self.last_look,
             'events': self.events[-12:],
@@ -714,7 +715,34 @@ class Portal:
             'help': self.extra['help']() if self.extra.get('help') else None,
             'life': self._life_summary(),
             'oled': self._oled_summary(),
+            'chatbot': self._chatbot_summary(),
         }
+
+    @staticmethod
+    def _battery():
+        try:
+            import brightly_sensors
+            return brightly_sensors.get().battery_text() or 'not measured (battery divider on A0, sketch v4.2)'
+        except Exception:
+            return 'not measured'
+
+    @staticmethod
+    def _sensors_summary():
+        try:
+            import brightly_sensors
+            s = brightly_sensors.get()
+            return {'present': s.present(), 'now': s.row(), 'alerts': list(s.alerts)[-3:]}
+        except Exception as e:
+            return {'error': str(e)}
+
+    @staticmethod
+    def _chatbot_summary():
+        try:
+            import brightly_chatbot
+            c = brightly_chatbot.get().status()
+            return {k: c.get(k) for k in ('enabled', 'state', 'detail', 'who', 'latency_s', 'answered')}
+        except Exception as e:
+            return {'state': 'error', 'detail': str(e)}
 
     @staticmethod
     def _oled_summary():
@@ -735,7 +763,8 @@ class Portal:
         per = lf.get('perception') or {}
         return {'state': lf.get('state'), 'msg': lf.get('msg'), 'mood': lf.get('mood'), 'moving': lf.get('moving'),
                 'auto_move': lf.get('auto_move'), 'enabled': lf.get('enabled'),
-                'people': len(per.get('people') or []), 'seeing': per.get('running'), 'error': lf.get('error') or per.get('error')}
+                'people': len(per.get('people') or []), 'seeing': per.get('running'), 'error': lf.get('error') or per.get('error'),
+                'holding': lf.get('holding'), 'crisis': lf.get('crisis')}
 
     @staticmethod
     def _people_summary():
@@ -846,6 +875,7 @@ class Portal:
             self.tablet_last = {'t': time.time(), 'text': text, 'command': command}
             if command is None:
                 blog('heard', f'[tablet] heard (ignored, no wake word): {text}')
+                brightly_ears.overheard(text, 'tablet')           # an argument starting? (the brain decides)
                 return {'ok': True, 'heard': text, 'ignored': 'no wake word (say "Rover, ...")',
                         'took_s': r.get('took_s')}
             heard_s = round(time.time() - t0, 1)
@@ -1301,7 +1331,7 @@ def _api_profile(p, q):
     svc, sc = _people(), _scanner()
     vs = p.extra['voice_status']() if p.extra.get('voice_status') else {}
     up = _read('/proc/uptime').split()
-    return {'name': 'Brightly', 'model': 'ROVER-1 · Raspberry Pi 4 + Arduino Uno',
+    return {'name': 'Brightly', 'model': 'ROVER-1 · Raspberry Pi 4 + Arduino Mega',
             'mode': st.mode if st else 'standby', 'power': st.power if st else True,
             'about': first, 'facts': sum(1 for m in (st.memory if st else []) if m.get('enabled', True)),
             'places': len(nav.places()) if nav else 0, 'heard_today': heard,
@@ -1586,11 +1616,97 @@ def _api_scan_set(p, d):
     raise ValueError('action must be run or test')
 
 
+def _api_chatbot(p, q):
+    """The school chatbot service: on/off, address, who it answers, and how it is doing."""
+    import brightly_chatbot
+    return brightly_chatbot.get().status()
+
+
+def _api_chatbot_set(p, d):
+    import brightly_chatbot
+    bot = brightly_chatbot.get()
+    act = d.get('action')
+    if act == 'test':
+        r = bot.test()
+        blog('llm', f"[portal] chatbot test: {'OK' if r['ok'] else 'FAILED'} ({r['detail']})")
+        r['status'] = bot.status()
+        return r
+    if act == 'new_session':
+        bot.new_session()
+        return {'ok': True, 'message': 'The chatbot starts fresh conversations now.', 'status': bot.status()}
+    raise ValueError('action must be test or new_session')
+
+
+def _api_crisis(p, q):
+    fn = p.extra.get('crisis')
+    if not fn:
+        return {'running': False, 'error': 'crisis help runs with the brain and the life engine'}
+    out = fn() or {}
+    out['running'] = True
+    st = _state()
+    if st is not None:
+        out['settings'] = st.s.get('crisis', {})
+    return out
+
+
+def _api_crisis_set(p, d):
+    fn = p.extra.get('life_action')
+    if not fn:
+        return {'ok': False, 'error': 'crisis help runs with the brain and the life engine'}
+    if d.get('action') != 'decide':
+        raise ValueError('action must be decide')
+    ok, msg = fn('crisis_decide', d)
+    blog('did', f"[crisis] console: {d.get('decision')}: {msg}")
+    return {'ok': ok, 'message' if ok else 'error': msg}
+
+
+def _api_data(p, q):
+    """The Data tab: the new sensors (sketch v4.2). range = seconds of history (600 = 10 min ... 86400 = 24 h)."""
+    import brightly_sensors
+    try:
+        rng = int(q.get('range') or 600)
+    except ValueError:
+        rng = 600
+    rng = max(60, min(86400, rng))
+    out = brightly_sensors.get().status(rng)
+    link = p.extra.get('link')
+    out['firmware'] = getattr(link, 'firmware', None) if link is not None else None
+    out['running'] = link is not None
+    return out
+
+
+def _api_room(p, q):
+    """Dashboard 'The room now': who is here, groups, waiting, the mood, today (brightly_social)."""
+    import brightly_social
+    so = brightly_social.get()
+    out = so.status()
+    out['running'] = so._thread is not None
+    return out
+
+
+def _api_language(p, q):
+    """Languages: what it hears, how it answers, which natural voices are installed, what to download."""
+    import brightly_lang
+    out = brightly_lang.status()
+    try:
+        import brightly_ears
+        hear = brightly_ears.language_setting()
+        model, lang, note = brightly_ears.model_for(hear) if brightly_ears.WHISPER_MODEL else (None, None, None)
+        out['ears'] = {'status': brightly_ears.whisper_status(), 'model': os.path.basename(model) if model else None,
+                       'multi_model': os.path.basename(brightly_ears.WHISPER_MODEL_MULTI or '') or None,
+                       'lang': lang, 'note': note, 'last': {k: brightly_ears.LAST_STT.get(k)
+                                                           for k in ('lang', 'lang_p', 'text', 't')}}
+    except Exception as e:
+        out['ears'] = {'status': f'ears not available: {e}'}
+    return out
+
+
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
            'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
            'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
            'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help,
-           'life': _api_life}
+           'life': _api_life, 'chatbot': _api_chatbot, 'crisis': _api_crisis, 'language': _api_language,
+           'data': _api_data, 'room': _api_room}
 def _api_llm_set(p, d):
     """Test the AI now: a tiny question to each cloud AI (Gemini, NVIDIA) and a check of the offline one."""
     if d.get('action') != 'test':
@@ -1618,7 +1734,7 @@ def _api_llm_set(p, d):
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
             'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set,
-            'life': _api_life_set, 'llm': _api_llm_set}
+            'life': _api_life_set, 'llm': _api_llm_set, 'chatbot': _api_chatbot_set, 'crisis': _api_crisis_set}
 
 
 # ───────────────────────── entry points ─────────────────────────

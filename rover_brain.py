@@ -189,6 +189,14 @@ Only move, guide, look or change the volume when the LATEST message clearly asks
 use [CMD:NORMAL:S:0]. The operator's instructions come before a customer's. Never write the labels
 [Customer] or [Operator] in your answer."""
 
+# A customer gets their own track: they never see what the operator typed (KK, session 11).
+CUSTOMER_CONTEXT_RULES = """You are talking with a customer: a person in front of you, heard through your microphone or the
+tablet. The conversation shown is ONLY between you and this customer. When they ask what they said
+or asked before, answer from it. A line "[Operator] (made you say this to the customer)" means your
+supervisor made you say those words to them. You know nothing else that was said today: never mention
+other people's questions. Only move, guide, look or change the volume when the LATEST message clearly
+asks you to; otherwise use [CMD:NORMAL:S:0]. Never write the labels [Customer] or [Operator]."""
+
 # How to treat the people at the robot (standby mode): they are customers.
 CUSTOMER_RULES = """Customers: everyone heard through your microphone or the tablet is a customer. Treat them the
 way a good front desk does: welcome them, listen to what they actually need, and answer that in one or
@@ -197,6 +205,14 @@ question back. Offer the next useful step (guide them to the place, or call a pe
 if you know it. Never invent facts, prices, times or promises: if you don't know, say so and offer to
 call a person. If they are upset, apologise once, stay calm and offer to call a person. Thank them
 when they say goodbye."""
+
+# Talking like a thoughtful person, not a machine (session 11)
+ADVICE_RULES = """Speak like a thoughtful, caring person at a front desk, not like a machine. When someone shares a
+worry or a problem (lost, late, stressed about an exam, had a fight, feels unwell), first acknowledge it in a
+few warm words, then give ONE practical suggestion, and offer to call a staff member if it is serious. Never
+lecture, never say "as a robot" or "as an AI", never announce what you are doing ("I can help you with your
+heated conversation"). If someone asks what is special today, use the date line above. Small talk is fine:
+keep it short and kind."""
 
 TAG_RULES = """End every reply with EXACTLY ONE tag:
   [CMD:SPEED:DIR:SECS]  for movement
@@ -426,7 +442,14 @@ def describe_vision():
     if not VISION_ENABLED:
         return "Sorry, my camera isn't set up yet."
 
-    objs = capture_and_detect()
+    if _LIFE is not None:
+        _LIFE.hold('what do you see', 5)               # a steady picture (no glance in the middle of it)
+        time.sleep(0.5)
+    try:
+        objs = capture_and_detect()
+    finally:
+        if _LIFE is not None:
+            _LIFE.release()
     names = []
     if _PEOPLE is not None and any(l == 'person' for l, _ in objs):
         try:
@@ -952,7 +975,7 @@ def _clean_cache():
         print(f"  [voice] removed {removed} broken voice clips from the cache")
 
 
-def _piper_oneshot(text, out_path, timeout=60):
+def _piper_oneshot(text, out_path, timeout=60, voice=None):
     """One Piper run for one text (the original, most compatible way). Raises with the reason."""
     tmp = os.path.join(PIPER_TMP, f'one_{threading.get_ident()}.wav')
     os.makedirs(PIPER_TMP, exist_ok=True)
@@ -960,7 +983,7 @@ def _piper_oneshot(text, out_path, timeout=60):
         os.remove(tmp)
     except OSError:
         pass
-    r = subprocess.run([PIPER_BIN] + _piper_args() + ['--output_file', tmp],
+    r = subprocess.run([PIPER_BIN] + _piper_args(voice) + ['--output_file', tmp],
                        input=text.encode(), capture_output=True, timeout=timeout)
     if r.returncode != 0 or _wav_frames(tmp) == 0:
         err = [l for l in r.stderr.decode(errors='replace').splitlines() if l.strip()]
@@ -1047,6 +1070,14 @@ def _robot_is_talking():
     return _speaking.is_set() or not _speech_q.empty() or time.time() - _speech_ended_at < 0.7
 
 
+def _wait_quiet(max_s=8.0):
+    """Wait until the robot stopped talking (at most max_s seconds)."""
+    end = time.time() + max_s
+    time.sleep(0.2)
+    while _robot_is_talking() and time.time() < end:
+        time.sleep(0.1)
+
+
 class _Spoken:
     """Returned by speak(); .join(timeout) waits until that reply has been played."""
     def __init__(self):
@@ -1064,9 +1095,9 @@ def _espeak_bin():
     return shutil.which('espeak-ng') or shutil.which('espeak')
 
 
-def _speak_espeak(text):
+def _speak_espeak(text, voice=None):
     """Instant robotic voice (no neural model): starts in ~0.1 s."""
-    p1 = subprocess.Popen([_espeak_bin(), '-v', ESPEAK_VOICE, '-s', '165', '-p', '40', '--stdout', text],
+    p1 = subprocess.Popen([_espeak_bin(), '-v', voice or ESPEAK_VOICE, '-s', '165', '-p', '40', '--stdout', text],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     p2 = subprocess.Popen(['aplay', '-q'], stdin=p1.stdout, stderr=subprocess.PIPE)
     p1.stdout.close()
@@ -1143,11 +1174,63 @@ def _voice_engine():
     return engine
 
 
+def _speak_language(clean, code):
+    """Another language: its Piper voice if there is one in ~/piper/piper, else eSpeak's voice for it.
+    True = spoken; False = no voice for it (the normal voice says it)."""
+    try:
+        import brightly_lang
+        kind, voice = brightly_lang.voice_for(code)
+    except Exception:
+        return False
+    if kind == 'piper' and VOICE_STATUS['mode'] != 'broken':
+        cache = os.path.join(os.path.expanduser('~/piper/cache'), os.path.basename(voice).rsplit('.', 1)[0])
+        os.makedirs(cache, exist_ok=True)
+        clip = os.path.join(cache, os.path.basename(_cache_path(clean)))
+        try:
+            if not (os.path.isfile(clip) and _wav_frames(clip) > 0):
+                t0 = time.time()
+                _piper_oneshot(clean, clip, voice=voice)
+                _log_only('system', f'[voice] {code} voice {os.path.basename(voice)}: {time.time() - t0:.1f}s')
+            _play_file(clip)
+            return True
+        except Exception as e:
+            print(f"  [voice] {os.path.basename(voice)} failed ({e}): robot voice for {code}")
+            kind, voice = 'espeak', code
+    if kind == 'espeak' and _espeak_bin():
+        try:
+            import brightly_lang
+            ev = brightly_lang.NAMES.get(code, (None, None, code))[2]
+        except Exception:
+            ev = code
+        try:
+            _speak_espeak(clean, ev)
+            return True
+        except Exception as e:
+            print(f"  [voice] eSpeak {ev} failed: {e}")
+    return False
+
+
+_lang_warned = set()
+
+
 def _speech_loop():
     while True:
-        clean, cached, ticket = _speech_q.get()
+        item = _speech_q.get()
+        clean, cached, ticket = item[:3]
+        code = item[3] if len(item) > 3 else None
         _speaking.set()
         try:
+            if code is None:
+                try:
+                    import brightly_lang
+                    code = brightly_lang.detect(clean)
+                except Exception:
+                    code = 'en'
+            if code not in ('en', 'hi-en') and _speak_language(clean, code):
+                continue
+            if code not in ('en', 'hi-en') and code not in _lang_warned:
+                _lang_warned.add(code)
+                print(f"  [voice] no voice for language '{code}' (Settings > Language: install eSpeak or a Piper voice)")
             if _voice_engine() == 'espeak' or VOICE_STATUS['mode'] in ('robot-fallback', 'broken'):
                 _speak_espeak(clean)
             else:
@@ -1171,8 +1254,9 @@ def _speech_loop():
                 _speaking.clear()
 
 
-def speak(text, force=False):
-    """Queue text to be spoken. When the robot is switched OFF only force=True speaks."""
+def speak(text, force=False, lang=None):
+    """Queue text to be spoken. When the robot is switched OFF only force=True speaks.
+    lang: the language code (None = found from the text itself: brightly_lang.detect)."""
     global _speech_started
     if not SPEAK_ENABLED or not text or _muted:
         return None
@@ -1186,7 +1270,7 @@ def speak(text, force=False):
         threading.Thread(target=_speech_loop, daemon=True).start()
         _speech_started = True
     ticket = _Spoken()
-    _speech_q.put((clean, _cache_path(clean), ticket))
+    _speech_q.put((clean, _cache_path(clean), ticket, lang))
     return ticket
 
 
@@ -1246,7 +1330,9 @@ class SerialLink:
         self.firmware = None
         self.lines = deque(maxlen=40)
         self.dist = {'front': None, 'left': None, 'right': None}
+        self.rear = None                # sketch v4.2: the rear sensor (None = clear or not fitted)
         self.dist_t = 0.0
+        self.sensors = None             # brightly_sensors.Sensors: gets the 'E' lines (sketch v4.2)
         self.last_stop = None
         self.self_stop_t = 0.0            # last OBSTACLE / BLOCKED / WATCHDOG (the console re-sends a held direction)
         self._stop_said = ('', 0.0)
@@ -1338,13 +1424,24 @@ class SerialLink:
             return
         if line.startswith('D '):
             parts = line.split()
-            if len(parts) == 4:
+            if len(parts) in (4, 5):           # v4.2 adds the rear sensor
                 try:
                     vals = [int(x) for x in parts[1:]]
                 except ValueError:
                     return
                 self.dist = {k: (v if v > 0 else None) for k, v in zip(('front', 'left', 'right'), vals)}
+                self.rear = (vals[3] if vals[3] > 0 else None) if len(vals) == 4 else None
                 self.dist_t = time.time()
+                if self.sensors is not None:
+                    self.sensors.note_distances(self.dist['front'], self.dist['left'], self.dist['right'],
+                                                self.rear if len(vals) == 4 else None)
+            return
+        if line.startswith('E') and (line == 'E' or line.startswith('E ')):   # v4.2: the other sensors, 1x/s
+            if self.sensors is not None:
+                try:
+                    self.sensors.feed(line)
+                except Exception as e:
+                    print(f"  [sensors] {e}")
             return
         self.lines.append((time.time(), line))
         if line.startswith('READY'):
@@ -1464,7 +1561,7 @@ class SerialLink:
                 'dist_age_s': round(time.time() - self.dist_t, 2) if self.dist_t else None,
                 'limits': self.LIMITS, 'collision': self.collision,
                 'limits_on_arduino': self.limits_on_arduino, 'sets_limits': self.can_set_limits(),
-                'last_stop': self.last_stop,
+                'last_stop': self.last_stop, 'rear': self.rear if self.has_distances() else None,
                 'replies': [l for _, l in list(self.lines)[-8:]]}
 
 
@@ -1620,14 +1717,20 @@ CLOUD_LLM = None
 _TAG_END = re.compile(r'^(.*?(?:\[(?:CMD|VOL|GO):[^\]]*\]|\[SEE\]))', re.IGNORECASE | re.DOTALL)
 
 
-def build_system_prompt(user_message='', local=False, mode=None):
+def build_system_prompt(user_message='', local=False, mode=None, who='visitor'):
     """Personality for the current mode (editable in the portal) + memory + places + fixed rules."""
     parts = [(_STATE.persona(mode) if _STATE is not None else PERSONA_DEFAULT).strip()]
     if _STATE is not None:
         mem = _STATE.memory_for_prompt(user_message, mode=mode, max_chars=450 if local else 2500)
         if mem:
             parts.append("Things you know (use them when they help; don't recite them):\n" + mem)
-    if _PEOPLE is not None:
+    room = _SOCIAL.room_text() if _SOCIAL is not None else ''
+    if _SOCIAL is not None:
+        import brightly_social
+        parts.append(brightly_social.today_text())
+    if room:
+        parts.append(room)
+    elif _PEOPLE is not None:
         seen, unknown = _PEOPLE.in_view(20)
         if seen or unknown:
             bits = []
@@ -1641,10 +1744,20 @@ def build_system_prompt(user_message='', local=False, mode=None):
         parts.append(f"You can guide people to these places: {names}. If someone asks you to take or "
                      f"guide them to one of them, answer briefly and use the tag [GO:place name] "
                      f"instead of a CMD tag.")
-    parts.append(CONTEXT_RULES)
+    parts.append(CONTEXT_RULES if who == 'operator' else CUSTOMER_CONTEXT_RULES)
+    try:
+        import brightly_lang
+        parts.append(brightly_lang.prompt_rule(brightly_lang.reply_language(_turn_lang)))
+    except Exception:
+        pass
     if (mode or (_STATE.mode if _STATE is not None else 'standby')) != 'crisis':
         parts.append("Treat [Customer] people kindly: short helpful answers, offer to call a person if unsure."
                      if local else CUSTOMER_RULES)
+        if not local:
+            parts.append(ADVICE_RULES)
+            quiet = _SOCIAL.side_talk_rule() if _SOCIAL is not None and who == 'visitor' else ''
+            if quiet:
+                parts.append(quiet)
     parts.append(TAG_RULES)
     return '\n\n'.join(parts)
 
@@ -1731,7 +1844,7 @@ _LABEL_IN_REPLY = re.compile(r'^\s*(?:\[(?:visitor|customer|operator)[^\]]*\]|RO
 
 def _ask_cloud(user_message, history, who='visitor'):
     from brightly_llm import AllProvidersFailed
-    msgs = [{"role": "system", "content": build_system_prompt(user_message)}]
+    msgs = [{"role": "system", "content": build_system_prompt(user_message, who=who)}]
     msgs += _history_msgs(history, 8)
     msgs.append({"role": "user", "content": f"{_label(who)} {user_message}"})
     try:
@@ -1765,7 +1878,7 @@ def ask_llm(user_message, history, who='visitor'):
             return text
         if _net is not None:
             _net.check_now()            # cloud failed: is the internet gone?
-    prompt = build_system_prompt(user_message, local=True) + "\n\n"
+    prompt = build_system_prompt(user_message, local=True, who=who) + "\n\n"
     for m in _history_msgs(history, 2):
         prompt += f"Human: {m['content']}\n" if m['role'] == 'user' else f"ROVER-1: {m['content']}\n"
     prompt += f"Human: {_label(who)} {user_message}\nROVER-1:"
@@ -2065,8 +2178,11 @@ def dispatch(ser, user_input, reply, action_source_pairs):
 _brain_lock = threading.Lock()
 _history = []                 # SHORT-TERM memory: this conversation's last turns (who said what)
 _last_turn_t = 0.0
+_customer_since = 0.0         # the customer's own track starts here (a new person = a fresh customer conversation)
 _conv_id = None               # this conversation's name in ~/brightly_data/conversations
 _turn_help = False            # this turn asked for the supervisor
+_turn_lang = 'en'             # the language of this turn's message (brightly_lang): the answer is in it
+_turn_via = None              # who answered this turn: None = Brightly itself, 'school chatbot'
 _HELP = {'open': False, 'state': None, 't': None, 'text': '', 'source': '', 'how': '', 'count': 0}
 
 
@@ -2093,8 +2209,34 @@ def _note(turn):
 def _remember_turn(turn):
     global _history, _last_turn_t
     _history.append(turn)
-    _history = _history[-12:]
+    _history = _history[-24:]
     _last_turn_t = time.time()
+
+
+def history_for(who):
+    """The conversation the AI sees (KK: "operator and customer must be on different tracks").
+    A customer sees ONLY their own conversation: what they said, what the robot answered them, and the words the
+    operator made the robot say to them. "What did I ask last?" is then always their own question.
+    The operator sees both (so "take her there" still works), each line labelled."""
+    if who == 'operator':
+        return list(_history)
+    return [t for t in _history if t.get('t', 0) >= _customer_since
+            and (t.get('who') == 'visitor' or t.get('kind') == 'say')]
+
+
+def new_customer(why='a new person'):
+    """The customer conversation ended (goodbye, they left, someone new): the next customer starts fresh.
+    The operator's own track is kept."""
+    global _customer_since
+    had = any(t.get('who') == 'visitor' for t in history_for('visitor'))
+    _customer_since = time.time()
+    try:
+        import brightly_chatbot
+        brightly_chatbot.get().new_session('visitor')
+    except Exception:
+        pass
+    if had:
+        print(f"  [memory] customer conversation ended ({why}): the next customer starts fresh")
 
 
 def note_said(text, source='portal say'):
@@ -2117,9 +2259,17 @@ HELP_WAIT_S = 180            # nobody answers the call for this long: the robot 
 _help_said_t = 0.0
 
 
+def _stop_words():
+    try:
+        import brightly_lang
+        return EMERGENCY_STOP | brightly_lang.STOP_WORDS
+    except Exception:
+        return EMERGENCY_STOP
+
+
 def _is_emergency(text):
     words = re.sub(r'[^\w ]', '', _strip_wake(text)).strip().upper()
-    return words in EMERGENCY_STOP
+    return words in _stop_words()
 
 
 def _relay_to_operator(text, source):
@@ -2184,10 +2334,16 @@ def session_info():
 
 
 def clear_session(reason='cleared'):
-    global _history, _conv_id
+    global _history, _conv_id, _customer_since
     if _history:
         print(f"  [memory] short-term memory cleared ({reason})")
     _history = []
+    _customer_since = time.time()
+    try:
+        import brightly_chatbot
+        brightly_chatbot.get().new_session()
+    except Exception:
+        pass
     _conv_id = None                    # the next turn starts a new noted conversation
 
 
@@ -2202,11 +2358,30 @@ def _strip_wake(text):
     return out.strip() or text
 
 
+def _language_of(text, source):
+    """The language of a message: from the text itself, helped by what whisper heard (tablet / robot mic)."""
+    hint = None
+    try:
+        import brightly_ears
+        st = brightly_ears.LAST_STT
+        if source in ('tablet', 'robot mic', 'ears', 'portal voice') and time.time() - st.get('t', 0) < 15:
+            hint = st.get('lang')
+    except Exception:
+        pass
+    try:
+        import brightly_lang
+        return brightly_lang.detect(text, hint)
+    except Exception:
+        return 'en'
+
+
 def handle_instruction(ser, user_input, source='console'):
     """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
-    global _turn_help
+    global _turn_help, _turn_lang, _turn_via
     with _brain_lock:
         _turn_help = False
+        _turn_via = None
+        _turn_lang = _language_of(user_input, source)
         if source != 'console':
             print(f"\nYou ({source}): {user_input}")
         else:
@@ -2230,6 +2405,10 @@ def handle_instruction(ser, user_input, source='console'):
             reply = "Sorry, something went wrong."
             speak(reply)
         turn = {'user': user_input, 'bot': reply or '', 't': round(time.time()), 'source': source, 'who': _who(source)}
+        if _turn_lang != 'en':
+            turn['lang'] = _turn_lang
+        if _turn_via:
+            turn['via'] = _turn_via
         if _turn_help:
             turn['help'] = True
         if relayed:
@@ -2251,8 +2430,8 @@ def _run_instruction(ser, user_input, source):
     text = _strip_wake(user_input)
     words = re.sub(r'[^\w ]', '', text).strip().upper()
 
-    # stop always works, even when switched off
-    if words in EMERGENCY_STOP:
+    # stop always works, even when switched off (also "ruko", "रुको", "nillu", "para"...)
+    if words in _stop_words():
         execute_movement(ser, 'NORMAL', 'S', 0)
         speak("Stopped!", force=True); print("Emergency stop.")
         return "Stopped!"
@@ -2267,6 +2446,11 @@ def _run_instruction(ser, user_input, source):
     if _STATE is not None and _SLEEP_WORDS.search(text):
         _STATE.update(power=False, source=source)
         return "Going to sleep."
+
+    # people arguing near the robot: step in like a calm adult would (Settings > Smart behaviour)
+    if (_SOCIAL is not None and _who(source) == 'visitor' and (_STATE is None or _STATE.mode != 'crisis')
+            and _SOCIAL.overheard(text, True, _heard_loudness(source), _turn_lang) == 'step_in'):
+        return _say(ser, user_input, _SOCIAL.calm_line())
 
     # "I want to see the supervisor": call the operator at the console
     try:
@@ -2316,6 +2500,13 @@ def _run_instruction(ser, user_input, source):
                 print(f"  [life] {lc}: {_LIFE.state}")
                 return _say(ser, user_input, reply)
 
+    # crisis: a person answers "are you all right?" (ok -> guided to the exit, "no need, I know the way" -> left,
+    # hurt -> the operator is told where they are)
+    if _LIFE is not None and _STATE is not None and _STATE.mode == 'crisis':
+        reply = _LIFE.crisis_hear(text, _who(source))
+        if reply:
+            return _say(ser, user_input, reply)
+
     # memory: "remember that ...", "forget ...", "what do you remember"
     if _STATE is not None:
         import brightly_state
@@ -2349,11 +2540,39 @@ def _run_instruction(ser, user_input, source):
         print(f"  ({time.time()-t0:.3f}s)  <- instant")
         return reply
 
+    # The school's own chatbot answers customers' questions (Dashboard switch). Questions about the robot or the
+    # room stay with Brightly's AI, and so does everything when the chatbot is slow, down or has no answer.
+    beeped = False
+    try:
+        import brightly_chatbot
+        global _turn_via
+        bot = brightly_chatbot.get()
+        who = _who(source)
+        if (_net is None or _net.online) and bot.wanted(who, text):
+            print("ROVER-1: ... (asking the school chatbot)", end='\r', flush=True)
+            thinking_sound()
+            beeped = True
+            answer, _raw = bot.ask(text, who)
+            if answer:
+                _turn_via = 'school chatbot'
+                print(f"  ({time.time()-t0:.1f}s, school chatbot)")
+                return _say(ser, user_input, answer)
+    except ImportError:
+        pass
+
+    if _SOCIAL is not None and _LIFE is not None and _who(source) == 'visitor':
+        tr = _LIFE._track()                  # a known person asked this: next time the hello can follow up
+        if tr is not None and tr.name:
+            _SOCIAL.note_question(tr.name, text)
     print("ROVER-1: ...", end='\r', flush=True)
-    thinking_sound()
+    if not beeped:
+        thinking_sound()
     t_ai = time.time()
-    llm_reply = ask_llm(text, _history, _who(source)) or ''
+    llm_reply = ask_llm(text, history_for(_who(source)), _who(source)) or ''
     _log_only('llm', f'[timing] AI answered in {time.time() - t_ai:.1f}s')
+    if '[QUIET]' in llm_reply.upper():
+        print("  [social] people are talking to each other: keeping quiet")
+        return 
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
         llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
@@ -2378,14 +2597,17 @@ def _people_command(pc):
     try:
         if kind == 'remember':
             if not name:
-                for t in reversed(_history):
+                for t in reversed(history_for('visitor')):
                     name = bp.find_name(t['user'])
                     if name:
                         break
             if not name:
                 return ("I would be delighted to remember you. Please say: remember my face, "
                         "my name is, and then your name.")
+            if _LIFE is not None:
+                _LIFE.hold('remember my face', 30)      # no glances, nods or hellos while it takes the photos
             speak(f"Very well, {name}. Please look straight at my camera.")
+            _wait_quiet(8)                            # the photos after the sentence (they look at the camera then)
             person = svc.enroll(name, source='asked by the person')
             print(f"  [people] enrolled {person['name']} ({person['samples']} samples)")
             return f"Splendid! I shall remember you, {person['name']}."
@@ -2397,7 +2619,11 @@ def _people_command(pc):
             print(f"  [people] forgot {known[0]['name']} (they asked)")
             return f"As you wish, {known[0]['name']}. I have forgotten your face."
         if kind == 'who_am_i':
+            if _LIFE is not None:
+                _LIFE.hold('who am I', 6)
             faces = svc.identify()
+            if _LIFE is not None:
+                _LIFE.release(next((f['name'] for f in faces if f['name']), None))
             known = [f for f in faces if f['name']]
             if known:
                 return f"You are {known[0]['name']}, of course! How could I forget?"
@@ -2412,6 +2638,8 @@ def _people_command(pc):
             return f"I know {len(names)} {'person' if len(names) == 1 else 'people'}: {', '.join(names[:8])}."
     except Exception as e:
         print(f"  [people] problem: {e}")
+        if _LIFE is not None:
+            _LIFE.release()
         return "Oh dear, I couldn't see your face clearly. Please look straight at my camera and try again."
     return "I'm not sure what you mean."
 
@@ -2493,7 +2721,10 @@ def _on_state_change(changes, source):
         clear_session('mode changed')
         if changes['mode'] == 'crisis':
             print(f"\n  [state] CRISIS MODE ({source})")
-            speak("Crisis mode. I am here to help. Please stay calm.")
+            if _LIFE is not None and _LIFE.greets():
+                speak("Crisis mode.")                # the life engine goes on: "I am asking my operator how to proceed"
+            else:
+                speak("Crisis mode. I am here to help. Please stay calm.")
         else:
             print(f"\n  [state] standby mode ({source})")
             speak("Back to standby mode.")
@@ -2634,7 +2865,111 @@ def _life_action(action, data=None):
         _LIFE.stop_moving()
         _LIFE.operator_took_over('console stop')
         return True, 'Stopped moving by itself for 20 s.'
+    if action == 'crisis_decide':                    # console Crisis card: how to proceed
+        return _LIFE.crisis_decide(str((data or {}).get('decision', '')), by='operator')
     return False, f'unknown action {action}'
+
+
+_SENSORS = None
+_SOCIAL = None
+_VOICE_SOURCES = ('tablet', 'ears', 'robot mic', 'portal voice')
+
+
+def _social_ask(messages, max_tokens=200):
+    """The social module's small AI jobs (greetings, calm words): cloud only; offline it uses fixed lines."""
+    if CLOUD_LLM is None or (_net is not None and not _net.online):
+        return None
+    try:
+        return CLOUD_LLM.chat(messages, max_tokens=max_tokens, temperature=0.8).text
+    except Exception as e:
+        print(f"  [social] AI not available: {type(e).__name__}")
+        return None
+
+
+def _room_vision(question):
+    """Settings > Smart > describe the room: one fresh photo to the vision AI (off by default)."""
+    if _frame_provider is None:
+        return None
+    path = _frame_provider()
+    if not path:
+        return None
+    with open(path, 'rb') as f:
+        r = _vision_ai(question, [f.read()])
+    return r[0] if r else None
+
+
+def _heard_loudness(source):
+    """How loud the sentence just heard was (dB, from the ears), if it came by voice."""
+    try:
+        import brightly_ears
+        st = brightly_ears.LAST_STT
+        if str(source) in _VOICE_SOURCES and time.time() - st.get('t', 0) < 15:
+            return st.get('loud_db')
+    except Exception:
+        pass
+    return None
+
+
+def _overheard(text, to_me=False, source='tablet'):
+    """A sentence the ears heard that was NOT meant for the robot (no wake word): an argument starting?"""
+    if _SOCIAL is None or (_STATE is not None and (not _STATE.power or _STATE.mode == 'crisis')):
+        return
+    if _SOCIAL.overheard(text, to_me, _heard_loudness(source)) == 'step_in' and not _robot_is_talking():
+        threading.Thread(target=lambda: speak(_SOCIAL.calm_line()), daemon=True, name='calm').start()
+
+
+def _start_social():
+    global _SOCIAL
+    try:
+        import brightly_social
+        import brightly_ears
+        so = brightly_social.get()
+        so.ask = _social_ask
+        so.settings = lambda: (_STATE.s.get('smart') if _STATE is not None else {})
+        so.perception, so.life = _PERCEPTION, _LIFE
+        so.facts = lambda: [m['text'] for m in (_STATE.memory if _STATE is not None else []) if m.get('enabled', True)]
+        so.reply_language = lambda: ((_STATE.s.get('language') or {}).get('reply', 'same') if _STATE is not None else 'same')
+        so.alert = lambda text, kind='info': _STATE.alert(text, kind) if _STATE is not None else None
+        so.say = speak
+        so.busy = lambda: _robot_is_talking() or _brain_lock.locked()
+        so.vision = _room_vision
+        if _LIFE is not None:
+            so.offer_waiting = _LIFE.offer_waiting
+            _LIFE.greeting = so.greeting
+        brightly_ears.OVERHEARD.append(_overheard)
+        _SOCIAL = so.start()
+        print(f"  Smart: on ({brightly_social.today_text()})")
+    except Exception as e:
+        print(f"  Smart: off ({type(e).__name__}: {e})")
+
+
+def _sensor_alert(text, kind='problem'):
+    """Smoke, heat, tipped over, bumped, battery low: the operator sees it at once (banner + log)."""
+    print(f"\n  [sensors] {text}")
+    if _STATE is not None:
+        _STATE.alert(text, kind)
+
+
+_EXIT_NAMES = re.compile(r"\b(?:entrance|exit|main gate|gate|main door|front door|reception|assembly)\b", re.I)
+
+
+def _exit_place():
+    """Where crisis mode takes people: Settings > Crisis 'exit place', else a map place called entrance / exit / gate."""
+    if _NAV is None or not _NAV.places():
+        return None
+    want = ((_STATE.s.get('crisis') or {}).get('exit_place') if _STATE is not None else '') or ''
+    if want:
+        p = _NAV.match_place(want)
+        if p:
+            return p
+    return next((p for p in _NAV.places() if _EXIT_NAMES.search(p['name'] + ' ' + ' '.join(p.get('aliases', [])))), None)
+
+
+def _crisis_report(text, kind='person'):
+    """Crisis news for the operator: an alert on the console (+ the log)."""
+    print(f"\n  [crisis] {text}")
+    if _STATE is not None:
+        _STATE.alert(text, kind)
 
 
 def _start_life(ser):
@@ -2657,6 +2992,8 @@ def _start_life(ser):
         _PERCEPTION.level = lambda: rig().level() if rig() is not None and hasattr(rig(), 'level') else 0.0
         if _PEOPLE is not None:
             _PERCEPTION.identify_fn = lambda path: _PEOPLE.identify(path) if _PEOPLE.ready() else []
+            _PEOPLE.before_photos = lambda seconds: _LIFE.hold('taking photos', seconds) if _LIFE is not None else None
+            _PEOPLE.after_photos = lambda name: _LIFE.release(name) if _LIFE is not None else None
         life = brightly_life.get()
         life.speak, life.is_talking, life.is_thinking = speak, _robot_is_talking, _brain_lock.locked
         life.rig, life.perception, life.nav, life.state_obj = rig, _PERCEPTION, _NAV, _STATE
@@ -2667,6 +3004,9 @@ def _start_life(ser):
         life.camera_want = _camera_want
         life.alert = lambda text, kind='info': _STATE.alert(text, kind) if _STATE is not None else None
         life.scan_busy = lambda: _SCAN is not None and _SCAN.busy
+        life.on_customer_end = new_customer
+        life.exit_place = _exit_place
+        life.crisis_report = _crisis_report
         _PERCEPTION.heading_at = life.heading_at            # people are tracked in room directions
         _LIFE = life
         life.start()
@@ -2865,6 +3205,16 @@ def main():
             _NAV.obstacle_fn = ser.path_clear
     if ser is not None and _STATE is not None:
         ser.on_stop = lambda line: _STATE.alert(f"Stopped for an obstacle: {line.split(':', 1)[-1].strip()}", 'obstacle')
+    global _SENSORS
+    try:
+        import brightly_sensors
+        _SENSORS = brightly_sensors.get(settings=lambda: (_STATE.s.get('sensors') if _STATE is not None else {}),
+                                        alert=_sensor_alert)
+        if ser is not None:
+            ser.sensors = _SENSORS
+        print("  Sensors: ready for sketch v4.2 (Data tab)")
+    except Exception as e:
+        print(f"  Sensors: off ({e})")
     threading.Thread(target=_crisis_scan_loop, daemon=True).start()
     global _PEOPLE, _SCAN
     try:
@@ -2891,7 +3241,9 @@ def main():
                        'thinking': _brain_lock.locked, 'link': ser,
                        'note_said': note_said, 'help': help_status, 'help_action': help_action,
                        'life': lambda: _LIFE.status() if _LIFE is not None else None,
-                       'life_action': _life_action, 'local_llm': lambda: dict(_LOCAL_LLM) or None,
+                       'life_action': _life_action,
+                       'crisis': lambda: _LIFE.crisis_status() if _LIFE is not None else None,
+                       'local_llm': lambda: dict(_LOCAL_LLM) or None,
                        'llm_url': LLM_URL})
             global _PORTAL
             _PORTAL = _portal
@@ -2951,6 +3303,7 @@ def main():
     except Exception as e:
         print(f"  Look-around scan: off ({e})")
     _start_life(ser)
+    _start_social()
 
     print("\nROVER-1 ready.")
     print("  Quick (instant): come here, stop, spin, turn left, vol up/down...")

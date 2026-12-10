@@ -102,8 +102,98 @@ DEFAULT_SETTINGS = {
         'flip': False,                    # 'pi' driver: True if the camera turns the wrong way
         'ai': True,                       # describe the photos with the vision AI when online
     },
+    'chatbot': {                      # the school's own chatbot service (brightly_chatbot.py; KK's msss-backend)
+        'enabled': True,                  # answer customers' questions with it (Dashboard switch)
+        'url': 'https://msss-backend-961983851669.asia-south1.run.app',   # typed once, kept here
+        'who': 'customers',               # 'customers' or 'everyone' (the operator's questions too)
+        'timeout_s': 10,                  # slower than this: Brightly's own AI answers
+    },
+    'language': {                     # many languages (brightly_lang.py)
+        'hear': 'auto',                   # 'auto' = understand any language (needs a multilingual whisper model),
+                                          # 'en' = English only (fastest), or one language code ('hi', 'ta', ...)
+        'reply': 'same',                  # 'same' = answer in the language the person used, or a fixed code
+        'voices': {},                     # language code -> Piper voice file in ~/piper/piper ('' = found by itself)
+    },
+    'crisis': {                       # crisis mode plan (brightly_life.py)
+        'ask_operator': True,             # first ask the operator how to proceed (console card)
+        'wait_s': 45,                     # no answer this long: it goes ahead by itself
+        'guide': True,                    # may guide people to the exit place (driving needs "Moves by itself")
+        'exit_place': '',                 # map place to guide people to ('' = a place called entrance / exit)
+    },
+    'smart': {                        # social intelligence (brightly_social.py)
+        'greetings': True,                # greetings that fit the day, the time and the person (made by the AI)
+        'room': True,                     # keep a picture of who is in the room; the AI knows it
+        'room_ai_min': 0,                 # describe the room with a photo to the vision AI every N minutes (0 = never; ask first)
+        'step_in': True,                  # a heated argument near it: calm it down, tell the operator
+        'side_talk': True,                # people talking to each other (not to it): it stays quiet
+    },
+    'sensors': {                      # the new sensors on the Mega (sketch v4.2, brightly_sensors.py)
+        'divider': 4.03,                  # battery divider ratio: (100k + 33k) / 33k
+        'battery_full_v': 12.7, 'battery_empty_v': 11.8,   # 12 V lead-acid: full / empty (resting)
+        'gas_alert': 400,                 # MQ-135 reading (0-1023) that counts as smoke / bad air
+        'hot_c': 45,                      # room temperature alert (°C)
+        'tilt_alert': 30,                 # degrees of tilt that count as "tipped / bumped"
+    },
     'personas': dict(DEFAULT_PERSONAS),
 }
+
+_LANG_CODE = re.compile(r'^[a-z]{2,3}$')
+_SECTIONS = ('chatbot', 'language', 'crisis', 'smart', 'sensors')
+
+
+def _clean_section(name, v, old):
+    """Validate the session-11 settings (chatbot, language, crisis, smart, sensors)."""
+    out = json.loads(json.dumps(DEFAULT_SETTINGS[name]))
+    out.update(old or {})
+    v = v if isinstance(v, dict) else {}
+    bools = {'chatbot': ('enabled',), 'crisis': ('ask_operator', 'guide'),
+             'smart': ('greetings', 'room', 'step_in', 'side_talk')}.get(name, ())
+    nums = {'chatbot': (('timeout_s', 3, 60, int),),
+            'crisis': (('wait_s', 10, 600, int),),
+            'smart': (('room_ai_min', 0, 120, int),),
+            'sensors': (('divider', 1.0, 20.0, float), ('battery_full_v', 5.0, 30.0, float),
+                        ('battery_empty_v', 4.0, 29.0, float), ('gas_alert', 50, 1023, int),
+                        ('hot_c', 20, 90, int), ('tilt_alert', 5, 90, int))}.get(name, ())
+    for k in bools:
+        if k in v:
+            out[k] = bool(v[k])
+    for k, lo, hi, cast in nums:
+        if k in v and v[k] not in (None, ''):
+            try:
+                out[k] = max(lo, min(hi, cast(float(v[k]))))
+            except (TypeError, ValueError):
+                raise ValueError(f'{k} must be a number')
+    if name == 'chatbot':
+        if 'url' in v:
+            url = str(v['url'] or '').strip().rstrip('/')
+            if url and not re.match(r'^https?://[\w.-]+(?::\d+)?(?:/[\w./~%-]*)?$', url):
+                raise ValueError('the chatbot address must look like https://name.example.com')
+            out['url'] = url
+        if v.get('who') in ('customers', 'everyone'):
+            out['who'] = v['who']
+    elif name == 'language':
+        for k in ('hear', 'reply'):
+            if k in v:
+                x = str(v[k] or '').strip().lower()
+                ok = ('auto',) if k == 'hear' else ('same',)
+                if x not in ok and not _LANG_CODE.match(x):
+                    raise ValueError(f'language {k} must be {ok[0]} or a language code like hi')
+                out[k] = x
+        if isinstance(v.get('voices'), dict):
+            voices = {}
+            for code, f in v['voices'].items():
+                code, f = str(code).lower(), os.path.basename(str(f or '').strip())
+                if _LANG_CODE.match(code) and (not f or f.endswith('.onnx')):
+                    if f:
+                        voices[code] = f
+            out['voices'] = voices
+    elif name == 'crisis':
+        if 'exit_place' in v:
+            out['exit_place'] = ' '.join(str(v['exit_place'] or '').split())[:40]
+    elif name == 'sensors':
+        if out['battery_empty_v'] >= out['battery_full_v']:
+            out['battery_empty_v'] = round(out['battery_full_v'] - 0.5, 2)
+    return out
 
 EXAMPLE_MEMORY = [
     ('person', 'both', True, "EXAMPLE: The principal is Mrs. Anita Rao. Her office is the Office room, next to the entrance."),
@@ -230,7 +320,15 @@ class State:
         self.memory_path = os.path.join(DATA_DIR, 'memory.json')
         s = _load(self.settings_path, {})
         self.s = json.loads(json.dumps(DEFAULT_SETTINGS))
-        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan', 'collision', 'life')})
+        self.s.update({k: v for k, v in s.items() if k in DEFAULT_SETTINGS and k not in ('personas', 'scan', 'collision', 'life')
+                       + _SECTIONS})
+        for name in _SECTIONS:
+            try:
+                self.s[name] = _clean_section(name, s.get(name) if isinstance(s.get(name), dict) else {}, None)
+                if isinstance(s.get(name), dict):        # keep what was saved (also keys the cleaner only copies)
+                    self.s[name] = _clean_section(name, s[name], self.s[name])
+            except ValueError:
+                self.s[name] = json.loads(json.dumps(DEFAULT_SETTINGS[name]))
         self.s['scan'] = _clean_scan(s.get('scan'), DEFAULT_SETTINGS['scan']) if isinstance(s.get('scan'), dict) else dict(DEFAULT_SETTINGS['scan'])
         try:
             self.s['collision'] = _clean_collision(s.get('collision'), DEFAULT_SETTINGS['collision'])
@@ -298,6 +396,8 @@ class State:
                     v = _clean_collision(v, self.s.get('collision'))
                 elif k == 'life':
                     v = _clean_life(v, self.s.get('life'))
+                elif k in _SECTIONS:
+                    v = _clean_section(k, v, self.s.get(k))
                 elif k == 'voice_model':
                     v = os.path.basename(str(v or '').strip())
                     if v and not v.endswith('.onnx'):

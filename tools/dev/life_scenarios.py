@@ -148,8 +148,8 @@ def run():
     person(20, 2.0)
     g = wait_for(lambda: life()['state'] in ('greet', 'offer') and life(), 15)
     check('person at +20°: greet', bool(g), (g or life())['state'])
-    ok = wait_for(lambda: said_since(t0, 'hello there'), 8)
-    check('said "hello there ... help?"', bool(ok))
+    ok = wait_for(lambda: any(said_since(t0, w) for w in ('help', 'assist', 'do for you')), 8)   # session 11: the hello can mention the day
+    check('said hello + offers help', bool(ok))
     aim = wait_for(lambda: abs((jread('world_state.json') or {}).get('off', 99)) < 8 and jread('world_state.json'), 8)
     ws = jread('world_state.json') or {}
     check('head turned to the person (face near the middle of the picture)', bool(aim),
@@ -195,8 +195,11 @@ def run():
           f"{r.get('reply')} / {life()['state']}")
     person(150, 3.0)
     time.sleep(2.5)
-    check('after stop following it does not drive after them', (jread('servos.json') or {}).get('dir') in ('S', 'L', 'R')
-          and (jread('world_state.json') or {}).get('dist', 0) > 2.0, str(jread('world_state.json')))
+    sv = jread('servos.json') or {}
+    w = sv.get('wheels') or [0, 0]
+    on_spot = sv.get('dir') in ('S', 'L', 'R') or (sv.get('dir') == 'M' and w[0] == -w[1])   # turning to face them is fine
+    check('after stop following it does not drive after them (may turn on the spot)',
+          on_spot and (jread('world_state.json') or {}).get('dist', 0) > 2.0, f"{sv.get('dir')} {w} {jread('world_state.json')}")
     # ---------- 8. go back to its spot ----------
     r = api('instruct', {'text': 'go back to your spot', 'source': 'tablet'})
     check('go back to your spot -> going', 'go back' in (r.get('reply') or ''), r.get('reply'))
@@ -205,17 +208,46 @@ def run():
     rx, ry, rh = ws.get('robot', [9, 9, 0])
     check('back at its spot (within 0.5 m of the start)', bool(back) and (rx * rx + ry * ry) ** 0.5 < 0.5,
           f"robot {ws.get('robot')} life {(back or life())['msg']}")
-    # ---------- 9. crisis: turn to them, calm them down, tell the operator ----------
-    api('state', {'life': {'auto_move': False}})
+    # ---------- 9. crisis plan (session 11): ask the operator, ask people if they are ok, leave the ones who know ----------
+    api('state', {'life': {'auto_move': False}, 'crisis': {'ask_operator': True, 'wait_s': 45}})
     person(20, 2.0)
     t0 = time.time()
     api('state', {'mode': 'crisis'})
-    ok = wait_for(lambda: said_since(t0, 'rescue robot') or said_since(t0, 'everything is going to be all right'), 15)
-    check('crisis: person seen -> calming words', bool(ok))
-    al = api('state').get('alerts') or []
-    check('crisis: the operator gets an alert with the direction',
-          any('Person seen' in a.get('text', '') for a in al), str([a.get('text') for a in al[-3:]]))
+    check('crisis: tells people it asks the operator', bool(wait_for(lambda: said_since(t0, 'asking my operator'), 12)))
+    cr = api('crisis')
+    check('crisis: console card asks how to proceed, with a countdown',
+          cr.get('asking') and (cr.get('wait_s') or 0) > 20 and 'search' in (cr.get('choices') or {}), str(cr)[:200])
+    al = [a.get('text', '') for a in (api('state').get('alerts') or [])]
+    check('crisis: the operator gets an alert to choose', any('how should Brightly proceed' in a for a in al), str(al[-3:]))
+    check('crisis: person seen -> asks if they are all right',
+          bool(wait_for(lambda: said_since(t0, 'are you all right'), 15)))
+    al = [a.get('text', '') for a in (api('state').get('alerts') or [])]
+    check('crisis: the operator gets an alert with the direction', any('Person found' in a for a in al), str(al[-3:]))
+    r = api('crisis', {'action': 'decide', 'decision': 'stay'})
+    cr = api('crisis')
+    check('crisis: operator chooses "stay" on the console',
+          cr.get('decision') == 'stay' and cr.get('by') == 'operator' and not cr.get('asking'), str(r)[:120])
+    r = api('instruct', {'text': 'no need, I already know the way', 'source': 'tablet'})
+    cr = api('crisis')
+    ppl = cr.get('people') or []
+    check('crisis: "no need, I know the way" -> leaves them and looks for others',
+          'others' in (r.get('reply') or '') and any(p.get('status') == 'knows_way' for p in ppl),
+          f"{r.get('reply')} | {[p.get('status') for p in ppl]}")
     api('state', {'mode': 'standby'})
+    time.sleep(1.5)
+    # nobody answers the operator question -> it searches by itself; a hurt person -> report + stay with them
+    api('state', {'crisis': {'wait_s': 10}})
+    person(-30, 1.5)
+    t0 = time.time()
+    api('state', {'mode': 'crisis'})
+    got = wait_for(lambda: (lambda c: c.get('decision') == 'search' and c.get('by') == 'timeout' and c)(api('crisis')), 20)
+    check('crisis: no answer from the operator in time -> searches by itself', bool(got), str(api('crisis'))[:160])
+    wait_for(lambda: said_since(t0, 'are you all right'), 15)
+    r = api('instruct', {'text': "I'm hurt, I can't walk", 'source': 'tablet'})
+    al = [a.get('text', '') for a in (api('state').get('alerts') or [])]
+    check('crisis: "I am hurt" -> stays with them + tells the operator',
+          'stay with you' in (r.get('reply') or '') and any('HURT' in a for a in al), f"{r.get('reply')} | {al[-2:]}")
+    api('state', {'mode': 'standby', 'crisis': {'wait_s': 45}})
     # ---------- 10. switched off: head down + relaxed, no watching ----------
     api('state', {'power': False})
     off = wait_for(lambda: life()['state'] == 'off' and not (jread('servos.json') or {}).get('on'), 8)
