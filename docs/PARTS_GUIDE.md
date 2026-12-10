@@ -7,9 +7,11 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.1**)
+### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.2**)
 
-Sketch v4.0 is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
+Sketch v4.x is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
+**v4.2 (session 11)** reads the new sensors on A0, A1, D18–D21, D24–D26; each one is optional (not plugged in = left out,
+nothing made up). Their values: console → **Data** tab.
 
 | Pin | Used for |
 |---|---|
@@ -30,12 +32,12 @@ Sketch v4.0 is for the Mega only (new sensor pins for tidier wiring, the camera 
 | **D31** | **Upper camera servo (tilt, up/down, the camera)** signal (orange wire) |
 | 5V, GND | the three ultrasonic sensors (VCC / GND). A GND also for the servo supply's minus |
 | D2, D13 | free |
-| A0 | planned: battery voltage divider (§6) |
-| A1 | planned: MQ-135 smoke/gas analog out (§8) |
-| D18, D19 | planned: left / right wheel encoders (interrupt pins, §9) |
-| D20 (SDA), D21 (SCL) | planned: MPU6050 tilt / crash sensor (§7). **Not A4/A5 on the Mega.** (The OLED is on the Pi.) |
-| D24 (TRIG), D25 (ECHO) | planned: rear ultrasonic (protects reversing) |
-| D26 | planned: DHT22 temperature / humidity data (§8) |
+| A0 | battery voltage divider (§6), v4.2 |
+| A1 | MQ-135 smoke/gas analog out (§8), v4.2 |
+| D18, D19 | left / right wheel encoders (interrupt pins, §9), v4.2 |
+| D20 (SDA), D21 (SCL) | MPU6050 tilt / bump sensor (§7), v4.2. **Not A4/A5 on the Mega.** (The OLED is on the Pi.) |
+| D24 (TRIG), D25 (ECHO) | rear ultrasonic (§9b, protects reversing), v4.2 |
+| D26 | DHT22 temperature / humidity data (§8), v4.2 |
 
 Tip: the Mega's double header (D22–D53) has two **5V** pins at the D22 end and two **GND** pins at the D52 end.
 
@@ -79,7 +81,7 @@ Guiding waits ("Excuse me, please let me pass") and continues when the way is cl
 * RIGHT, on the front-right corner, turned about 30° outward: TRIG → **D11**, ECHO → **D12**
 * Mount them about 10-20 cm above the floor, not pointing at the floor or the robot's own wheels.
 
-**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.1) to the Mega (STARTUP_PROCEDURE §3).
+**Switch on:** upload `firmware/rover_motor/rover_motor.ino` (v4.2) to the Mega (STARTUP_PROCEDURE §3).
 
 **Test:**
 1. Serial Monitor (9600, "No line ending"): you see `D -1 -1 -1` lines (-1 = nothing within 4 m).
@@ -131,24 +133,67 @@ Map → GPS. Unplugged = "not connected", the map keeps working, no warnings.
 Use a USB microphone (§3) for the robot's own ears. Kept only for reference: the robot's ears over Wi-Fi instead of USB. Wiring and steps: `docs/VOICE_INTEGRATION.md`
 part 2 (sketch `firmware/esp32_ears`). Switch on: Settings → Robot's own microphone → ESP32.
 
-## 6. Battery voltage sensor (not yet bought, software not yet)
-**What it does:** real battery % on the portal, warning before the lead-acid battery is flat.
-**Connect:** two resistors as a divider: battery + → 100 kΩ → A0 → 33 kΩ → GND (battery − and
-Arduino GND joined). 13 V on the battery gives about 3.2 V on A0 (safe).
-**Software:** ask Claude to add it (Arduino sends `V 12.6`, portal shows the battery).
+## Where to fit the new sensors on the robot (session 11, KK: "tell me where to fit them")
 
-## 7. MPU6050 tilt / crash sensor (Sriram's, software not yet)
-**What it does:** "I have tipped over / been hit" alerts in crisis mode.
-**Connect:** VCC → 5V (most boards have a regulator) or 3.3V, GND → GND. **Mega: SDA → D20, SCL → D21** (Uno: A4 / A5).
+```
+                 FRONT
+        [sonar L] [sonar F] [sonar R]
+        +---------------------------+
+        |  MQ-135 (top, front, in   |      DHT22: on the SIDE, out in the open air,
+        |  the air flow, not under  |      at least 10 cm from the Pi, the motors,
+        |  a cover)                 |      the L298N heat sink and the MQ-135 (it is warm)
+        |                           |
+        |   [ MPU6050 flat in the   |      MPU6050: flat, screwed (not taped) to the chassis
+        |     MIDDLE of the chassis]|      plate near the middle, arrow (Y) pointing forward
+        |                           |
+        |  [Mega]  divider on a     |      Battery divider: 2 resistors right next to the Mega
+        |          small board      |      (short wire to A0), thick wire from battery +
+        +---------------------------+
+             [ rear sonar, middle ]        Rear HC-SR04: middle of the back, facing straight back,
+                 BACK                      10-20 cm above the floor, not tilted down
+   wheel encoders: on the motor / wheel shafts (left on the left side, right on the right side)
+```
 
-## 8. DHT22 temperature/humidity, MQ-135 smoke/gas (Sriram's, software not yet)
-Telemetry for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D26** (10 kΩ pull-up to 5V if
-it's a bare sensor), MQ-135 analog out → **A1**, VCC 5V (it needs 1-2 days of first power-on to settle and
-gives only relative values, not real ppm).
+| Sensor | Where on the robot | Why there |
+|---|---|---|
+| **DHT22** (temp + humidity) | side of the robot, open air, ≥ 10 cm from the Pi, motors, L298N, MQ-135 | otherwise it measures the robot's own heat, not the room |
+| **MQ-135** (smoke / gas) | top, towards the front, not covered | smoke rises and the robot drives into fresh air; its heater makes it warm (keep it away from the DHT22) |
+| **MPU6050** (tilt + bumps) | flat, near the middle of the chassis, screwed down | taped or tilted = false "tipped over" alarms; the middle = fewer motor shakes |
+| **Rear HC-SR04** | middle of the back, 10-20 cm up, facing straight back | sees legs, chairs and walls when reversing; pointing at the floor = always "blocked" |
+| **Battery divider** | on a tiny board next to the Mega | short wire to A0 = steady readings |
+| **Wheel encoders** | on each motor's shaft / wheel (slotted disc or magnet type) | counts wheel turns (speed, distance; later: better position on the map) |
 
-## 9. Wheel encoders (future)
-**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins).
-Needs a sketch update when they arrive.
+Every sensor's **minus (GND) goes to a Mega GND**; VCC 5 V from the Mega's 5V pins (the double header has two at the
+D22 end). The MQ-135 heater uses about 150 mA: fine while the Mega is on the Pi's USB, but if the Pi warns about power,
+give the sensors their own 5 V (a buck converter from the 12 V battery, minus joined to the Mega GND).
+
+## 6. Battery voltage sensor (software ready, sketch v4.2)
+**What it does:** battery voltage + % on the Data tab, an alert at 15 %, warning before the lead-acid battery is flat.
+**Connect:** two resistors as a divider: battery + → **100 kΩ** → **A0** → **33 kΩ** → GND (battery − and Arduino GND
+joined). 13 V on the battery gives about 3.2 V on A0 (safe; the Mega reads up to 5 V). Other resistors: change
+"Divider" on the Data tab ((R1 + R2) / R2). Measure the battery once with a multimeter and compare.
+**Note:** the voltage drops while the motors pull; the % is right when the robot stands still.
+
+## 7. MPU6050 tilt / bump sensor (software ready, sketch v4.2)
+**What it does:** tilt in degrees, bumps (sudden jolts); alerts "The robot is tilted 35°: has it tipped over or is it on a slope?" (from 30°, Data tab) and "The robot was bumped hard (1.8 g)".
+**Connect:** VCC → 5V (the usual GY-521 board has a regulator) or 3.3V, GND → GND. **Mega: SDA → D20, SCL → D21** (Uno: A4 / A5).
+The sketch looks for it at address 0x68 (AD0 pin unconnected or to GND).
+
+## 8. DHT22 temperature/humidity, MQ-135 smoke/gas (software ready, sketch v4.2)
+Telemetry for every day and for crisis mode (a hot room, smoke). **Mega:** DHT22 data → **D26** (10 kΩ pull-up to 5V if
+it's a bare 4-pin sensor; the 3-pin boards have it), MQ-135 analog out (AO) → **A1**, VCC 5V. The MQ-135 needs a few
+minutes to warm up every time (no alarms in the first 3 minutes) and 1-2 days of first power-on to settle; it gives only
+relative values (0-1023), not real ppm. Watch the Data tab for a normal day, then set "Smoke / gas alarm from" a good
+step above it (start: 400).
+
+## 9. Wheel encoders (software ready, sketch v4.2)
+**Mega:** left encoder → **D18**, right encoder → **D19** (interrupt pins), VCC 5 V, GND. The Data tab shows pulses per
+second left / right (they count while the wheels turn; the direction comes from the motor command).
+
+## 9b. Rear ultrasonic HC-SR04 (software ready, sketch v4.2)
+**Mega:** TRIG → **D24**, ECHO → **D25**, VCC 5 V, GND. The Arduino refuses to reverse into something closer than the
+corner distance (`BLOCKED backward: rear 12cm`) and stops when something appears behind while reversing. Not plugged in =
+reads as clear (no guard, nothing breaks).
 
 ## 10. Camera servos: the head (Have: 2x Tower Pro SG90 180°, software ready)
 **What it does:** the **lower** servo turns the camera left/right (pan), the **upper** servo tips it
@@ -170,7 +215,7 @@ turning on the spot) and describes the place.
 * that supply's **minus** also → a Mega **GND** (common ground, or the signal doesn't work)
 * Keep the camera + bracket light (20–30 g): SG90s are small.
 
-**Software:** upload sketch v4.1 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
+**Software:** upload sketch v4.2 (needs the Servo library once: STARTUP_PROCEDURE §3). The servos stay
 **off** after every start until the set-up is done, so nothing moves by surprise.
 
 **Set up once** (console → Settings → Camera servos):

@@ -1521,7 +1521,7 @@ async function loadSettings11(s) {
     `<br>Natural voices: ${Object.keys(pv).length ? Object.entries(pv).map(([k, f]) => `${esc(names[k]?.[0] || k)} (${esc(f)})`).join(', ') : 'English only'} · other languages use the eSpeak robot voice` +
     (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '');
   const sug = lg.suggest || {};
-  $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 60 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
+  $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 140 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
     `<p class="hint">2) A natural voice for a language (example: Hindi). It first checks the file exists:</p><pre>${esc(voiceBlock(sug.hi || 'hi_IN-pratham-medium'))}</pre>` +
     `<p class="hint">Other voices to try: ${Object.entries(sug).map(([k, v]) => `${esc(names[k]?.[0] || k)}: <code>${esc(v)}</code>`).join(' · ')}. Then restart the robot. No voice file = the eSpeak robot voice speaks that language (<code>sudo apt install -y espeak-ng</code>).</p>`;
 }

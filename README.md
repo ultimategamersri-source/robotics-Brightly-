@@ -10,7 +10,7 @@ and crisis (assists people, with a human support portal).
 ## Install or update on the Pi (one block, keeps backups)
 
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/nice-goodall-h5xhx7 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
 All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
@@ -26,6 +26,26 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 ```bash
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
+
+## What's new (session 11)
+
+* **Steady for photos:** "remember my face", the people photos and "what do you see" keep the head still on the person
+  (no glances, no hello). While a customer talks it keeps face contact.
+* **Separate conversations:** a customer only sees their own conversation ("what did I ask last?" = their question);
+  the operator sees everything.
+* **School chatbot:** Dashboard → School chatbot: the school's own chatbot service answers customers' school questions;
+  switch it off / on any time (the address stays saved), **Test it**. Robot / room questions stay with Brightly.
+* **Languages:** hears any language with the multilingual whisper model, answers in the same language
+  (Settings → Languages; download blocks in STARTUP_PROCEDURE §4).
+* **Crisis plan:** asks the operator how to proceed (Dashboard card + banner buttons, countdown); no answer → it searches,
+  asks each person "are you all right?", guides them to the exit, leaves those who say "no need, I know the way", and
+  reports anyone hurt with where they are.
+* **Smart behaviour:** greetings that fit the day and the person, a picture of who is in the room (Dashboard "The room
+  now"), steps into a heated argument like a calm adult, stays quiet when people talk to each other, offers help to
+  someone waiting, gives advice like a person (Settings → Smart behaviour).
+* **Sketch v4.2 + Data tab:** rear distance (no reversing into things), temperature / humidity, smoke / gas, battery
+  V + %, tilt + bumps, wheel encoders. Where to fit them: PARTS_GUIDE "Where to fit the new sensors".
+* The Checks & help tab is gone: guides are in Settings → **Guides** (the test sheet too).
 
 ## What's new (session 10, later): the head
 
@@ -121,8 +141,9 @@ Page tabs on the left (☰ on a phone), chat on the right, Power ON/OFF and Stan
 * **Teach:** what it knows (short-term conversation, long-term facts), how it talks (personalities), people (faces).
 * **Look around:** the camera servos scan the room; photos per direction, AI description, history.
 * **Conversations:** every conversation noted on the robot (who said what), search, supervisor calls.
+* **Data:** the sensors (sketch v4.2): tiles, one chart per measure, where each sensor plugs in, alerts, alarm levels.
 * **Health**, **Logs**, **Settings** (voice + Test the voice, tablet ears, people, camera servos, robot microphone,
-  crisis options), **Checks & help** (74-step test list saved on the robot, and the guides).
+  crisis plan, languages, smart behaviour, **Guides**: startup procedure, parts guide, test sheet).
 
 Guides: [docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
 [docs/TEST_SHEET.md](docs/TEST_SHEET.md) (printable test list) · [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md) (voice, microphones).

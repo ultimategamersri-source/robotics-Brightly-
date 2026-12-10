@@ -209,13 +209,26 @@ heading it had.
   spot · stay here · look at me · bye · yes · no thanks. They are checked **before** the AI, so they're
   instant.
 
-### Crisis
-It looks around faster (head sweep, and turns to look behind if allowed), turns to anyone it sees, says
-"I can see you. I am Brightly, a rescue robot. Please stay calm. Everything is going to be all right.",
-alerts the operator with the direction and distance, then every ~22 s gives the next calm line (are you
-hurt? stay low if there is smoke, don't use the lifts, follow the exit signs…). Nobody visible for a minute:
-"Hello? Is anyone there?…". It does **not** drive to people by itself in crisis (the agreed rule: a human
-drives in a crisis), except when someone says "follow me".
+### Crisis (session 11: a plan, KK's idea)
+1. **Ask the operator.** It stops, says "This is an emergency. I am asking my operator how to proceed. Please stay calm."
+   and the console shows a **Crisis card** (Dashboard, plus buttons in the red banner on every page): *Search for people
+   and guide them to the exit* · *Stay here, calm people and report them* · *I will drive it myself*. A countdown runs
+   (Settings → Crisis plan, 45 s).
+2. **No answer in time:** it decides by itself to **search** (`crisis_decide('search', by='timeout')`).
+3. **For every person** it sees (one record per person: same track, same name, or within 25° in the room): it turns to
+   them, asks "Are you all right? Are you hurt?" (again after 15 s, then "may be hurt or unconscious" to the operator),
+   and listens (`crisis_reply_kind()`, English + Hindi/Hinglish words):
+   * **"yes / I'm fine / show me"** → it guides them to the exit place on the map (drives only with *Moves by itself* on
+     and not when the operator drives), or tells them the way;
+   * **"no need, I already know the way / I'm going"** → "Understood. Please go to the exit calmly. I will look for
+     others." and **leaves them** (they are never asked again);
+   * **"I'm hurt / I can't walk / help"** (or "no") → stays with them, calm lines every 25 s, tells the operator exactly
+     where (HURT alert);
+   * **"my friend is still inside"** → tells the operator, asks if they themselves are all right.
+4. Nobody new: faster head sweeps, "Hello? Is anyone there?" every minute, and with *search* it turns to look behind.
+The console card lists every person (seen / asked / OK / guided / knows the way / hurt) and the plan's log. Code:
+`_tick_crisis()`, `crisis_hear()`, `_offer_guide()` in `brightly_life.py`; the exit place: Settings → Crisis plan (or a
+map place called entrance / exit / gate).
 
 ### "Sense of living"
 Small, cheap things make a machine feel alive: the head never freezes (calm looks left and right, slightly
@@ -242,12 +255,60 @@ second of sound, at least 10 s), to take one guess (`--beam-size 1 --best-of 1`)
 (`--no-fallback`): about 3x less work. The tablet gets the words back as soon as they are ready; the robot's answer
 follows (the tablet asks `/api/busy` for it).
 
+### Steady for photos (session 11)
+"Remember my face", "what do you see" and the people photos call `Life.hold(why, seconds)`: the head eases onto the
+person and stays still (small slow corrections only), no hello, no glances, no nods, no driving, fewer pictures (the face
+worker needs the processor). `release(name)` ends it; the person it just learned is marked as greeted. Talking keeps
+face contact: while a customer speaks, the camera's person is taken to be them (no "Hi, hello there!" in the middle of a
+conversation), and a face that vanishes for a moment keeps the head where they were (`still_there()` counts pictures,
+not seconds, so a slow, hot Pi doesn't lose people).
+
+### Two conversation tracks (session 11)
+`rover_brain.history_for(who)`: a **customer** sees only their own conversation (plus words the operator made the robot
+say to them); the **operator** sees everything, labelled. A new customer (goodbye, they walked away, someone new) starts
+fresh (`new_customer()`), so "what did I ask last?" is always their own question.
+
+### The school chatbot (`brightly_chatbot.py`)
+KK's own chatbot service (the msss-backend on Cloud Run, not changed by Brightly) answers customers' **school** questions:
+`POST /ask {question, session_id}`. The address is saved once (Dashboard → School chatbot); the switch only turns it on
+or off. Questions about the robot, the room, moving, people or emergencies stay with Brightly's AI (`_ROBOT_TOPIC`), and
+so does everything when the chatbot is slow (10 s), down, switched off in its own dashboard, or says it doesn't know.
+
+### Languages (`brightly_lang.py`)
+Hearing: with a multilingual whisper model (`ggml-base.bin`) whisper finds the language itself (`-l auto`). Answering:
+the AI is told to answer in the language of the message (script + common Hinglish words also count). Speaking: a Piper
+voice for that language if one is in `~/piper/piper`, otherwise eSpeak. Stop words work in any language ("ruko", "रुको").
+
+### Social sense (`brightly_social.py`)
+* **Greetings that fit the moment:** the date line (`today_text()`: day, part of day, special days in India and the
+  world) goes into the AI prompt; a pool of 6 AI-made hellos is refreshed in the background, so the hello is instant.
+  Someone it knows gets a personal one ("did you find the library?") from their last visit and last question.
+* **A picture of the room:** every second it turns the tracks into "who is here, where, how long, together or alone,
+  talking to me or waiting" (`room_text()`), which the AI gets with every question. Optional (off by default): a photo
+  to the vision AI every N minutes (only with the school's agreement).
+* **Heated arguments:** lines it hears but that weren't for it are scored (angry words in several languages, shouting:
+  loudness vs the usual, `!`, CAPITALS). Tense twice / heated once → it steps in like a calm adult ("Hey, let's take a
+  breath for a second…"), not like a machine, at most every 90 s, and tells the operator. The second time it calls a
+  teacher.
+* **Side talk:** with two or more people in front of it, the AI may answer `[QUIET]` when they are talking to each
+  other; then the robot says nothing.
+* **Someone waiting:** in view for over a minute, looking at it, nobody helping → "Excuse me, you've been waiting a little
+  while. Can I help…?" (once per person).
+* **Advice like a person** (`ADVICE_RULES` in rover_brain): acknowledge the feeling, one concrete suggestion, offer a
+  staff member; never "as a robot…".
+
+### The new sensors (sketch v4.2, `brightly_sensors.py`)
+The Mega sends `E temp=… hum=… gas=… batmv=… ax= ay= az= bump=… encl= encr=` once a second (only the sensors it found),
+and the `D` line has a 4th distance (rear). The Pi turns that into battery V and %, tilt in degrees, wheel speed, keeps
+15 minutes at 1 s and 24 hours at 10 s in memory, and a CSV per day in `~/brightly_data/sensors` (30 days). Alerts
+need the value several times in a row (no false alarm from one bad reading). Console → **Data**.
+
 ---
 
 ## 8. Testing without the robot (how I tested all of this)
 
 * **Firmware on the PC:** `tools/dev/firmware_test/run.sh` compiles the real `rover_motor.ino` with a fake
-  Arduino (fake clock, serial, servos, echoes) and checks 40 rules: tilt never below the mark, a lost `;` can't
+  Arduino (fake clock, serial, servos, echoes) and checks 72 rules (session 11): tilt never below the mark, a lost `;` can't
   swallow `S`, the watchdog stops `M`, the new sensor pins…
 * **The fake robot** (`tools/dev/run_fake_robot.sh`): the real `rover_brain.py` with a fake Arduino, camera,
   voice, whisper and AI. `smoke.js` and `scenarios.js` click through the console in a real browser.
@@ -269,6 +330,10 @@ follows (the tablet asks `/api/busy` for it).
 | how eagerly it drives toward someone | `60.0` (speed) and `0.6` (turning) in `_follow()` |
 | the OLED faces | `brightly_oled.py`, one `_name()` function per emotion; `python3 ~/brightly_oled.py sheet out.png` draws them all |
 | a new voice command | add a line to `_CMDS` in `brightly_life.py` and a branch in `Life.command()` |
+| crisis words and answers | `CRISIS_ASK`, `CRISIS_KNOWS`, `CRISIS_HURT`, `_C_KNOWS`, `_C_HURT` in `brightly_life.py`; wait time: Settings → Crisis plan |
+| special days, fallback hellos, calming lines | `SPECIAL_DAYS`, `FALLBACK_GREET`, `CALM_LINES` at the top of `brightly_social.py` |
+| which questions stay with Brightly (not the school chatbot) | `_ROBOT_TOPIC` in `brightly_chatbot.py` |
+| sensor alarm levels, battery divider | console → Data → Alarm levels (no code) |
 
 Glossary: **PWM** = switching power on/off very fast to set a speed; **servo pulse** = the on-time that sets
 the angle; **dead reckoning** = position from "how fast × how long"; **proportional control** = correct by an

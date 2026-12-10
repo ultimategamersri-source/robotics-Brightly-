@@ -47,7 +47,7 @@ pgrep -af "rover_brain|perception_worker|rpicam|llama-server"
 
 Makes a backup first; your data (memory, map, people, settings, logs) is never touched.
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/nice-goodall-h5xhx7 | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
@@ -68,7 +68,9 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
 The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
-`firmware/rover_motor/rover_motor.ino` (**v4.1**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range).
+`firmware/rover_motor/rover_motor.ino` (**v4.2**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range,
+and since session 11 the **new sensors**: rear distance, temperature + humidity, smoke / gas, battery voltage, tilt + bumps,
+wheel encoders. Each one is optional: not plugged in = simply left out). No extra library needed for the new sensors.
 Do this only when the sketch changed (Claude will say so).
 
 ### Way A: from the Pi (PuTTY)
@@ -120,18 +122,20 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.1 mega range=400cm`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.2 mega range=400cm …`.
+Then console → **Data**: the tiles fill in for every sensor that is plugged in (the others say *not plugged in* and where it goes).
 
 ### Way B: from the PC (Arduino IDE)
 
-1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/youthful-hopper-9ifnry.zip
+1. Download the newest files: https://github.com/ultimategamersri-source/robotics-Brightly-/archive/refs/heads/claude/nice-goodall-h5xhx7.zip
    and unzip.
 2. Plug the Arduino into the PC (unplug it from the Pi first).
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.1 mega …`;
-   type `?` for the status and pins, `T` for a wheel test (wheels lifted!).
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.2 mega …`;
+   type `?` for the status, pins and which sensors it found, `T` for a wheel test (wheels lifted!).
+   Every second it also prints an `E …` line with the sensor values (e.g. `E temp=24.4 hum=55.1 gas=210 batmv=3080`).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
 
 ### If the upload fails
@@ -161,6 +165,12 @@ By hand in the Arduino IDE Serial Monitor (9600, No line ending): `Z25,15,400;` 
 | L298N motors | ENA D5, IN1 D6, IN2 D7, IN3 D8, IN4 D9, ENB D10 (ENA/ENB jumpers off) |
 | HC-SR04 front (middle) / left / right | TRIG D3 / ECHO D4, TRIG D22 / ECHO D23, TRIG D11 / ECHO D12 (VCC 5 V, GND) |
 | Camera servos (SG90) | lower (pan) signal D30, upper (tilt) signal D31; power from their own 5 V supply, its minus to a Mega GND |
+| **New (v4.2):** HC-SR04 rear | TRIG D24 / ECHO D25 (VCC 5 V, GND): the robot refuses to back into something closer than the corner distance |
+| DHT22 temperature + humidity | DATA D26 (VCC 5 V, GND; a bare 4-pin DHT22 needs a 10 kΩ resistor DATA→5 V, the 3-pin boards have it) |
+| MQ-135 smoke / gas | AO → A1 (VCC 5 V, GND); needs a few minutes to warm up, the first day reads high |
+| Battery voltage | 100 kΩ from battery + to A0, 33 kΩ from A0 to GND (the 12 V battery's minus joined to the Mega GND) |
+| MPU6050 tilt + bumps | SDA D20, SCL D21, VCC 5 V (the usual GY-521 board has a regulator), GND |
+| Wheel encoders (optional) | left D18, right D19 (VCC 5 V, GND) |
 
 The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never upload them to the Mega or the Uno.
 
@@ -171,6 +181,30 @@ The two `*sriramcode.ino` files in the main folder are **ESP32** sketches: never
 **Is the Arduino talking? (robot running)**
 ```bash
 curl -s -u a:$PORTAL_PASSWORD localhost:8000/api/status | python3 -c "import json,sys;a=json.load(sys.stdin)['arduino'];print('firmware:',a.get('firmware'));print('distances:',a.get('distances'));print(*(a.get('replies') or [])[-5:],sep='\n')"
+```
+
+**The new sensors (robot running):** the same as the console's Data tab, in the terminal:
+```bash
+curl -s -u a:$PORTAL_PASSWORD localhost:8000/api/data | python3 -c "import json,sys;d=json.load(sys.stdin);print('firmware:',d.get('firmware'));print('now:',d.get('now'));print('found:',[k for k,v in (d.get('present') or {}).items() if v])"
+```
+
+**School chatbot reachable from the Pi?** (`200` = yes; the console's Dashboard → School chatbot → *Test it* does the same):
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" https://msss-backend-961983851669.asia-south1.run.app/health
+```
+
+**Other languages: hearing** (once, about 140 MB; the `.en` models only understand English). The robot finds it by itself
+after a restart; Settings → Languages then says *Hears other languages*:
+```bash
+cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base && cd ~
+```
+**Other languages: speaking.** Without a voice file the robot voice (eSpeak) speaks the language:
+```bash
+sudo apt install -y espeak-ng
+```
+A natural Hindi voice (checks first that the file exists; `VOICE NOT FOUND` = try another name from Settings → Languages):
+```bash
+V=hi_IN-pratham-medium; B=https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/pratham/medium/$V; cd ~/piper/piper && curl -fsI $B.onnx >/dev/null && curl -fLO $B.onnx && curl -fLO $B.onnx.json && echo VOICE OK || echo "VOICE NOT FOUND"; cd ~
 ```
 
 **Drive by keyboard without the console (robot program stopped):**

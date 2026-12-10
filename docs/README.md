@@ -5,7 +5,7 @@
 | [STARTUP_PROCEDURE.md](STARTUP_PROCEDURE.md) | **Every command**: start/stop, update, upload the Arduino code, checks, troubleshooting | yes |
 | [HANDOFF.md](HANDOFF.md) | **The project status**: what works, what was tested where, known problems, next steps, every program file | yes, updated every session |
 | [PARTS_GUIDE.md](PARTS_GUIDE.md) | **Wiring**: every pin on the Arduino and the Pi, how to connect and test each part | yes: if another file shows different pins, this one is right |
-| [TEST_SHEET.md](TEST_SHEET.md) | printable test list (same as the console's Checks & help), made from `brightly_static/checks.json` | yes (generated) |
+| [TEST_SHEET.md](TEST_SHEET.md) | printable test list (also in the console: Settings → Guides), made from `brightly_static/checks.json` | yes (generated) |
 | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | **Learn how Brightly works**: the layers, the Arduino commands, the head, seeing people, the behaviour (with the maths) | yes (session 9) |
 | [VOICE_INTEGRATION.md](VOICE_INTEGRATION.md) | how hearing and speaking work; the ESP32 + INMP441 mic option | yes |
 | [PLAN.md](PLAN.md) | the first plan (2026-11-28) + the secrets warning | old, kept for history |
