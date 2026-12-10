@@ -10,7 +10,7 @@ and crisis (assists people, with a human support portal).
 ## Install or update on the Pi (one block, keeps backups)
 
 ```bash
-cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/claude/youthful-hopper-9ifnry | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
 
 All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
