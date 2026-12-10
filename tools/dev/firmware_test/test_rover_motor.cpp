@@ -207,8 +207,25 @@ int main() {
   while (US_ORDER[usNext] == 0) run(2);         // ...read once (12 cm)
   g_echo_us[4] = 0;
   send("K"); run(300); o = take();
-  CHECK(currentDir == 'F' && !has(o, "OBSTACLE") && !has(o, "D 12 "), "one stray 12 cm echo: keeps going, not shown");
+  CHECK(currentDir == 'F' && !has(o, "OBSTACLE"), "one stray 12 cm echo: keeps going (2 close readings needed to stop)");
+  send("K"); run(400); o = take();
+  CHECK(o.rfind("D 12 ") == std::string::npos || o.rfind("D -1 ") > o.rfind("D 12 "), "the stray reading is gone again a moment later");
   send("S"); run(20); run(400); take();
+  // KK: "straight dead saying clear": a sensor that misses some echoes (angled / soft surface) must still show
+  // the obstacle, not "clear". The front hears its echo only every other ping here.
+  { int k = 0; uint8_t last = usNext; unsigned long tm = g_ms;
+    g_echo_us[4] = 70 * 58;
+    while (g_ms - tm < 1500) { run(2); if (usNext != last) { if (US_ORDER[usNext] == 0) g_echo_us[4] = (k++ % 2) ? 70 * 58 : 0; last = usNext; } }
+    o = take(); }
+  { size_t q = o.rfind("D "); std::string lastD = o.substr(q, o.find('\n', q) - q);
+    CHECK(has(lastD, "D 70 "), "front hears only every other echo: still shows 70 cm, not clear"); }
+  g_echo_us[4] = 0; run(600); take();
+  // V: raw test of each sensor
+  g_echo_us[4] = 52 * 58; g_echo_us[12] = 0; g_pin[25] = 1;
+  send("V"); run(10); o = take();
+  CHECK(has(o, "RAW front idle=LOW 52 52 52 52 52") && has(o, "RAW right idle=LOW none none none none none")
+        && has(o, "RAW rear idle=HIGH none") && has(o, "RAW done"), "V: raw readings per sensor (none = no echo)");
+  g_echo_us[4] = 0; g_pin[25] = 0; run(400); take();
   // slow-down zone: full speed, something 60 cm ahead -> the wheels are capped, then back to full when clear
   send("9F"); run(30);
   CHECK(g_pwm[5] == 255 && g_pwm[10] == 255, "full speed forward when the way is clear");

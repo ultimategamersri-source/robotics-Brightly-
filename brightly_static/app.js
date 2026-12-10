@@ -1553,6 +1553,23 @@ $('smsave').onclick = async () => {
   const r = await saveSetting({ smart: o }, 'Smart behaviour saved'); if (r) { $('sm-room_ai_min').value = r.smart.room_ai_min; SMART_AI = r.smart.room_ai_min; }
 };
 
+// Drive > What the Arduino says > Test the obstacle sensors (sketch v4.3 'V')
+$('sensortest').onclick = async () => {
+  const out = $('sensorres'); out.hidden = false; out.textContent = 'Testing… (about 2 s)';
+  const r = await api('arduino', { action: 'sensor_test' });
+  if (!r || !r.ok) { out.textContent = r?.error || 'failed'; return; }
+  out.textContent = r.rows.map((row) => {
+    const [name, idle, ...v] = row.split(' '), got = v.filter((x) => x !== 'none').map(Number);
+    const spread = got.length ? Math.max(...got) - Math.min(...got) : 0;
+    const note = idle === 'idle=HIGH' && name !== 'rear' ? 'ECHO wire stuck high: check ECHO / TRIG wires (swapped?) and 5 V'
+      : name === 'rear' && idle === 'idle=HIGH' ? 'not fitted (fine)'
+      : !got.length ? 'no echo at all: nothing within 4 m, or a wiring problem (TRIG / ECHO / 5 V / GND)'
+      : got.length < v.length ? `misses ${v.length - got.length} of ${v.length} echoes: aim it straight at a flat surface; if it stays like this, check the wires`
+      : spread > 10 ? `jumps by ${spread} cm: loose wire, or it hears another sensor` : 'good';
+    return `${name.padEnd(6)} ${v.join(' ').padEnd(26)} ${note}`;
+  }).join('\n');
+};
+
 // ═════════ start ═════════
 setTheme(theme(), false);
 setChat(WIDE.matches && store.get('brightly.chat', 'open') !== 'closed', false);

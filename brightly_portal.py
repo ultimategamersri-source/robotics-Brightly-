@@ -1754,10 +1754,35 @@ def _api_llm_set(p, d):
     return {'ok': True, 'results': out}
 
 
+def _api_arduino_set(p, d):
+    """Drive > What the Arduino says > Test the obstacle sensors: sketch v4.3's V command (each sensor pinged
+    5 times on its own, raw centimetres). The wheels stop for it."""
+    if d.get('action') != 'sensor_test':
+        raise ValueError('action must be sensor_test')
+    link = p.extra.get('link')
+    if link is None or not getattr(link, 'connected', False):
+        return {'ok': False, 'error': 'the Arduino is not connected'}
+    t0 = time.time()
+    if not link.send_cmd('V'):
+        return {'ok': False, 'error': 'could not send to the Arduino'}
+    raw = []
+    while time.time() - t0 < 5:
+        raw = [l for t, l in list(link.lines) if t >= t0 and l.startswith('RAW ')]
+        if any(l == 'RAW done' for l in raw):
+            break
+        time.sleep(0.1)
+    rows = [l[4:] for l in raw if l != 'RAW done']
+    if not rows:
+        return {'ok': False, 'error': 'no answer: the sensor test needs sketch v4.3 (STARTUP_PROCEDURE §3)'}
+    blog('did', '[portal] obstacle sensor test: ' + ' | '.join(rows))
+    return {'ok': True, 'rows': rows}
+
+
 API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_memory_set,
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
             'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set,
-            'life': _api_life_set, 'llm': _api_llm_set, 'chatbot': _api_chatbot_set, 'crisis': _api_crisis_set}
+            'life': _api_life_set, 'llm': _api_llm_set, 'chatbot': _api_chatbot_set, 'crisis': _api_crisis_set,
+            'arduino': _api_arduino_set}
 
 
 # ───────────────────────── entry points ─────────────────────────

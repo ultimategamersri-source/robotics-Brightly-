@@ -121,7 +121,7 @@ def step_to(now, goal, st):
     return goal if now - goal <= st else now - st
 
 
-time.sleep(0.5); out('READY rover_motor v4.3 mega range=400cm (F B L R S 1-9 K ? T + - X Z M Y P U W)')
+time.sleep(0.5); out('READY rover_motor v4.3 mega range=400cm (F B L R S 1-9 K ? T V + - X Z M Y P U W)')
 out('PINS ENA=5 IN1=6 IN2=7 ENB=10 IN3=8 IN4=9 US front=3/4 left=22/23 right=11/12 rear=24/25 SERVO pan=30 tilt=31 DHT=26 GAS=A1 BAT=A0 I2C=20/21 ENC=18/19')
 last_tick, last_write = time.time(), 0
 while True:
@@ -150,8 +150,14 @@ while True:
             elif c in 'LR': dir_ = c; out('OK ' + c)
             elif c == 'S': dir_, wheels = 'S', (0, 0); out('OK S')
             elif c == 'X': sv['on'] = False; sv['moving'] = False; out('OK servos relaxed')
+            elif c == 'V':                                   # v4.3 raw sensor test
+                dir_, wheels = 'S', (0, 0)
+                for name, v in zip(('front', 'left', 'right', 'rear'), (d + [-1, -1, -1, -1])[:4]):
+                    out(f"RAW {name} idle={'HIGH' if name == 'rear' and v <= 0 else 'LOW'} "
+                        + ' '.join([str(v) if v > 0 else 'none'] * 5))
+                out('RAW done')
             elif c == '?':
-                out(f'STATUS v4.2 mega range={rng}cm front={lim[0]}cm side={lim[1]}cm dir={dir_} speed={speed} guard=on '
+                out(f'STATUS v4.3 mega range={rng}cm front={lim[0]}cm side={lim[1]}cm dir={dir_} speed={speed} guard=on '
                     f"servos={'on' if sv['on'] else 'not-set-up' if sv['cfg'] is None else 'relaxed'} dist=" + ' '.join(map(str, d)))
     now = time.time()
     dt, last_tick = min(0.1, now - last_tick), now

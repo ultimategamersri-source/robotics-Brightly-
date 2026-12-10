@@ -2,8 +2,9 @@
  * BRIGHTLY / ROVER-1 controller  v4.3  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
  * v4.3: quicker obstacle sense (KK: "the obstacle sensors are so slow"): the front sensor every 90 ms (was 160),
  *       a missing sensor no longer costs 25 ms, the stop distance grows with speed, forward driving slows down
- *       near obstacles, distances to the Pi 10x a second (was 4x). Each distance = the middle of its last 3
- *       readings (a stray echo is ignored); 45 ms between pings so one sensor never hears another's echo.
+ *       near obstacles, distances to the Pi 10x a second (was 4x). Each distance comes from its last 3
+ *       readings (a stray echo is ignored, a missed echo is not "clear"); 45 ms between pings so one sensor
+ *       never hears another's echo. V = raw test of each obstacle sensor.
  * v4.2: the new sensors (each one optional: a sensor that is not plugged in is simply left out):
  *       rear HC-SR04 (stops reversing), DHT22 temperature/humidity, MQ-135 smoke/gas, MPU6050 tilt/bump,
  *       battery voltage divider, wheel encoders. Sent once a second as an "E" line.
@@ -16,6 +17,7 @@
  *  One character each:
  *   F forward  B backward  L pivot left  R pivot right  S stop  1-9 speed  K keep-alive
  *   ? status (version, pins, distances, servos)   T wheel test (one side at a time)
+ *   V obstacle sensor test: each sensor pinged 5 times, raw centimetres ("RAW front idle=LOW 52 51 none 52 52")
  *   + obstacle guard ON (default)   - obstacle guard OFF (until + or a reset)   X camera servos relax
  *  With numbers, ended by ';' (or a new line). Only digits, ',' and '-' may come before the ';'.
  *  Any letter cancels a half-received one, so a lost ';' can never swallow an S (stop).
@@ -240,8 +242,8 @@ int extraForSpeed() {                       // 0 cm when slow .. STOP_EXTRA_CM_F
 int limitFor(uint8_t i) { return (i == 0 ? STOP_CM_FRONT : STOP_CM_SIDE) + extraForSpeed(); }
 
 bool isNear(uint8_t i) {
-  // the middle of the last 3 readings is close AND the last 2 readings were close: one stray echo never stops it
-  return distCm[i] > 0 && distCm[i] < limitFor(i) && nearCount[i] >= 2;
+  // the last 2 readings of this sensor were both closer than its stop distance: one stray echo never stops it
+  return nearCount[i] >= 2;
 }
 
 void updateSlowZone() {                     // forward + something ahead within the slow-down zone: drive gently
@@ -287,7 +289,7 @@ uint8_t nearMask() {
 void printMask(uint8_t m) {
   const char *names[US_N] = {"front", "left", "right", "rear"};
   for (uint8_t i = 0; i < US_N; i++) {
-    if (m & (1 << i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(distCm[i]); Serial.print(F("cm ")); }
+    if (m & (1 << i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(usHist[i][2]); Serial.print(F("cm ")); }
   }
   Serial.println();
 }
@@ -336,7 +338,11 @@ void applyWheels(int l, int r) {
 
 // ---------------- ultrasonic ----------------
 int readCm(uint8_t i) {
-  if (digitalRead(US_ECHO[i]) == HIGH) return -1;   // no sensor (pin pulled up) or still busy: don't wait 25 ms
+  if (i == US_REAR && digitalRead(US_ECHO[i]) == HIGH) return -1;   // no rear sensor (pin pulled up): don't wait 25 ms
+  // some HC-SR04 copies keep ECHO high for a while after a ping that heard nothing: a new ping is ignored until it
+  // drops, so wait for it (at most 30 ms); still high = a wiring fault (the V test shows it)
+  unsigned long w0 = micros();
+  while (digitalRead(US_ECHO[i]) == HIGH) { if (micros() - w0 > 30000UL) return -1; }
   digitalWrite(US_TRIG[i], LOW);
   delayMicroseconds(3);
   digitalWrite(US_TRIG[i], HIGH);
@@ -348,10 +354,39 @@ int readCm(uint8_t i) {
   return cm > RANGE_CM ? -1 : cm;
 }
 
-int median3(int a, int b, int c) {          // the middle one (-1 = nothing in range counts as far away)
-  long x = a < 0 ? 100000L : a, y = b < 0 ? 100000L : b, z = c < 0 ? 100000L : c;
-  long m = x > y ? (y > z ? y : (x > z ? z : x)) : (x > z ? x : (y > z ? z : y));
-  return m >= 100000L ? -1 : (int)m;
+int filtered(int a, int b, int c) {
+  // the distance shown from the last 3 readings. A MISSED echo (-1: angled or soft surface, a weak sensor) is
+  // "no reading", not "far away" (v4.3 counted it as far: a sensor missing 2 of 3 echoes then showed CLEAR - KK):
+  // 3 readings = the middle one, 2 = the larger (a stray short echo is ignored), 1 = that one, none = clear (-1)
+  int v[3], n = 0;
+  if (a > 0) v[n++] = a;
+  if (b > 0) v[n++] = b;
+  if (c > 0) v[n++] = c;
+  if (n == 0) return -1;
+  if (n == 1) return v[0];
+  if (n == 2) return v[0] > v[1] ? v[0] : v[1];
+  int lo = v[0] < v[1] ? v[0] : v[1], hi = v[0] < v[1] ? v[1] : v[0];
+  return v[2] < lo ? lo : (v[2] > hi ? hi : v[2]);
+}
+
+void sensorTest() {
+  // V: each obstacle sensor pinged 5 times on its own (the wheels stop first). One line per sensor:
+  // "RAW front idle=LOW 52 51 none 52 52" (none = no echo heard). idle=HIGH on front/left/right = a wiring fault.
+  stopMotors();
+  const char *names[US_N] = {"front", "left", "right", "rear"};
+  for (uint8_t i = 0; i < US_N; i++) {
+    Serial.print(F("RAW ")); Serial.print(names[i]);
+    Serial.print(digitalRead(US_ECHO[i]) == HIGH ? F(" idle=HIGH") : F(" idle=LOW"));
+    for (uint8_t k = 0; k < 5; k++) {
+      delay(70);
+      int cm = readCm(i);
+      Serial.print(' ');
+      if (cm > 0) Serial.print(cm); else Serial.print(F("none"));
+    }
+    Serial.println();
+  }
+  Serial.println(F("RAW done"));
+  lastUsMs = millis();
 }
 
 void updateSensors() {
@@ -362,7 +397,7 @@ void updateSensors() {
     usNext = (usNext + 1) % US_ORDER_N;
     int raw = readCm(i);
     usHist[i][0] = usHist[i][1]; usHist[i][1] = usHist[i][2]; usHist[i][2] = raw;
-    distCm[i] = median3(usHist[i][0], usHist[i][1], usHist[i][2]);
+    distCm[i] = filtered(usHist[i][0], usHist[i][1], usHist[i][2]);
     if (raw > 0 && raw < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
     else nearCount[i] = 0;
     updateSlowZone();
@@ -843,6 +878,7 @@ void handleChar(char c) {
     case 'K': break;
     case '?': printStatus(); break;
     case 'T': wheelTest(); break;
+    case 'V': sensorTest(); break;
     case '+': guardOn = true;  Serial.println(F("OK guard on")); break;
     case '-': guardOn = false; Serial.println(F("OK guard off")); break;
     case 'X': servosRelax(); Serial.println(F("OK servos relaxed")); break;
@@ -859,7 +895,7 @@ void setup() {
   Serial.begin(9600);
   lastRxMs = millis();
   Serial.print(F("READY rover_motor " VERSION " mega range=")); Serial.print(RANGE_CM);
-  Serial.println(F("cm (F B L R S 1-9 K ? T + - X Z M Y P U W)"));
+  Serial.println(F("cm (F B L R S 1-9 K ? T V + - X Z M Y P U W)"));
   printPins();
   sensorsSetup();
 }

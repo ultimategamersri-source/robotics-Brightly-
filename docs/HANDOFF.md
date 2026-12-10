@@ -710,9 +710,13 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
     45 ms → front every 90 ms, was 160 ms; sides / rear every 270 ms), an echo pin already HIGH (no sensor / busy) is
     skipped (no 25 ms wait), the stop distance grows with speed (+`STOP_EXTRA_CM_FULL` 20 cm at full PWM), slow-down zone
     (stop + `SLOW_ZONE_CM` 40 cm ahead → forward PWM capped at `SLOW_PWM` 120), `D` lines every 0.1 s. Each distance =
-    median of its last 3 readings (`usHist`), a stop needs 2 close readings in a row. KK saw WRONG readings with the first
-    v4.3 (gap 30 ms: the next sensor heard the previous one's echo from a 5 m wall; plus a single-reading instant stop):
-    both gone. firmware_test 82/82 (front stop 100-165 ms in the fake). Compiled with g++ only: arduino-cli could not be
+    filtered from its last 3 readings (`usHist`, `filtered()`: a MISSED echo -1 is "no reading", not "far": 3 → middle,
+    2 → larger, 1 → that one), a stop needs 2 close RAW readings in a row (`nearCount`). History: first v4.3 had a 30 ms
+    gap (the next sensor heard the previous one's echo from a 5 m wall) → 45 ms; then a median that counted -1 as far made
+    KK's front show CLEAR and the right flip → `filtered()`. Copies of the HC-SR04 that hold ECHO high after a silent ping:
+    `readCm` waits up to 30 ms for it to drop (only the rear's pulled-up pin means "not fitted"). **V** = raw test (5 pings
+    per sensor, `RAW front idle=LOW 52 52 none 52 52`); console Drive → What the Arduino says → *Test the obstacle
+    sensors* shows it with a verdict per sensor. firmware_test 85/85 (front stop 100-165 ms in the fake). Compiled with g++ only: arduino-cli could not be
     downloaded on the cloud box, so the first real compile is KK's (STARTUP_PROCEDURE §3).
 
 ---
