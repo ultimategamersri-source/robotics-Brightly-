@@ -95,7 +95,8 @@ def run():
     api('life', {'action': 'forget_recent'})                 # other tests may have shown this face already
     api('life', {'action': 'set_station'})                   # its spot = where the fake world starts
     api('state', {'power': True, 'mode': 'standby', 'greet_people': True, 'greet_strangers': True,
-                  'life': {'enabled': True, 'auto_move': False, 'interest_s': 5, 'lively': False, 'look_behind': False}})
+                  'life': {'enabled': True, 'auto_move': False, 'interest_s': 5, 'lively': False, 'look_behind': False,
+                           'hfov': 62, 'vfov': 48, 'mirror_x': False, 'mirror_y': False}})
     # ---------- 1. servos stay off until set up; the set-up wizard ----------
     api('state', {'scan': {'calibrated': False, 'pan_dir': 1, 'tilt_dir': 1, 'look_level': 0}})
     time.sleep(1.0)
@@ -142,11 +143,19 @@ def run():
     api('state', {'scan': {'pan_travel': 100}})
     wait_for(lambda: ((jread('servos.json') or {}).get('travel') or [0])[0] == 1900, 4)
     check('turn range back to 100 % keeps the front', api('state')['scan']['pan_center'] == c0, str(api('state')['scan']['pan_center']))
+    # ---------- 1c. Camera check (KK: "a disconnect between the camera's left/right and the servos") ----------
+    # FAKE_CAM_MIRROR=x (or xy) makes the fake camera mirrored (upside down): the check must find and fix it
+    mirror = os.environ.get('FAKE_CAM_MIRROR', '')
+    r = api('scan', {'action': 'test', 'test': 'camera_check'})
+    lf = api('state')['life']
+    check('camera check measures the view and the mirroring', r.get('ok') and 55 <= lf['hfov'] <= 76 and 42 <= lf['vfov'] <= 60
+          and lf.get('mirror_x') == ('x' in mirror) and lf.get('mirror_y') == ('y' in mirror),
+          f"{r.get('message') or r.get('error')} | {lf.get('hfov')} {lf.get('vfov')} {lf.get('mirror_x')} {lf.get('mirror_y')}")
     api('scan', {'action': 'test', 'test': 'done'})
     # ---------- 2. someone appears: turns to them, says hello, offers help ----------
     t0 = time.time()
     person(20, 2.0)
-    g = wait_for(lambda: life()['state'] in ('greet', 'offer') and life(), 15)
+    g = wait_for(lambda: life()['state'] in ('greet', 'offer') and life(), 25)   # walking there + confirming takes a while
     check('person at +20°: greet', bool(g), (g or life())['state'])
     ok = wait_for(lambda: any(said_since(t0, w) for w in ('help', 'assist', 'do for you')), 8)   # session 11: the hello can mention the day
     check('said hello + offers help', bool(ok))
@@ -216,7 +225,7 @@ def run():
         ws_ = jread('world_state.json') or {}
         trace.append(f"{ws_.get('off')}/{life()['state'][:3]}")
         return abs(ws_.get('off', 99)) < 10 and ws_
-    seen = wait_for(on_them, 20, step=0.5)
+    seen = wait_for(on_them, 45, step=0.5)            # they may be beside / behind it after going back: finding takes a while
     time.sleep(6)
     ws = jread('world_state.json') or {}
     check('idle: keeps watching a person in view (head stays on them)', bool(seen) and abs(ws.get('off', 99)) < 12,

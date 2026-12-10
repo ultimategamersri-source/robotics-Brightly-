@@ -572,6 +572,7 @@ class Life:
         p = self.perception
         if p is not None:
             p.hfov, p.vfov = float(c['hfov']), float(c['vfov'])
+            p.mirror_x, p.mirror_y = bool(c.get('mirror_x')), bool(c.get('mirror_y'))   # from the Camera check
             if not p.wanted:
                 p.start()
         heat = self._heat_check()

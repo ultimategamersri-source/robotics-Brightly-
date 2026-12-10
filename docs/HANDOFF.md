@@ -697,6 +697,15 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
     is the backup (offline / error; a hearing failure does not rest Gemini for chat). Whisper's English prompt now has
     school words. Health shows who heard it (`LAST_STT.model` = 'online AI' / the whisper file, `backup` = the error).
     Tested with fakes only (no Gemini call from the cloud box): the Gemini audio request shape is untested for real.
+  - **Camera check** (KK: "a disconnect between the camera's left/right and the servos"): Settings → Camera servos →
+    Head position → *Camera check*. `Scanner.camera_check()` turns the head ±8° then tilts 16°, measures how far the
+    picture moved (`image_shift`: brightness profiles, pure Python + Pillow) and saves `life.hfov` / `life.vfov` (degrees
+    of view in SERVO degrees, so servos that turn short are covered) and `life.mirror_x` / `mirror_y` (perception flips x / y
+    before its angle maths). Fake world now draws a 360° room that moves with head + body; `FAKE_CAM_MIRROR=x|xy` makes a
+    mirrored / upside-down fake camera: life_scenarios then passes after the check (normal 54-55, mirrored 55).
+    Upside down (both reversed) = faces can't be detected at all, so the check sets `life.cam_rotate_180` and restarts
+    rpicam-vid with `--rotation 180` (`Camera._cmd_now`); with a custom PORTAL_CAMERA_CMD it only warns. Not tried on the
+    real Pi camera yet.
 
 ---
 

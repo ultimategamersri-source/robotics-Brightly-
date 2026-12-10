@@ -216,7 +216,8 @@ def _clean_life(v, old):
     out = dict(DEFAULT_SETTINGS['life'])
     out.update(old or {})
     v = v if isinstance(v, dict) else {}
-    for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'):
+    for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty', 'mirror_x', 'mirror_y',
+              'cam_rotate_180'):
         if k in v:
             out[k] = bool(v[k])
     for k, lo, hi, cast in (('interest_s', 2, 60, int), ('follow_cm', 50, 300, int), ('max_speed', 1, 9, int),

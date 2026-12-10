@@ -74,6 +74,48 @@ def hfov():
         return 62.0
 
 
+def _profiles(path, w=160, h=120):
+    """A photo as two brightness profiles (column means, row means), each with its slow trend taken out."""
+    from PIL import Image
+    im = Image.open(path).convert('L').resize((w, h))
+    px = list(im.getdata())
+    cols = [sum(px[r * w + c] for r in range(h)) / h for c in range(w)]
+    rows = [sum(px[r * w:(r + 1) * w]) / w for r in range(h)]
+
+    def detrend(v, k=9):
+        n = len(v)
+        return [v[i] - sum(v[max(0, i - k):i + k + 1]) / len(v[max(0, i - k):i + k + 1]) for i in range(n)]
+    return detrend(cols), detrend(rows)
+
+
+def _best_shift(a, b, max_frac=0.42):
+    """How far profile b is moved against a (+ = toward the end), as a part of the length, and how sure (0-1)."""
+    n = len(a)
+    m = int(n * max_frac)
+    costs = []
+    for s in range(-m, m + 1):
+        pairs = [(a[i], b[i + s]) for i in range(max(0, -s), min(n, n - s))]
+        if len(pairs) < n * 0.4:
+            continue
+        costs.append((sum(abs(x - y) for x, y in pairs) / len(pairs), s))
+    costs.sort()
+    best, s = costs[0]
+    others = sorted(c for c, t in costs if abs(t - s) > 4)
+    typical = others[len(others) // 2] if others else best
+    sure = max(0.0, min(1.0, 1 - best / typical)) if typical > 0 else 0.0
+    return s / n, sure
+
+
+def image_shift(path_a, path_b):
+    """How far the scene moved from photo a to photo b: (dx, dy, sure) with dx/dy as parts of the width/height
+    (+ = to the right / down)."""
+    ca, ra = _profiles(path_a)
+    cb, rb = _profiles(path_b)
+    dx, sx = _best_shift(ca, cb)
+    dy, sy = _best_shift(ra, rb)
+    return dx, dy, sx, sy
+
+
 def spread(limit, fov):
     """Photo directions from -limit to +limit with (almost) no overlap: each photo sees fov degrees across,
     so photos ~fov apart don't show the same person twice (they were 45° apart with a 62° camera: 17° overlap)."""
@@ -782,6 +824,7 @@ class Scanner:
         self.speak = None              # fn(text)
         self.vision_ai = None          # fn(prompt, [jpeg bytes]) -> (text, provider) or None
         self.distances = None          # fn() -> {'f': cm, 'l': cm, 'r': cm} or None
+        self.rotate_camera = None      # fn() restarting the camera after life.cam_rotate_180 changed (rpicam only)
         self.busy = False
         self.progress = ''
         self.last = self._load_last()
@@ -836,6 +879,87 @@ class Scanner:
         finally:
             self.busy = False
             self.progress = ''
+
+    def camera_check(self, step=16):
+        """KK: "there is a disconnect between the camera's left/right and the servos". Turn the head a known
+        amount, measure how far the picture really moved, and fix the tracking maths to match: a mirrored or
+        upside-down picture, and servos that turn less than told (SG90s) or a different camera lens.
+        Saves Settings > Behaviour hfov / vfov (degrees of view per picture, in servo degrees) and mirror_x / mirror_y.
+        Point the camera at something with detail (a room, a shelf), not a blank wall. Returns (ok, message)."""
+        rig = self.rig
+        why = rig.ready()
+        if why:
+            return False, why
+        if self.capture is None:
+            return False, 'no camera here'
+        import brightly_state
+        st = brightly_state.get_state()
+        life = dict(st.s.get('life') or {})
+        hf, vf = float(life.get('hfov', 62)), float(life.get('vfov', 48))
+        folder = os.path.join(SCANS, 'camcheck')
+        os.makedirs(folder, exist_ok=True)
+        pl, tr = rig.limits()
+        lvl = rig.level()
+        rig.hold_until = time.time() + 30          # nothing else moves the head meanwhile
+        out, notes = {}, []
+        try:
+            def shot(name, pan, tilt):
+                rig.look(pan=pan, tilt=tilt, speed=60, force=True)
+                rig.wait(extra=0.2, limit=6)
+                time.sleep(1.0)                    # the camera's pictures lag behind the move
+                return self._photo(folder, name)
+            if pl >= step:
+                t0 = min(tr, lvl + 5)
+                a = shot('pan_a.jpg', -step / 2, t0)
+                b = shot('pan_b.jpg', step / 2, t0)
+                dx, _, sure, _ = image_shift(a, b)
+                if sure < 0.25 or abs(dx) < 0.02:
+                    notes.append("left/right: the picture didn't change enough to measure (point the camera at a room "
+                                 "with things in it, not a blank wall)")
+                else:
+                    seen = -dx * hf                    # degrees the picture says the head turned
+                    ratio = seen / step
+                    out['mirror_x'] = bool(ratio < 0)       # measured on the raw picture
+                    out['hfov'] = int(round(max(30, min(160, hf / abs(ratio)))))
+                    notes.append(f"left/right: told to turn {step}°, the picture moved like {abs(seen):.0f}°"
+                                 + (" the WRONG way (mirrored picture): fixed" if ratio < 0 else "")
+                                 + f"; view width now {out['hfov']}° (was {hf:.0f}°)")
+            if tr >= step:
+                lo = max(0.0, min(tr - step, lvl - step / 2))
+                a = shot('tilt_a.jpg', 0, lo)
+                b = shot('tilt_b.jpg', 0, lo + step)
+                _, dy, _, sure = image_shift(a, b)
+                if sure < 0.25 or abs(dy) < 0.02:
+                    notes.append("up/down: the picture didn't change enough to measure")
+                else:
+                    seen = dy * vf                     # looking up = the scene moves down in the picture
+                    ratio = seen / step
+                    out['mirror_y'] = bool(ratio < 0)
+                    out['vfov'] = int(round(max(20, min(120, vf / abs(ratio)))))
+                    notes.append(f"up/down: told to tilt {step}°, the picture moved like {abs(seen):.0f}°"
+                                 + (" the WRONG way (upside-down picture): fixed" if ratio < 0 else "")
+                                 + f"; view height now {out['vfov']}° (was {vf:.0f}°)")
+            rig.look(pan=0, tilt=lvl, force=True)
+        except Exception as e:
+            return False, f'camera check failed: {e}'
+        finally:
+            rig.hold_until = time.time() + 2
+        if not out:
+            return False, 'Camera check: ' + '; '.join(notes or ['nothing measured'])
+        if out.get('mirror_x') and out.get('mirror_y'):
+            # upside down = turned 180°: faces upside down can't be found at all, so the picture itself must turn
+            if self.rotate_camera is not None:
+                out.update(mirror_x=False, mirror_y=False, cam_rotate_180=not life.get('cam_rotate_180'))
+                life.update(out)
+                st.update(source='camera check', life=life)
+                self.rotate_camera()
+                return True, ('Camera check: the picture was UPSIDE DOWN (faces cannot be found like that). '
+                              'I turned the picture round; press Camera check once more to measure again.')
+            notes.append('the picture is UPSIDE DOWN: faces cannot be found like that. Turn the camera module round '
+                         '(or its picture) by 180°, then run the check again')
+        life.update(out)
+        st.update(source='camera check', life=life)
+        return True, 'Camera check: ' + '; '.join(notes) + '. Saved.'
 
     def _photo(self, folder, name):
         src = None

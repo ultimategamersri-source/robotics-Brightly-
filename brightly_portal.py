@@ -174,6 +174,20 @@ class Camera:
             self.cond.wait_for(lambda: self.frame_id >= need, timeout=timeout)
         return self.frame
 
+    def _cmd_now(self):
+        """The camera command; an upside-down camera (Camera check) is turned round by rpicam-vid itself."""
+        cmd = list(self._cmd)
+        st = _state()
+        if any('rpicam' in c for c in cmd) and st is not None and (st.s.get('life') or {}).get('cam_rotate_180'):
+            cmd += ['--rotation', '180']
+        return cmd
+
+    def restart(self):
+        """Start the camera program again (a changed rotation takes effect)."""
+        proc = getattr(self, '_proc', None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
     def _stop_when_unwanted(self, proc):
         while proc.poll() is None:
             if not self.wanted():
@@ -189,8 +203,9 @@ class Camera:
                 self._wake.clear()
             self.idle = False
             try:
-                proc = subprocess.Popen(self._cmd, stdout=subprocess.PIPE,
+                proc = subprocess.Popen(self._cmd_now(), stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE)
+                self._proc = proc
             except FileNotFoundError:
                 self.error = f"{self._cmd[0]} not found"
                 log(f"camera: {self.error}")
@@ -1610,7 +1625,15 @@ def _api_scan_set(p, d):
     if act == 'test':
         if sc.busy:
             return {'ok': False, 'error': 'a look-around is running: wait for it to finish'}
-        ok, msg = sc.rig.test(str(d.get('test', '')))
+        if d.get('test') == 'camera_check':
+            rot = sc.rotate_camera
+            sc.rotate_camera = p.camera.restart if any('rpicam' in c for c in p.camera._cmd) else None
+            try:
+                ok, msg = sc.camera_check()
+            finally:
+                sc.rotate_camera = rot
+        else:
+            ok, msg = sc.rig.test(str(d.get('test', '')))
         blog('did', f"[scan] servo test {d.get('test')}: {msg}")
         return {'ok': ok, 'message' if ok else 'error': msg, 'rig': sc.rig.status()}
     raise ValueError('action must be run or test')
