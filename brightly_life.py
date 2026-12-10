@@ -60,6 +60,11 @@ GREET_KNOWN = ["Oh, {name}! Hello there. Do you require any help today?",
 # Pi 4 temperature (°C): fine below ~75, the Pi slows itself down from 80. Watching less from HEAT_WARM,
 # resting the camera from HEAT_HOT, back to normal under HEAT_COOL.
 HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
+# Watching someone (KK: "it should stop and look at them for a minute, then search"): while a person is in view the
+# head stays on them for up to WATCH_S, then one short look around (WATCH_BREAK_S) and back to them. When the camera
+# loses them (a turned head, blur, 2 missed pictures) it keeps looking at the spot where they were, with small
+# searching moves around it, for WATCH_LOST_S before it looks around the room again.
+WATCH_S, WATCH_BREAK_S, WATCH_LOST_S = 60.0, 8.0, 60.0
 # Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
 # this much above the middle of the picture (0.08 x the picture height).
 HEAD_GAIN, FACE_HIGH = 0.6, 0.08
@@ -243,6 +248,7 @@ class Life:
         self.msg = 'starting'
         self.log = deque(maxlen=25)            # what it did (console)
         self._idle = {'next': 0.0, 'pan': 0.0, 'tilt': None, 'speed': 60}
+        self._watch = None                     # the person it is watching while idle (see WATCH_S)
         self._head_goal = None
         self._nod_t = 0.0
         self._crisis = {'line_t': 0.0, 'idx': 0, 'call_t': time.time(), 'alerted': set(), 'sweep_i': 0,
@@ -293,7 +299,8 @@ class Life:
             return None
         tr = p.get(self.target)
         if tr is not None and (p.still_there(tr, 0.8) if hasattr(p, 'still_there') else time.time() - tr.last < 0.8):
-            self.target_last = {'angle': tr.angle, 'dist': tr.dist, 't': tr.last, 'name': tr.name, 'speed': tr.speed}
+            self.target_last = {'angle': tr.angle, 'dist': tr.dist, 't': tr.last, 'name': tr.name, 'speed': tr.speed,
+                                'elev': tr.elev, 'id': tr.id}
             return tr
         return None
 
@@ -706,12 +713,7 @@ class Life:
             self._greet_said = False
             return
         # someone it already talked to is still here: keep an eye on them (face contact), quietly
-        if people and c.get('look_at_people'):
-            tr = min(people, key=lambda t: (-(t.looking_for(now) > 0), t.dist or 9))
-            self._look_at(tr, speed=120)
-        else:
-            self.gaze = None
-            self._idle_head(c)
+        self._watch_or_look_around(people, c, now)
         # bored: nobody for a long time
         if now - self.last_person_t > 600 and now - self.last_bored_t > 180:
             self.last_bored_t = now
@@ -728,6 +730,50 @@ class Life:
                 and now - self.last_behind_t > 90 and not self.body_busy and self.nav is not None):
             self.last_behind_t = now
             self._turn_body_async(180, back_after=6.0)
+
+    def _watch_or_look_around(self, people, c, now):
+        """Idle head: watch the person in view (and the spot where it just lost them), else look around."""
+        w = self._watch
+        if w and w.get('break_until', 0) > now:          # the short look around after a minute of watching
+            self.gaze = None
+            return self._idle_head(c)
+        if people and c.get('look_at_people'):
+            tr = None
+            if w:                                         # stay with the same person if they are still there
+                tr = next((t for t in people if t.id == w['id']), None)
+            if tr is None:
+                tr = min(people, key=lambda t: (-(t.looking_for(now) > 0), t.dist or 9))
+            if not w or w['id'] != tr.id:
+                w = self._watch = {'id': tr.id, 'since': now}
+            w.update(angle=tr.angle, elev=tr.elev, t=now, sway=0)
+            if now - w['since'] > WATCH_S:                # a minute of watching: a short look around, then back
+                w['break_until'], w['since'] = now + WATCH_BREAK_S, now + WATCH_BREAK_S
+            return self._look_at(tr, speed=120)
+        last = self.target_last
+        if not w and last and now - last['t'] < WATCH_LOST_S:   # just talked to them / offered help: keep watching
+            w = self._watch = {'id': last.get('id'), 'since': now, 'angle': last['angle'], 'elev': last.get('elev', 0.0),
+                               't': last['t'], 'sway': 0}
+        if w and now - w['t'] < WATCH_LOST_S and c.get('look_at_people'):
+            return self._hold_gaze(w, now)
+        self._watch = None
+        self.gaze = None
+        self._idle_head(c)
+
+    def _hold_gaze(self, w, now):
+        """Lost them for a moment: keep looking where they were; after 3 s small searching moves around that spot."""
+        rig = self.rig()
+        if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None:
+            return
+        pl, tl = rig.limits()
+        b = _norm(w['angle'] - self._heading())
+        lost = now - w['t']
+        if lost > 3 and now - w.get('sway_t', 0) > 1.6:
+            w['sway_t'] = now
+            w['sway'] = [0, -12, 12, -20, 20, 0][int(lost / 1.6) % 6]
+        tilt = _clamp(rig.level() + w['elev'] - FACE_HIGH * float(self.cfg().get('vfov', 48)), 0, tl)
+        want = _clamp(b + w.get('sway', 0), -pl, pl)
+        if abs(rig.angle('pan') - want) > 2 or abs(rig.angle('tilt') - tilt) > 2:
+            rig.look(pan=want, tilt=tilt, speed=90)
 
     def _tick_greet(self, people, c):
         now = time.time()

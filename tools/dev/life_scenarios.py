@@ -208,6 +208,18 @@ def run():
     rx, ry, rh = ws.get('robot', [9, 9, 0])
     check('back at its spot (within 0.5 m of the start)', bool(back) and (rx * rx + ry * ry) ** 0.5 < 0.5,
           f"robot {ws.get('robot')} life {(back or life())['msg']}")
+    # ---------- 8b. watching (session 11, KK: "stop and look at them for a minute, then search") ----------
+    person(30, 2.0)
+    seen = wait_for(lambda: abs((jread('world_state.json') or {}).get('off', 99)) < 10 and jread('world_state.json'), 20)
+    time.sleep(6)
+    ws = jread('world_state.json') or {}
+    check('idle: keeps watching a person in view (head stays on them)', bool(seen) and abs(ws.get('off', 99)) < 12,
+          f"off {ws.get('off')} pan {ws.get('pan')} state {life()['state']}")
+    person(30, 2.0, visible=False)
+    time.sleep(7)
+    ws = jread('world_state.json') or {}
+    check('idle: lost them -> keeps looking at their spot (no look-around)', abs(ws.get('bearing', 0) - ws.get('pan', 99)) < 25,
+          f"pan {ws.get('pan')} bearing {ws.get('bearing')}")
     # ---------- 9. crisis plan (session 11): ask the operator, ask people if they are ok, leave the ones who know ----------
     api('state', {'life': {'auto_move': False}, 'crisis': {'ask_operator': True, 'wait_s': 45}})
     person(20, 2.0)
