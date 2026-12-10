@@ -1,8 +1,9 @@
 /*
  * BRIGHTLY / ROVER-1 controller  v4.3  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
- * v4.3: quicker obstacle sense (KK: "the obstacle sensors are so slow"): the front sensor every 60 ms (was 160),
- *       a missing sensor no longer costs 25 ms, one very close reading stops at once, the stop distance grows
- *       with speed, forward driving slows down near obstacles, distances to the Pi 10x a second (was 4x).
+ * v4.3: quicker obstacle sense (KK: "the obstacle sensors are so slow"): the front sensor every 90 ms (was 160),
+ *       a missing sensor no longer costs 25 ms, the stop distance grows with speed, forward driving slows down
+ *       near obstacles, distances to the Pi 10x a second (was 4x). Each distance = the middle of its last 3
+ *       readings (a stray echo is ignored); 45 ms between pings so one sensor never hears another's echo.
  * v4.2: the new sensors (each one optional: a sensor that is not plugged in is simply left out):
  *       rear HC-SR04 (stops reversing), DHT22 temperature/humidity, MQ-135 smoke/gas, MPU6050 tilt/bump,
  *       battery voltage divider, wheel encoders. Sent once a second as an "E" line.
@@ -113,9 +114,11 @@ int STOP_CM_SIDE  = 15;                     // same for the corner sensors (Z co
 // Changed from the console (Drive -> Collision distance) with the Z command; this is only the start value.
 int RANGE_CM = 400;
 const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m: how long to wait for an echo
-const unsigned long US_GAP_MS = 30;         // one sensor at a time, so they don't hear each other
+// one sensor at a time, so they don't hear each other: an echo from a wall 5-6 m away comes back after ~32 ms, so a
+// shorter gap makes the NEXT sensor hear it and read a wrong, short distance (v4.3 had 30 ms: KK saw wrong readings)
+const unsigned long US_GAP_MS = 45;
 const unsigned long REPORT_MS = 100;        // distances to the Pi 10 times a second (v4.3; was 4)
-// v4.3 (KK: "the obstacle sensors are so slow"): the FRONT sensor is read every other turn (every 60 ms, was 160 ms)
+// v4.3 (KK: "the obstacle sensors are so slow"): the FRONT sensor is read every other turn (every 90 ms, was 160 ms)
 const uint8_t US_ORDER[] = {0, 1, 0, 2, 0, 3};
 const uint8_t US_ORDER_N = sizeof(US_ORDER);
 // Faster = stop earlier: at full speed the stop distances grow by this much (a robot needs room to stop)
@@ -172,6 +175,7 @@ unsigned long lastRxMs = 0;
 bool guardOn = true;
 int distCm[US_N] = {-1, -1, -1, -1};
 uint8_t nearCount[US_N] = {0, 0, 0, 0};     // readings in a row under the limit (2 needed: ignores one-off echoes)
+int usHist[US_N][3] = {{-1, -1, -1}, {-1, -1, -1}, {-1, -1, -1}, {-1, -1, -1}};   // last 3 raw readings (v4.3b)
 uint8_t usNext = 0;                         // position in US_ORDER
 int motorL = 0, motorR = 0;                 // the PWM asked for (before the slow-down zone)
 bool slowed = false;
@@ -236,8 +240,8 @@ int extraForSpeed() {                       // 0 cm when slow .. STOP_EXTRA_CM_F
 int limitFor(uint8_t i) { return (i == 0 ? STOP_CM_FRONT : STOP_CM_SIDE) + extraForSpeed(); }
 
 bool isNear(uint8_t i) {
-  // 2 readings in a row (ignores one-off echoes), or 1 reading that is already very close (no time to wait)
-  return distCm[i] > 0 && distCm[i] < limitFor(i) && (nearCount[i] >= 2 || distCm[i] * 10 < limitFor(i) * 6);
+  // the middle of the last 3 readings is close AND the last 2 readings were close: one stray echo never stops it
+  return distCm[i] > 0 && distCm[i] < limitFor(i) && nearCount[i] >= 2;
 }
 
 void updateSlowZone() {                     // forward + something ahead within the slow-down zone: drive gently
@@ -344,14 +348,22 @@ int readCm(uint8_t i) {
   return cm > RANGE_CM ? -1 : cm;
 }
 
+int median3(int a, int b, int c) {          // the middle one (-1 = nothing in range counts as far away)
+  long x = a < 0 ? 100000L : a, y = b < 0 ? 100000L : b, z = c < 0 ? 100000L : c;
+  long m = x > y ? (y > z ? y : (x > z ? z : x)) : (x > z ? x : (y > z ? z : y));
+  return m >= 100000L ? -1 : (int)m;
+}
+
 void updateSensors() {
   unsigned long now = millis();
   if (now - lastUsMs >= US_GAP_MS) {
     lastUsMs = now;
     uint8_t i = US_ORDER[usNext];
     usNext = (usNext + 1) % US_ORDER_N;
-    distCm[i] = readCm(i);
-    if (distCm[i] > 0 && distCm[i] < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
+    int raw = readCm(i);
+    usHist[i][0] = usHist[i][1]; usHist[i][1] = usHist[i][2]; usHist[i][2] = raw;
+    distCm[i] = median3(usHist[i][0], usHist[i][1], usHist[i][2]);
+    if (raw > 0 && raw < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
     else nearCount[i] = 0;
     updateSlowZone();
     if ((movingForward() && forwardBlocked()) || (movingBackward() && backwardBlocked())) {

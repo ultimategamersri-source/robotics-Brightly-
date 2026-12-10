@@ -97,9 +97,9 @@ int main() {
   send("S"); run(10); take();
   g_echo_us[4] = 0;
   g_echo_us[23] = 8 * 58;   // left echo pin 23: 8 cm
-  run(400); send("F"); run(10); o = take();
+  run(700); send("F"); run(10); o = take();
   CHECK(has(o, "BLOCKED forward: left 8cm"), "left sensor on 22/23");
-  g_echo_us[23] = 0; g_echo_us[12] = 9 * 58; run(400); send("F"); run(10); o = take();
+  g_echo_us[23] = 0; g_echo_us[12] = 9 * 58; run(700); send("F"); run(10); o = take();
   CHECK(has(o, "BLOCKED forward: right 9cm"), "right sensor on 11/12");
   g_echo_us[12] = 0; run(400); take();
   // relax
@@ -140,7 +140,7 @@ int main() {
   CHECK(has(o, "E\n") && !has(o, "temp=") && !has(o, "gas=") && !has(o, "batmv=") && !has(o, "ax=") && !has(o, "encl="),
         "E line without sensors: nothing made up (floating pins are left out)");
   // rear sensor: protects reversing
-  g_echo_us[25] = 10 * 58; run(400); take();
+  g_echo_us[25] = 10 * 58; run(700); take();
   send("B"); run(10); o = take();
   CHECK(currentDir == 'S' && has(o, "BLOCKED backward: rear 10cm"), "B refused when the rear sensor sees 10 cm");
   send("M-40,-40;"); run(10); o = take();
@@ -198,26 +198,30 @@ int main() {
   while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
   o = take();
   printf("     (front stop took %lu ms)\n", g_ms - t0);
-  CHECK(currentDir == 'S' && g_ms - t0 <= 130 && has(o, "OBSTACLE stopped: front"), "front obstacle stops within 130 ms (was up to ~350)");
+  CHECK(currentDir == 'S' && g_ms - t0 <= 200 && has(o, "OBSTACLE stopped: front"), "front obstacle stops within 200 ms (was up to ~350)");
   g_echo_us[4] = 0; run(400); take();
-  // one very close reading stops at once (no second reading needed)
-  send("5F"); run(20); g_echo_us[4] = 8 * 58; t0 = g_ms;
-  while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
-  CHECK(currentDir == 'S' && g_ms - t0 <= 70, "a very close object (8 cm) stops at the first reading");
-  g_echo_us[4] = 0; run(400); take();
+  // one stray echo (a single wrong short reading) neither stops it nor shows up in the distances
+  send("5F"); run(20);
+  while (US_ORDER[usNext] != 0) run(2);         // the front is next
+  g_echo_us[4] = 12 * 58;
+  while (US_ORDER[usNext] == 0) run(2);         // ...read once (12 cm)
+  g_echo_us[4] = 0;
+  send("K"); run(300); o = take();
+  CHECK(currentDir == 'F' && !has(o, "OBSTACLE") && !has(o, "D 12 "), "one stray 12 cm echo: keeps going, not shown");
+  send("S"); run(20); run(400); take();
   // slow-down zone: full speed, something 60 cm ahead -> the wheels are capped, then back to full when clear
   send("9F"); run(30);
   CHECK(g_pwm[5] == 255 && g_pwm[10] == 255, "full speed forward when the way is clear");
-  g_echo_us[4] = 60 * 58; run(150);
+  g_echo_us[4] = 60 * 58; run(300);
   CHECK(currentDir == 'F' && g_pwm[5] == SLOW_PWM && g_pwm[10] == SLOW_PWM, "something 60 cm ahead: drives gently (slow-down zone)");
-  g_echo_us[4] = 0; run(150);
+  g_echo_us[4] = 0; send("K"); run(300);
   CHECK(currentDir == 'F' && g_pwm[5] == 255, "clear again: full speed again");
   send("S"); run(20); take();
   // a normal case (2 readings needed): 26 cm ahead at speed 5
   send("5F"); run(20); g_echo_us[4] = 26 * 58; t0 = g_ms;
   while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
   printf("     (26 cm, two readings: stop took %lu ms)\n", g_ms - t0);
-  CHECK(currentDir == 'S' && g_ms - t0 <= 130, "26 cm ahead at speed 5 (slowed down first, then stop distance 25 + 3): stops within 130 ms");
+  CHECK(currentDir == 'S' && g_ms - t0 <= 200, "26 cm ahead at speed 5 (slowed down first, then stop distance 25 + 3): stops within 200 ms");
   g_echo_us[4] = 0; run(400); take();
   // faster = stops earlier, slower = can come closer
   send("1F"); run(20); g_echo_us[4] = 27 * 58; run(300); o = take();
