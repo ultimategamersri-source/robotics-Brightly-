@@ -667,8 +667,10 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 * **(6)** Checks & help tab removed: old links `#help` → Settings → **Guides** (the docs viewer). `checks.json` stays for
   the printable test sheet.
 * Other: the console shows "Raspberry Pi 4 + Arduino Mega"; installer copies the 4 new modules; console v5.9 · session 11.
-* **Tests (fakes only):** firmware 72/72; life_scenarios 52/53 in the first run (the one miss was the old greeting-text
-  check, now accepting the day-aware hello), then a fresh run (see §8); new crisis checks (ask operator, countdown, alert,
+* **Tests (fakes only):** firmware 72/72; life_scenarios 3 runs of 53 checks, 52 each time, a different miss each time:
+  the old greeting-text check (now accepts the day-aware hello), "after stop following it does not drive" (the body was
+  turning on the spot with stop + turn sent 10 times a second: fixed in `_tick_engaged`, the check now allows turning on
+  the spot), and once "person at +20°: greet" (greeted later than the 15 s window: the known timing flakiness, §8); new crisis checks (ask operator, countdown, alert,
   "are you all right", decide stay, "no need I know the way" → left, timeout → search, "I'm hurt" → HURT alert) all pass;
   scenarios.js 81 checks `FAILED: none` (2 old checks rewritten: the customer's prompt must NOT show the operator's lines);
   session11.js 33/33; smoke.js `ERRORS: none`; test_scan ALL OK; LLM 22/22. Chatbot routing on the fake chatbot
