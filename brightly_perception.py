@@ -54,6 +54,8 @@ class Track:
         self.id = tid
         self.first = self.last = t
         self.hits = 0
+        self.face_frac = None               # where their face sits in their body box (0 = top), learned when seen
+        self._steady_aim(det)
         self.name = None
         self.similarity = 0.0
         self.identify_t = 0.0
@@ -68,6 +70,7 @@ class Track:
 
     def update(self, det, t):
         dt = max(1e-3, t - self.last)
+        self._steady_aim(det)
         if self.hits:
             a = 0.65
             diff = norm(det['angle'] - self.angle)
@@ -88,6 +91,28 @@ class Track:
             self.frontal_since = None
         self.last = t
         self.hits += 1
+
+    def _steady_aim(self, det):
+        """Up/down: the face, when the camera sees one, is the aim; without it the aim was a guess (14 % down the body
+        box), so the head jumped up or down each time the face came and went (KK). Learn where THIS person's face sits
+        in their body box and use that when the face is missed; a body cut off at the top = the face is above the
+        picture, so aim at the top edge (the head tilts up until it sees the face)."""
+        if det['kind'] != 'person' or 'elev0' not in det:
+            return
+        x, y, w, h = det['box']
+        if det['face']:
+            f = det['face']
+            frac = max(0.0, min(0.6, (f[1] + f[3] / 2 - y) / max(0.02, h)))
+            self.face_frac = frac if self.face_frac is None else 0.7 * self.face_frac + 0.3 * frac
+            return
+        if y <= 0.02:
+            ay = 0.05
+        elif self.face_frac is not None:
+            ay = y + self.face_frac * h
+        else:
+            return
+        det['aim'] = [det['aim'][0], round(ay, 3)]
+        det['elev'] = det['elev0'] + (0.5 - ay) * det['vfov']
 
     @property
     def confirmed(self):
@@ -296,6 +321,7 @@ class Perception:
             d['aim'] = [round(ax, 3), round(ay, 3)]
             d['angle'] = norm(base + pan + (ax - 0.5) * self.hfov)     # direction in the room
             d['elev'] = (tilt - lvl) + (0.5 - ay) * self.vfov
+            d['elev0'], d['vfov'] = tilt - lvl, self.vfov
             d['dist'] = round(max(0.2, min(8.0, dist)), 2)
         return dets
 
@@ -432,7 +458,10 @@ class Perception:
                 'faces': bool(h.get('faces')), 'fake': bool(h.get('fake')), 'error': self.error,
                 'fps': self.fps, 'hz': self.hz, 'ms': (self.last or {}).get('ms'),
                 'people': [tr.info(heading=self.heading_at(time.time()) if self.heading_at else 0.0)
-                           for tr in self.people(max_age=1.0, confirmed=False)]}
+                           for tr in self.people(max_age=1.0, confirmed=False)],
+                # other things the Coral sees in the latest picture (tv, chair, laptop, ...), for the dashboard boxes
+                'objects': [o for o in (self.last or {}).get('objects', []) if o[0] != 'person'][:10],
+                'objects_ago': round(time.time() - float((self.last or {}).get('t') or 0), 2) if self.last else None}
 
 
 def _iou(a, b):

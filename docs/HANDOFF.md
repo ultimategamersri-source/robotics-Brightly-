@@ -677,6 +677,17 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
   (library/fee → chatbot, "which direction are you looking?" → Brightly, Hindi → Brightly's AI, Hinglish "mujhe library
   ka time batao" → chatbot). **Nothing of session 11 has run on the real robot; the real chatbot URL and the Piper voice
   names could not be reached from the cloud box.**
+* **Session 11, after the merge (branch `claude/install-main-1796918624`), from KK's real-robot complaints:**
+  - Idle watching: the head stays on the person it sees for `WATCH_S` 60 s, one 8 s look around, back to them; when the
+    camera loses them it keeps looking at their spot (small searching sways) for `WATCH_LOST_S` 30 s.
+  - No second hello: one unnamed person in view within `SAME_PERSON_S` 180 s of a hello = the same person.
+  - Face contact steers each servo only from a picture taken after that servo stopped (`HEAD_SETTLE_S` 0.25 s, at most
+    1 s wait): KK saw the head jump a fixed ~30° and hunt.
+  - Up/down: each track learns where its face sits in its body box (`Track.face_frac`) and uses it when the face is
+    missed (the tilt no longer jumps when the face comes and goes); a body cut off at the top aims at the top edge.
+  - Dashboard camera: thin green boxes + label for the other Coral objects (tv, chair, laptop…; `perception.status()
+    ['objects']`). Needs the Coral. The COCO model has no "fan" class.
+  - Fake robot: life_scenarios 55/55. Not tried on the real robot yet.
 
 ---
 

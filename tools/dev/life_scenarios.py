@@ -210,11 +210,17 @@ def run():
           f"robot {ws.get('robot')} life {(back or life())['msg']}")
     # ---------- 8b. watching (session 11, KK: "stop and look at them for a minute, then search") ----------
     person(30, 2.0)
-    seen = wait_for(lambda: abs((jread('world_state.json') or {}).get('off', 99)) < 10 and jread('world_state.json'), 20)
+    trace = []
+
+    def on_them():
+        ws_ = jread('world_state.json') or {}
+        trace.append(f"{ws_.get('off')}/{life()['state'][:3]}")
+        return abs(ws_.get('off', 99)) < 10 and ws_
+    seen = wait_for(on_them, 20, step=0.5)
     time.sleep(6)
     ws = jread('world_state.json') or {}
     check('idle: keeps watching a person in view (head stays on them)', bool(seen) and abs(ws.get('off', 99)) < 12,
-          f"off {ws.get('off')} pan {ws.get('pan')} state {life()['state']}")
+          f"off {ws.get('off')} pan {ws.get('pan')} state {life()['state']} | trace {' '.join(trace[-40:])}")
     person(30, 2.0, visible=False)
     time.sleep(7)
     ws = jread('world_state.json') or {}

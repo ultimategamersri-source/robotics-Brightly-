@@ -1319,6 +1319,12 @@ function drawLife(lf) {
     const label = `${p.name || (p.kind === 'face' ? 'face' : 'person')}${p.dist ? ' · ' + p.dist + ' m' : ''}${p.looking > 0 ? ' · looking' : ''}`;
     return `<g class="${p.id === tid ? 'tgt' : ''}${p.confirmed ? '' : ' new'}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + 4}" y="${Math.max(14, y - 6)}">${esc(label)}</text></g>`;
   }).join('');
+  // other things it recognises (tv, chair, laptop, ...): thin green boxes, from the latest picture only
+  const pc = lf.perception || {};
+  if (pc.objects_ago != null && pc.objects_ago < 1.5) svg.innerHTML += (pc.objects || []).map(([lab, sc, bx, by, bw, bh]) => {
+    const x = ox + bx * dw, y = oy + by * dh;
+    return `<g class="obj"><rect x="${x}" y="${y}" width="${bw * dw}" height="${bh * dh}" rx="4"/><text x="${x + 4}" y="${Math.max(14, y + 14)}">${esc(lab)} ${Math.round(sc * 100)}%</text></g>`;
+  }).join('');
 }
 
 // ═════════ guides (Settings → Guides) ═════════

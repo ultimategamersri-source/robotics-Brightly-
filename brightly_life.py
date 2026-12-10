@@ -253,7 +253,7 @@ class Life:
         self._watch = None                     # the person it is watching while idle (see WATCH_S)
         self.last_hello_t = 0.0                # when it last said hello to someone (SAME_PERSON_S)
         self._head_goal = None
-        self._steer_t = 0.0                    # when _look_at last steered the head
+        self._steer_t = [0.0, 0.0]             # when _look_at last steered the head (pan, tilt)
         self._nod_t = 0.0
         self._crisis = {'line_t': 0.0, 'idx': 0, 'call_t': time.time(), 'alerted': set(), 'sweep_i': 0,
                         'sweep_t': 0.0}
@@ -1273,20 +1273,24 @@ class Life:
         want_pan = b
         # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it
         want_tilt = rig.level() + tr.elev - FACE_HIGH * float(c.get('vfov', 48))
-        if nod and time.time() - self._nod_start < 0.35:
+        nodding = nod and time.time() - self._nod_start < 0.35
+        if nodding:
             want_tilt += NOD_DEG
-        # only steer from a picture taken after the head stopped moving: a servo is slower than its estimate, so a
-        # picture from the middle of a move makes it overshoot by a fixed amount and hunt back and forth (KK)
-        # (the pan servo only: a nod moves the tilt; and never wait more than 1 s, so it can't freeze)
+        # only steer from a picture taken after that servo stopped moving: a servo is slower than its estimate, so a
+        # picture from the middle of a move makes it overshoot by a fixed amount and hunt back and forth (KK).
+        # Each servo on its own (up/down too); a nod always goes; never wait more than 1 s, so it can't freeze.
+        now = time.time()
         try:
-            if tr.last < rig.busy_until(('pan',)) + HEAD_SETTLE_S and time.time() - self._steer_t < 1.0:
-                return
+            pan_ok = now - self._steer_t[0] >= 1.0 or tr.last >= rig.busy_until(('pan',)) + HEAD_SETTLE_S
+            tilt_ok = nodding or now - self._steer_t[1] >= 1.0 or tr.last >= rig.busy_until(('tilt',)) + HEAD_SETTLE_S
         except Exception:
-            pass
-        self._steer_t = time.time()
+            pan_ok = tilt_ok = True
+        if not (pan_ok or tilt_ok):
+            return
+        self._steer_t = [now if pan_ok else self._steer_t[0], now if tilt_ok else self._steer_t[1]]
         cur_pan, cur_tilt = rig.angle('pan'), rig.angle('tilt')
-        new_pan = cur_pan + gain * (want_pan - cur_pan) if abs(want_pan - cur_pan) > dead else None
-        new_tilt = cur_tilt + gain * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > dead else None
+        new_pan = cur_pan + gain * (want_pan - cur_pan) if pan_ok and abs(want_pan - cur_pan) > dead else None
+        new_tilt = cur_tilt + gain * (want_tilt - cur_tilt) if tilt_ok and abs(want_tilt - cur_tilt) > dead else None
         if new_pan is not None or new_tilt is not None:
             rig.look(pan=new_pan, tilt=new_tilt, speed=speed)
 
