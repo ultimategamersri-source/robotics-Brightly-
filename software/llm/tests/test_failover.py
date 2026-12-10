@@ -49,6 +49,17 @@ def make(transport, clock=None, **kw):
 
 
 class FailoverTests(unittest.TestCase):
+    def test_hear_sends_audio_to_gemini_and_does_not_rest_chat(self):
+        t = FakeTransport([P.HttpResponse(500, {}, {}), gemini_ok("principal office enga")], [nvidia_ok()])
+        llm = make(t)
+        self.assertTrue(llm.can_hear())
+        with self.assertRaises(AllProvidersFailed):            # nvidia can't hear: no fallback to it
+            llm.hear("write it down", b"RIFF....WAVE")
+        self.assertEqual(llm.hear("write it down", b"RIFF....WAVE").text, "principal office enga")
+        part = t.calls[-1][3]["contents"][0]["parts"][1]["inline_data"]
+        self.assertEqual(part["mime_type"], "audio/wav")
+        self.assertEqual(llm.ask("hello").provider, "gemini")   # a hearing failure didn't rest gemini for chat
+
     def test_uses_first_provider_when_healthy(self):
         t = FakeTransport([gemini_ok()], [nvidia_ok()])
         r = make(t).ask("hello")

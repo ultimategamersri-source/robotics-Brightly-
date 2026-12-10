@@ -155,6 +155,26 @@ class FailoverLLM:
             errors.append(("none", P.ProviderError(P.BAD_REQUEST, "no provider that can see photos (needs a Gemini key)")))
         raise AllProvidersFailed(errors)
 
+    def can_hear(self) -> bool:
+        return any(getattr(s.provider, "supports_hearing", False) for s in self._slots)
+
+    def hear(self, prompt: str, wav: bytes, timeout: float = 8.0) -> LLMResult:
+        """Write down speech (WAV bytes) with the first provider that can hear (Gemini). A failure here does NOT
+        count against the provider for chat (the robot then just uses its own whisper)."""
+        errors = []
+        for slot in [s for s in self._attempt_order() if getattr(s.provider, "supports_hearing", False)]:
+            start = time.monotonic()
+            try:
+                text = slot.provider.hear(prompt, wav, timeout, self._transport)
+            except P.ProviderError as e:
+                errors.append((slot.provider.name, e))
+                continue
+            return LLMResult(text, slot.provider.name, slot.provider.model,
+                             time.monotonic() - start, [n for n, _ in errors])
+        if not errors:
+            errors.append(("none", P.ProviderError(P.BAD_REQUEST, "no provider that can hear (needs a Gemini key)")))
+        raise AllProvidersFailed(errors)
+
     def ask(self, prompt: str, system: Optional[str] = None, **kw) -> LLMResult:
         msgs = ([{"role": "system", "content": system}] if system else [])
         msgs.append({"role": "user", "content": prompt})

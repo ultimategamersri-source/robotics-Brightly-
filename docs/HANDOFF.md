@@ -691,6 +691,12 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
   - Tanglish (Tamil in English letters, e.g. "library enga irukku") is detected like Hinglish (`ta-en`): the AI answers
     the same way, the normal English voice speaks it. Tamil script → Tamil answer → eSpeak `ta` (no Piper Tamil voice known).
   - session11.js: run it at least 3 min after the fake robot starts (`GAS_WARMUP_S` 180), or the 3 gas checks fail.
+  - Hearing (KK: whisper wrote "principal" as "pince i n palm"): `brightly_ears.CLOUD_HEAR` = `_cloud_hear` in the brain:
+    each sentence goes to Gemini first (`FailoverLLM.hear()` / `GeminiProvider.hear()`, WAV inline, `HEAR_TIMEOUT_S` 6)
+    when online and Settings → Languages → "Hear with the online AI" is on (`language.online_hear`, default on); whisper
+    is the backup (offline / error; a hearing failure does not rest Gemini for chat). Whisper's English prompt now has
+    school words. Health shows who heard it (`LAST_STT.model` = 'online AI' / the whisper file, `backup` = the error).
+    Tested with fakes only (no Gemini call from the cloud box): the Gemini audio request shape is untested for real.
 
 ---
 

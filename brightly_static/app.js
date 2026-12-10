@@ -1520,12 +1520,14 @@ async function loadSettings11(s) {
   const opts = (first, cur) => first + Object.entries(names).map(([k, [en, own]]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(en)}${own && own !== en ? ' · ' + esc(own) : ''}</option>`).join('');
   $('lg-hear').innerHTML = opts(`<option value="auto"${(L.hear || 'auto') === 'auto' ? ' selected' : ''}>Any language (it finds out which)</option>`, L.hear);
   $('lg-reply').innerHTML = opts(`<option value="same"${(L.reply || 'same') === 'same' ? ' selected' : ''}>The language the person speaks</option>`, L.reply);
+  $('lg-online_hear').checked = L.online_hear !== false;
   const ears = lg.ears || {}, pv = lg.piper || {};
   const multi = !!ears.multi_model;
   $('langstatus').className = 'statusbox ' + (multi ? 'ok' : 'warn');
   $('langstatus').innerHTML = `<b class="${multi ? 'ok' : 'warn'}">${multi ? 'Hears other languages' : 'Hears English only'}</b> · ${esc(ears.status || '')}` +
     `<br>Natural voices: ${Object.keys(pv).length ? Object.entries(pv).map(([k, f]) => `${esc(names[k]?.[0] || k)} (${esc(f)})`).join(', ') : 'English only'} · other languages use the eSpeak robot voice` +
-    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '');
+    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '') +
+    (ears.last?.model ? ` · by ${esc(ears.last.model)} in ${ears.last.took_s} s${ears.last.backup ? ` (online AI failed: ${esc(ears.last.backup)})` : ''}` : '');
   const sug = lg.suggest || {};
   $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 140 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
     `<p class="hint">2) A natural voice for a language (example: Hindi). It first checks the file exists:</p><pre>${esc(voiceBlock(sug.hi || 'hi_IN-pratham-medium'))}</pre>` +
@@ -1543,6 +1545,7 @@ $('crsave').onclick = async () => {
   if (r) { $('cr-wait_s').value = r.crisis.wait_s; $('cscans').value = r.crisis_scan_s; }
 };
 $('lg-hear').onchange = () => saveSetting({ language: { hear: $('lg-hear').value } }, 'Hearing language saved (from the next sentence)');
+$('lg-online_hear').onchange = () => saveSetting({ language: { online_hear: $('lg-online_hear').checked } }, $('lg-online_hear').checked ? 'Hearing with the online AI (whisper when offline)' : 'Hearing with whisper on the Pi only');
 $('lg-reply').onchange = () => saveSetting({ language: { reply: $('lg-reply').value } }, 'Answer language saved');
 $('smsave').onclick = async () => {
   const o = { room_ai_min: +$('sm-room_ai_min').value }; for (const k of ['greetings', 'room', 'step_in', 'side_talk']) o[k] = $('sm-' + k).checked;

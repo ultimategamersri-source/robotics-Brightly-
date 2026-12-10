@@ -651,6 +651,7 @@
       <div id="langstatus" class="statusbox">…</div>
       <label class="field">It hears <select id="lg-hear" aria-label="Language it hears"></select></label>
       <label class="field">It answers in <select id="lg-reply" aria-label="Language it answers in"></select></label>
+      <label class="radio"><input type="checkbox" id="lg-online_hear"><span><b>Hear with the online AI</b><small>When the internet is up, each sentence is written down by Gemini: far fewer wrong words (names, "principal", Tamil, Hindi) and usually faster. The recording goes to Google. Offline, or if it fails, whisper on the Pi hears.</small></span></label>
       <p class="hint">"Any language" needs the multilingual whisper model (see below); English-only models hear English only. A natural voice per language is used when its Piper file is on the Pi, otherwise the eSpeak robot voice speaks that language.</p>
       <details class="more"><summary>Add hearing and voices for other languages (PuTTY)</summary><div id="langhelp"></div></details>
     </div>

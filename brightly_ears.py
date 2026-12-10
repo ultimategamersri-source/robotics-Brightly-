@@ -53,7 +53,20 @@ PRE_ROLL_S = 0.3                   # keep a little audio from before the start
 CHUNK_SAMPLES = 512                # 32 ms
 # Words the robot is likely to hear; helps whisper pick the right spelling.
 WHISPER_PROMPT = ("Rover, Brightly. Move forward, go back, turn left, turn right, stop, spin, "
-                  "come here, what do you see, look around, volume up, volume down.")
+                  "come here, what do you see, look around, volume up, volume down. "
+                  "Principal, vice principal, headmaster, teacher, staff room, office, admission, fees, library, "
+                  "canteen, classroom, laboratory, timetable, exam, parents, school.")
+
+# Online hearing (KK: whisper on the Pi misheard "principal"): when the brain sets CLOUD_HEAR (Gemini, internet up,
+# Settings > Languages > "Hear with the online AI"), each sentence goes there first; whisper is the backup.
+# fn(wav_bytes, hear) -> text ('' = no speech) or None (not used now); raises on a problem.
+CLOUD_HEAR = None
+CLOUD_HEAR_PROMPT = (
+    "Write down exactly what the person says in this audio clip. They are talking to a school greeter robot called "
+    "Brightly (its wake word is 'Rover'), so school words are likely (principal, vice principal, admission, fees, "
+    "library, office, staff room, canteen, classroom, exam). Write each language in its own script (Tamil in Tamil "
+    "script, Hindi in Devanagari), and English words as English, as they were spoken. Do NOT answer, translate or "
+    "explain: output only the spoken words, nothing else. If nobody speaks, output [silence].")
 
 
 # ───────────────────────── whisper.cpp ─────────────────────────
@@ -202,12 +215,35 @@ def loudness_db(wav_path):
 def transcribe(wav_path, timeout=60, hear=None):
     """Return (text, seconds_taken, error). text is '' if nothing was understood.
     LAST_STT then also says the language ('lang') whisper heard and how loud it was ('loud_db')."""
-    if not WHISPER_BIN or not WHISPER_MODEL:
-        return '', 0.0, whisper_status()
     t0 = time.time()
     dur = _wav_seconds(wav_path)
-    fast = whisper_args(dur)
     hear = hear or language_setting()
+    cloud_err = None
+    if CLOUD_HEAR is not None and dur > 0.3:
+        try:
+            with open(wav_path, 'rb') as f:
+                text = CLOUD_HEAR(f.read(), hear)
+            if text is None:                   # not used now (offline, switched off): whisper
+                raise LookupError('not used')
+            text = re.sub(r'\[[^\]]*\]|\([^)]*\)', '', ' '.join(str(text or '').split())).strip().strip('"')
+            took = time.time() - t0
+            try:
+                import brightly_lang
+                heard = brightly_lang.detect(text) if text else None
+            except Exception:
+                heard = None
+            LAST_STT.update({'t': time.time(), 'audio_s': round(dur, 1), 'took_s': round(took, 2), 'fast': 'online',
+                             'model': 'online AI', 'lang': heard, 'lang_p': None, 'loud_db': loudness_db(wav_path),
+                             'text': text[:200], 'backup': None})
+            return text, took, None
+        except LookupError:
+            pass
+        except Exception as e:
+            cloud_err = str(e)[:120]
+            print(f"  [ears] online hearing failed ({cloud_err}): using whisper", flush=True)
+    if not WHISPER_BIN or not WHISPER_MODEL:
+        return '', time.time() - t0, whisper_status()
+    fast = whisper_args(dur)
     model, lang, _ = model_for(hear)
     # The English word list helps English; with other languages it would push whisper to English
     prompt = WHISPER_PROMPT if lang == 'en' else 'Rover, Brightly.'
@@ -233,7 +269,7 @@ def transcribe(wav_path, timeout=60, hear=None):
     LAST_STT.update({'t': time.time(), 'audio_s': round(dur, 1), 'took_s': round(took, 2),
                      'fast': ' '.join(fast) or 'off', 'model': os.path.basename(model),
                      'lang': heard, 'lang_p': float(m.group(2)) if m else None, 'loud_db': loudness_db(wav_path),
-                     'text': text[:200]})
+                     'text': text[:200], 'backup': cloud_err})
     return text, took, None
 
 

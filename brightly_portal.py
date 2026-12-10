@@ -1695,7 +1695,7 @@ def _api_language(p, q):
         out['ears'] = {'status': brightly_ears.whisper_status(), 'model': os.path.basename(model) if model else None,
                        'multi_model': os.path.basename(brightly_ears.WHISPER_MODEL_MULTI or '') or None,
                        'lang': lang, 'note': note, 'last': {k: brightly_ears.LAST_STT.get(k)
-                                                           for k in ('lang', 'lang_p', 'text', 't')}}
+                                                           for k in ('lang', 'lang_p', 'text', 't', 'model', 'took_s', 'backup')}}
     except Exception as e:
         out['ears'] = {'status': f'ears not available: {e}'}
     return out

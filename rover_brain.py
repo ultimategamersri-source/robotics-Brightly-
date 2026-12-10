@@ -385,6 +385,25 @@ def _vision_ai(prompt, jpegs):
         return None
 
 
+def _cloud_hear(wav, hear):
+    """brightly_ears.CLOUD_HEAR: write down a spoken sentence with the online AI (Gemini, much better than whisper on
+    the Pi, also for Tamil / Hindi). None = not used now (offline, no Gemini, switched off): whisper does it."""
+    if CLOUD_LLM is None or not getattr(CLOUD_LLM, 'can_hear', lambda: False)() or (_net is not None and not _net.online):
+        return None
+    if _STATE is not None and (_STATE.s.get('language') or {}).get('online_hear') is False:
+        return None
+    import brightly_ears
+    prompt = brightly_ears.CLOUD_HEAR_PROMPT
+    if hear and hear != 'auto':
+        try:
+            import brightly_lang
+            prompt += f" The person speaks {brightly_lang.name(hear)}."
+        except Exception:
+            pass
+    r = CLOUD_LLM.hear(prompt, wav, timeout=float(os.environ.get('HEAR_TIMEOUT_S', '6')))
+    return r.text
+
+
 def _front_distance():
     link = _SER
     if link is not None and hasattr(link, 'has_distances') and link.has_distances():
@@ -3172,6 +3191,13 @@ def main():
         print("  Internet watch: on (offline -> local model at once)")
     except Exception as e:
         print(f"  Internet watch: off ({e})")
+    try:
+        import brightly_ears
+        brightly_ears.CLOUD_HEAR = _cloud_hear
+        print("  Hearing: online AI first (Gemini) when the internet is up, whisper as the backup"
+              if CLOUD_LLM is not None and getattr(CLOUD_LLM, 'can_hear', lambda: False)() else "  Hearing: whisper (no Gemini key)")
+    except Exception as e:
+        print(f"  Hearing: whisper ({e})")
     local_ok = check_server()
     if not local_ok and CLOUD_LLM is None:
         print("ERROR: llama-server not responding after 30s, and no cloud keys set.")
