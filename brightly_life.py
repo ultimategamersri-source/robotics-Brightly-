@@ -64,10 +64,12 @@ HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
 # head stays on them for up to WATCH_S, then one short look around (WATCH_BREAK_S) and back to them. When the camera
 # loses them (a turned head, blur, 2 missed pictures) it keeps looking at the spot where they were, with small
 # searching moves around it, for WATCH_LOST_S before it looks around the room again.
-WATCH_S, WATCH_BREAK_S, WATCH_LOST_S = 60.0, 8.0, 60.0
+WATCH_S, WATCH_BREAK_S, WATCH_LOST_S = 60.0, 8.0, 30.0      # KK: hold them for 30 s when lost
 # Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
 # this much above the middle of the picture (0.08 x the picture height).
 HEAD_GAIN, FACE_HIGH = 0.6, 0.08
+HEAD_SETTLE_S = 0.25        # the head must be still this long before a picture counts for steering
+SAME_PERSON_S = 180         # one person in view within this long of a hello = the same person (no second hello)
 NOD_DEG = 7.0                                # a small nod while it talks (added on top of face contact)
 GREET_STRANGER = ["Hi, hello there! I am Brightly. Do you require any help?",
                   "Hello there! Do you require any assistance? I would be delighted to help.",
@@ -249,7 +251,9 @@ class Life:
         self.log = deque(maxlen=25)            # what it did (console)
         self._idle = {'next': 0.0, 'pan': 0.0, 'tilt': None, 'speed': 60}
         self._watch = None                     # the person it is watching while idle (see WATCH_S)
+        self.last_hello_t = 0.0                # when it last said hello to someone (SAME_PERSON_S)
         self._head_goal = None
+        self._steer_t = 0.0                    # when _look_at last steered the head
         self._nod_t = 0.0
         self._crisis = {'line_t': 0.0, 'idx': 0, 'call_t': time.time(), 'alerted': set(), 'sweep_i': 0,
                         'sweep_t': 0.0}
@@ -588,7 +592,7 @@ class Life:
             self.last_person_t = now
         crisis = st is not None and st.mode == 'crisis'
         if p is not None:
-            busy = self.state in ('greet', 'offer', 'engaged') or bool(people)
+            busy = self.state in ('greet', 'offer', 'engaged') or bool(people) or self._watch is not None
             # pictures per second: the Coral does its work on its own chip (cheap), the face search runs on
             # the Pi's processor (heavy, and only when the Coral saw someone): more pictures with a Coral.
             coral = bool((p.hello or {}).get('coral'))
@@ -679,6 +683,9 @@ class Life:
         best = None
         for tr in people:
             if tr.greeted or (tr.dist and tr.dist > 4.0) or now - tr.first < 0.6:
+                continue
+            if not tr.name and len(people) == 1 and now - self.last_hello_t < SAME_PERSON_S:
+                tr.greeted = True              # alone in view right after a hello: it's them again (the direction can be off)
                 continue
             if not tr.name and self._recently_met(tr):
                 tr.greeted = True
@@ -799,6 +806,8 @@ class Life:
             else:
                 self._feel('happy', 3)
                 self._say(smart or random.choice(GREET_STRANGER))
+            self.last_hello_t = now
+            self.recent.append((now, tr.angle % 360))
             self.alert(f"Said hello to {tr.name or 'someone'} ({direction_words(self._bearing(tr))})", 'person')
             return
         if self._greet_said and not self.is_talking() and now - self.said_t > 0.6:
@@ -1266,6 +1275,15 @@ class Life:
         want_tilt = rig.level() + tr.elev - FACE_HIGH * float(c.get('vfov', 48))
         if nod and time.time() - self._nod_start < 0.35:
             want_tilt += NOD_DEG
+        # only steer from a picture taken after the head stopped moving: a servo is slower than its estimate, so a
+        # picture from the middle of a move makes it overshoot by a fixed amount and hunt back and forth (KK)
+        # (the pan servo only: a nod moves the tilt; and never wait more than 1 s, so it can't freeze)
+        try:
+            if tr.last < rig.busy_until(('pan',)) + HEAD_SETTLE_S and time.time() - self._steer_t < 1.0:
+                return
+        except Exception:
+            pass
+        self._steer_t = time.time()
         cur_pan, cur_tilt = rig.angle('pan'), rig.angle('tilt')
         new_pan = cur_pan + gain * (want_pan - cur_pan) if abs(want_pan - cur_pan) > dead else None
         new_tilt = cur_tilt + gain * (want_tilt - cur_tilt) if abs(want_tilt - cur_tilt) > dead else None

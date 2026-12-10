@@ -453,9 +453,9 @@ class MegaRig:
         return {'pan': round(self.angle('pan', t), 1), 'tilt': round(self.angle('tilt', t), 1), 'on': self.on,
                 'moving': any(self.angle(a) != self._move[a][2] for a in ('pan', 'tilt'))}
 
-    def busy_until(self):
+    def busy_until(self, axes=('pan', 'tilt')):
         return max(self._move[a][0] + (abs(self._move[a][2] - self._move[a][1]) / self._move[a][3]
-                                        if self._move[a][3] else 0) for a in ('pan', 'tilt'))
+                                        if self._move[a][3] else 0) for a in axes)
 
     def _remember(self):
         now = time.time()
