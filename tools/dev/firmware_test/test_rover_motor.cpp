@@ -22,7 +22,7 @@ int main() {
   for (int i = 0; i < 80; i++) { g_echo_us[i] = 0; g_analog[i] = -1; }   // all clear, nothing on the analog pins
   setup(); run(50);
   std::string o = take();
-  CHECK(has(o, "READY rover_motor v4.2 mega range=400cm"), "READY v4.2 mega");
+  CHECK(has(o, "READY rover_motor v4.3 mega range=400cm"), "READY v4.3 mega");
   CHECK(has(o, "US front=3/4 left=22/23 right=11/12 rear=24/25 SERVO pan=30 tilt=31 DHT=26"), "pins reported (with the rear sensor + DHT)");
   // servos stay off until set up
   send("P30;"); run(20); o = take();
@@ -110,7 +110,7 @@ int main() {
   CHECK(tiltServo.attached() && tiltServo.attaches == before + 1, "U after X re-attaches");
   // status
   send("?"); run(10); o = take();
-  CHECK(has(o, "STATUS v4.2 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
+  CHECK(has(o, "STATUS v4.3 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
   // W: servo travel (v4.1). The middle (1450 us) never moves; wider travel = bigger real angles; pulses clamped 400..2700
   send("Y90,90,1,90,1,90,600,0,0;"); run(400); take();
   send("P0;"); run(800); take();
@@ -189,6 +189,50 @@ int main() {
   // the motors still stop by themselves while sensors are read
   send("F"); run(10); run(900); o = take();
   CHECK(currentDir == 'S' && has(o, "WATCHDOG"), "watchdog still works with all the sensor reading");
+  // ───── v4.3: quicker obstacle sense ─────
+  for (int i = 0; i < 80; i++) g_echo_us[i] = 0;
+  g_pin[25] = 0; run(400); take();
+  // the front reacts fast: from "something at 15 cm" to stopped
+  send("5F"); run(20);
+  g_echo_us[4] = 15 * 58; unsigned long t0 = g_ms;
+  while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
+  o = take();
+  printf("     (front stop took %lu ms)\n", g_ms - t0);
+  CHECK(currentDir == 'S' && g_ms - t0 <= 130 && has(o, "OBSTACLE stopped: front"), "front obstacle stops within 130 ms (was up to ~350)");
+  g_echo_us[4] = 0; run(400); take();
+  // one very close reading stops at once (no second reading needed)
+  send("5F"); run(20); g_echo_us[4] = 8 * 58; t0 = g_ms;
+  while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
+  CHECK(currentDir == 'S' && g_ms - t0 <= 70, "a very close object (8 cm) stops at the first reading");
+  g_echo_us[4] = 0; run(400); take();
+  // slow-down zone: full speed, something 60 cm ahead -> the wheels are capped, then back to full when clear
+  send("9F"); run(30);
+  CHECK(g_pwm[5] == 255 && g_pwm[10] == 255, "full speed forward when the way is clear");
+  g_echo_us[4] = 60 * 58; run(150);
+  CHECK(currentDir == 'F' && g_pwm[5] == SLOW_PWM && g_pwm[10] == SLOW_PWM, "something 60 cm ahead: drives gently (slow-down zone)");
+  g_echo_us[4] = 0; run(150);
+  CHECK(currentDir == 'F' && g_pwm[5] == 255, "clear again: full speed again");
+  send("S"); run(20); take();
+  // a normal case (2 readings needed): 26 cm ahead at speed 5
+  send("5F"); run(20); g_echo_us[4] = 26 * 58; t0 = g_ms;
+  while (currentDir != 'S' && g_ms - t0 < 1000) run(2);
+  printf("     (26 cm, two readings: stop took %lu ms)\n", g_ms - t0);
+  CHECK(currentDir == 'S' && g_ms - t0 <= 130, "26 cm ahead at speed 5 (slowed down first, then stop distance 25 + 3): stops within 130 ms");
+  g_echo_us[4] = 0; run(400); take();
+  // faster = stops earlier, slower = can come closer
+  send("1F"); run(20); g_echo_us[4] = 27 * 58; run(300); o = take();
+  CHECK(currentDir == 'F', "slowest speed: 27 cm ahead (stop distance 25) keeps going");
+  send("S"); run(20); g_echo_us[4] = 0; run(400); take();
+  send("9F"); run(20);
+  CHECK(limitFor(0) == STOP_CM_FRONT + STOP_EXTRA_CM_FULL, "full speed: the front stop distance grows by 20 cm");
+  send("S"); run(20); take();
+  // a sensor that isn't plugged in (pin pulled up) is skipped at once
+  g_pin[25] = 1; g_echo_us[25] = 10 * 58; run(400);
+  CHECK(distCm[3] == -1, "no rear sensor (pin high): read as clear without waiting");
+  g_pin[25] = 0; g_echo_us[25] = 0; run(400); take();
+  // distances reach the Pi 10 times a second
+  run(1000); o = take(); int dlines = 0; for (size_t q = 0; (q = o.find("D ", q)) != std::string::npos; q++) dlines++;
+  CHECK(dlines >= 9, "distances sent 10 times a second");
   printf(fails ? "FAILED %d\n" : "ALL OK\n", fails);
   return fails != 0;
 }

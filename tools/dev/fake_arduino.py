@@ -121,7 +121,7 @@ def step_to(now, goal, st):
     return goal if now - goal <= st else now - st
 
 
-time.sleep(0.5); out('READY rover_motor v4.2 mega range=400cm (F B L R S 1-9 K ? T + - X Z M Y P U W)')
+time.sleep(0.5); out('READY rover_motor v4.3 mega range=400cm (F B L R S 1-9 K ? T + - X Z M Y P U W)')
 out('PINS ENA=5 IN1=6 IN2=7 ENB=10 IN3=8 IN4=9 US front=3/4 left=22/23 right=11/12 rear=24/25 SERVO pan=30 tilt=31 DHT=26 GAS=A1 BAT=A0 I2C=20/21 ENC=18/19')
 last_tick, last_write = time.time(), 0
 while True:

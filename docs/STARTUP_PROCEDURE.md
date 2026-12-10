@@ -68,7 +68,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
 The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
-`firmware/rover_motor/rover_motor.ino` (**v4.2**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range,
+`firmware/rover_motor/rover_motor.ino` (**v4.3**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range,
 and since session 11 the **new sensors**: rear distance, temperature + humidity, smoke / gas, battery voltage, tilt + bumps,
 wheel encoders. Each one is optional: not plugged in = simply left out). No extra library needed for the new sensors.
 Do this only when the sketch changed (Claude will say so).
@@ -122,7 +122,7 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.2 mega range=400cm …`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.3 mega range=400cm …`.
 Then console → **Data**: the tiles fill in for every sensor that is plugged in (the others say *not plugged in* and where it goes).
 
 ### Way B: from the PC (Arduino IDE)
@@ -133,7 +133,7 @@ Then console → **Data**: the tiles fill in for every sensor that is plugged in
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.2 mega …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.3 mega …`;
    type `?` for the status, pins and which sensors it found, `T` for a wheel test (wheels lifted!).
    Every second it also prints an `E …` line with the sensor values (e.g. `E temp=24.4 hum=55.1 gas=210 batmv=3080`).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).

@@ -1,5 +1,8 @@
 /*
- * BRIGHTLY / ROVER-1 controller  v4.2  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * BRIGHTLY / ROVER-1 controller  v4.3  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * v4.3: quicker obstacle sense (KK: "the obstacle sensors are so slow"): the front sensor every 60 ms (was 160),
+ *       a missing sensor no longer costs 25 ms, one very close reading stops at once, the stop distance grows
+ *       with speed, forward driving slows down near obstacles, distances to the Pi 10x a second (was 4x).
  * v4.2: the new sensors (each one optional: a sensor that is not plugged in is simply left out):
  *       rear HC-SR04 (stops reversing), DHT22 temperature/humidity, MQ-135 smoke/gas, MPU6050 tilt/bump,
  *       battery voltage divider, wheel encoders. Sent once a second as an "E" line.
@@ -24,7 +27,7 @@
  *   W1900,1900;   servo travel: microseconds of pulse for 180 degrees, pan,tilt (1000-3000, normal 1900 =
  *                 0.5-2.4 ms). The middle (90 deg = 1.45 ms) never moves, so the front and the mark stay put.
  * Sent to the Pi:
- *   D <front> <left> <right> <rear>   distances in cm every 0.25 s (-1 = nothing in range / no sensor)
+ *   D <front> <left> <right> <rear>   distances in cm every 0.1 s (-1 = nothing in range / no sensor)
  *   E temp=23.4 hum=51.0 gas=312 batmv=3105 ax=12 ay=-8 az=1003 bump=40 encl=120 encr=118
  *                                     the other sensors once a second; only the ones that answer
  *                                     (temp/hum: DHT22 deg C / %, gas: MQ-135 0-1023 (relative, not ppm),
@@ -81,7 +84,7 @@
 #include <Servo.h>
 #include <Wire.h>
 
-#define VERSION "v4.2"
+#define VERSION "v4.3"
 
 // ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
@@ -110,8 +113,16 @@ int STOP_CM_SIDE  = 15;                     // same for the corner sensors (Z co
 // Changed from the console (Drive -> Collision distance) with the Z command; this is only the start value.
 int RANGE_CM = 400;
 const unsigned long US_TIMEOUT_US = 25000;  // ~4.3 m: how long to wait for an echo
-const unsigned long US_GAP_MS = 40;         // one sensor at a time, so they don't hear each other
-const unsigned long REPORT_MS = 250;
+const unsigned long US_GAP_MS = 30;         // one sensor at a time, so they don't hear each other
+const unsigned long REPORT_MS = 100;        // distances to the Pi 10 times a second (v4.3; was 4)
+// v4.3 (KK: "the obstacle sensors are so slow"): the FRONT sensor is read every other turn (every 60 ms, was 160 ms)
+const uint8_t US_ORDER[] = {0, 1, 0, 2, 0, 3};
+const uint8_t US_ORDER_N = sizeof(US_ORDER);
+// Faster = stop earlier: at full speed the stop distances grow by this much (a robot needs room to stop)
+const int STOP_EXTRA_CM_FULL = 20;
+// Slow-down zone: closer than (stop distance + SLOW_ZONE_CM) ahead, forward driving is capped at SLOW_PWM
+const int SLOW_ZONE_CM = 40;
+const uint8_t SLOW_PWM = 120;
 
 // ---------------- camera servos ----------------
 const uint8_t PIN_PAN  = 30;                // lower servo: left / right
@@ -161,7 +172,9 @@ unsigned long lastRxMs = 0;
 bool guardOn = true;
 int distCm[US_N] = {-1, -1, -1, -1};
 uint8_t nearCount[US_N] = {0, 0, 0, 0};     // readings in a row under the limit (2 needed: ignores one-off echoes)
-uint8_t usNext = 0;
+uint8_t usNext = 0;                         // position in US_ORDER
+int motorL = 0, motorR = 0;                 // the PWM asked for (before the slow-down zone)
+bool slowed = false;
 unsigned long lastUsMs = 0, lastReportMs = 0;
 
 // commands with numbers (Z M Y P U ...;)
@@ -194,9 +207,17 @@ void driveSide(uint8_t pinA, uint8_t pinB, uint8_t pinPwm, int speed, bool inver
   analogWrite(pinPwm, speed < 0 ? -speed : speed);
 }
 
-void setMotors(int left, int right) {
+void outputMotors(int left, int right) {
   driveSide(PIN_IN1, PIN_IN2, PIN_ENA, left,  INVERT_LEFT);
   driveSide(PIN_IN3, PIN_IN4, PIN_ENB, right, INVERT_RIGHT);
+}
+
+int capPwm(int v, int cap) { return v > cap ? cap : (v < -cap ? -cap : v); }
+
+void setMotors(int left, int right) {
+  motorL = left; motorR = right;
+  if (slowed && left + right > 0) outputMotors(capPwm(left, SLOW_PWM), capPwm(right, SLOW_PWM));
+  else outputMotors(left, right);
 }
 
 void stopMotors() {
@@ -205,10 +226,29 @@ void stopMotors() {
   wheelL = wheelR = 0;
 }
 
-int limitFor(uint8_t i) { return i == 0 ? STOP_CM_FRONT : STOP_CM_SIDE; }
+int extraForSpeed() {                       // 0 cm when slow .. STOP_EXTRA_CM_FULL at full speed
+  int a = abs(motorL) > abs(motorR) ? abs(motorL) : abs(motorR);
+  if (slowed && a > SLOW_PWM) a = SLOW_PWM;
+  if (a <= MIN_PWM) return 0;
+  return (int)((long)STOP_EXTRA_CM_FULL * (a - MIN_PWM) / (MAX_PWM - MIN_PWM));
+}
+
+int limitFor(uint8_t i) { return (i == 0 ? STOP_CM_FRONT : STOP_CM_SIDE) + extraForSpeed(); }
 
 bool isNear(uint8_t i) {
-  return distCm[i] > 0 && distCm[i] < limitFor(i) && nearCount[i] >= 2;
+  // 2 readings in a row (ignores one-off echoes), or 1 reading that is already very close (no time to wait)
+  return distCm[i] > 0 && distCm[i] < limitFor(i) && (nearCount[i] >= 2 || distCm[i] * 10 < limitFor(i) * 6);
+}
+
+void updateSlowZone() {                     // forward + something ahead within the slow-down zone: drive gently
+  bool near = false;
+  for (uint8_t i = 0; i < 3; i++)
+    if (distCm[i] > 0 && distCm[i] < limitFor(i) + SLOW_ZONE_CM) near = true;
+  bool want = guardOn && near;
+  if (want != slowed) {
+    slowed = want;
+    if (motorL + motorR > 0) setMotors(motorL, motorR);   // apply the cap (or lift it) now
+  }
 }
 
 bool forwardBlocked() {
@@ -234,13 +274,21 @@ void printDistances() {
   Serial.println(distCm[3]);
 }
 
-void printNearest() {
+uint8_t nearMask() {
+  uint8_t m = 0;
+  for (uint8_t i = 0; i < US_N; i++) if (isNear(i)) m |= 1 << i;
+  return m;
+}
+
+void printMask(uint8_t m) {
   const char *names[US_N] = {"front", "left", "right", "rear"};
   for (uint8_t i = 0; i < US_N; i++) {
-    if (isNear(i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(distCm[i]); Serial.print(F("cm ")); }
+    if (m & (1 << i)) { Serial.print(names[i]); Serial.print(' '); Serial.print(distCm[i]); Serial.print(F("cm ")); }
   }
   Serial.println();
 }
+
+void printNearest() { printMask(nearMask()); }
 
 void applyDirection(char dir) {
   int pwm = levelToPwm(speedLevel);
@@ -284,6 +332,7 @@ void applyWheels(int l, int r) {
 
 // ---------------- ultrasonic ----------------
 int readCm(uint8_t i) {
+  if (digitalRead(US_ECHO[i]) == HIGH) return -1;   // no sensor (pin pulled up) or still busy: don't wait 25 ms
   digitalWrite(US_TRIG[i], LOW);
   delayMicroseconds(3);
   digitalWrite(US_TRIG[i], HIGH);
@@ -299,15 +348,17 @@ void updateSensors() {
   unsigned long now = millis();
   if (now - lastUsMs >= US_GAP_MS) {
     lastUsMs = now;
-    uint8_t i = usNext;
-    usNext = (usNext + 1) % US_N;
+    uint8_t i = US_ORDER[usNext];
+    usNext = (usNext + 1) % US_ORDER_N;
     distCm[i] = readCm(i);
     if (distCm[i] > 0 && distCm[i] < limitFor(i)) { if (nearCount[i] < 250) nearCount[i]++; }
     else nearCount[i] = 0;
+    updateSlowZone();
     if ((movingForward() && forwardBlocked()) || (movingBackward() && backwardBlocked())) {
+      uint8_t m = nearMask();               // before stopping (the stop distance depends on the speed)
       stopMotors();
       Serial.print(F("OBSTACLE stopped: "));
-      printNearest();
+      printMask(m);
     }
   }
   if (now - lastReportMs >= REPORT_MS) {

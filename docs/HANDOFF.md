@@ -706,6 +706,12 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
     Upside down (both reversed) = faces can't be detected at all, so the check sets `life.cam_rotate_180` and restarts
     rpicam-vid with `--rotation 180` (`Camera._cmd_now`); with a custom PORTAL_CAMERA_CMD it only warns. Not tried on the
     real Pi camera yet.
+  - **Sketch v4.3** (KK: "the obstacle sensors are so slow"): front HC-SR04 every other turn (`US_ORDER` {0,1,0,2,0,3}, gap
+    30 ms → front every 60 ms, was 160 ms), an echo pin already HIGH (no sensor / busy) is skipped (no 25 ms wait), one
+    reading under 60 % of the stop distance stops at once, the stop distance grows with speed (+`STOP_EXTRA_CM_FULL` 20 cm at
+    full PWM), slow-down zone (stop + `SLOW_ZONE_CM` 40 cm ahead → forward PWM capped at `SLOW_PWM` 120), `D` lines every
+    0.1 s. firmware_test 82/82 (front stop 20-70 ms in the fake). Compiled with g++ only: arduino-cli could not be
+    downloaded on the cloud box, so the first real compile is KK's (STARTUP_PROCEDURE §3).
 
 ---
 
