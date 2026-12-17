@@ -8,7 +8,7 @@ States (what it is doing now):
   off       switched off: head down and relaxed, no watching
   idle      at its spot, watching: the head looks around calmly, glances at movement
   greet     it saw someone new: turns to them, "Hi, hello there! Do you require any help?"
-  offer     after the hello: waits `interest_s` (5 s) for interest. It comes closer if allowed
+  offer     after the hello: keeps looking at them `interest_s` (15 s, Settings) waiting for interest. It comes closer if allowed
             (auto_move). Interest = they talk to it, say yes, or stand near it looking at it.
             No interest: goes back to its spot and looks for the next person.
   engaged   helping someone: keeps looking at them (face contact), follows them if they walk away
@@ -44,7 +44,8 @@ DEFAULTS = {
     'look_at_people': True,   # face contact: the head follows the person it talks to
     'greet': True,            # says hello + offers help to people it sees (also greet_people / greet_strangers)
     'auto_move': False,       # drives by itself: comes closer, follows, goes back to its spot (OFF until tested)
-    'interest_s': 5,          # after the hello: how long it waits for interest
+    'interest_s': 15,         # after the hello: how long it keeps looking at them, waiting for interest (KK: 15 s)
+    'face_only': True,        # only a real face starts watching / greeting (a body or movement alone doesn't)
     'follow_cm': 100,         # distance it keeps from the person it follows
     'max_speed': 4,           # 1-9 (same scale as the console's speed)
     'max_wander_m': 5.0,      # never further than this from its spot
@@ -251,6 +252,7 @@ class Life:
         self.log = deque(maxlen=25)            # what it did (console)
         self._idle = {'next': 0.0, 'pan': 0.0, 'tilt': None, 'speed': 60}
         self._watch = None                     # the person it is watching while idle (see WATCH_S)
+        self.track = None                      # track mode ("track faces / the ball"): see track_start()
         self.last_hello_t = 0.0                # when it last said hello to someone (SAME_PERSON_S)
         self._head_goal = None
         self._steer_t = [0.0, 0.0]             # when _look_at last steered the head (pan, tilt)
@@ -296,6 +298,14 @@ class Life:
 
     def _busy_talking(self):
         return self.is_talking() or self.is_thinking()
+
+    def _with_face(self, people, c=None):
+        """KK: only track someone after the camera has really seen their FACE (not a body, a poster or movement).
+        Once their face was seen they stay tracked, also when they turn away (Track.has_face stays true)."""
+        c = c or self.cfg()
+        if not c.get('face_only', True):
+            return people
+        return [tr for tr in people if getattr(tr, 'has_face', True)]
 
     def _track(self):
         p = self.perception
@@ -445,7 +455,7 @@ class Life:
         if self.state in ('greet', 'offer'):
             self._set('engaged', 'they are talking to me')
         elif self.state == 'idle' and self.perception is not None:
-            people = self.perception.people()
+            people = self._with_face(self.perception.people())
             if people:
                 tr = max(people, key=lambda t: (t.looking_for(now) > 0, -(t.dist or 9)))
                 self.target = tr.id
@@ -563,7 +573,9 @@ class Life:
         now = time.time()
         power = st.power if st is not None else True
         self._headings.append((now, self._heading()))
-        if not c.get('enabled') or not power:
+        if not power and self.track is not None:
+            self.track_stop('switched off', quiet=True)
+        if (not c.get('enabled') and self.track is None) or not power:      # tracking works with Alive off too
             if self.state != 'off':
                 self._sleep('switched off' if not power else 'life engine switched off')
             return
@@ -598,7 +610,7 @@ class Life:
             # the Pi's processor (heavy, and only when the Coral saw someone): more pictures with a Coral.
             coral = bool((p.hello or {}).get('coral'))
             # Following / talking last minutes: more pictures then. Watching lasts all day: few pictures.
-            if self.state == 'follow':
+            if self.state in ('follow', 'track'):
                 rate = 8
             elif busy:
                 rate = 6
@@ -632,6 +644,8 @@ class Life:
                 self._look_at(min(people, key=lambda t: t.dist or 9), speed=150)
             return
         if crisis and self.state not in ('follow',):
+            if self.track is not None:
+                self.track_stop('crisis mode', quiet=True)
             return self._tick_crisis(people, c)
         if not crisis and self.state == 'crisis':
             if self.crisis_plan.get('guiding'):
@@ -639,9 +653,13 @@ class Life:
             self.crisis_plan['phase'] = 'over'
             self._set('idle', 'standby again')
 
+        if self.track is not None:
+            return self._tick_track(people, c)
         handler = {'idle': self._tick_idle, 'greet': self._tick_greet, 'offer': self._tick_offer,
                    'engaged': self._tick_engaged, 'follow': self._tick_follow}.get(self.state, self._tick_idle)
-        handler(people, c)
+        # "only real faces" decides who it STARTS paying attention to; someone it is helping or following stays its
+        # person also from behind (a new track id after a turn has no face yet)
+        handler(people if self.state in ('engaged', 'follow') else self._with_face(people, c), c)
 
     # ---------- states ----------
     def _sleep(self, why):
@@ -1259,7 +1277,7 @@ class Life:
             return False
         return rig.look(pan=pan, tilt=tilt, speed=speed)
 
-    def _look_at(self, tr, speed=200, gain=None, dead=2.0, nod=True):
+    def _look_at(self, tr, speed=200, gain=None, dead=2.0, nod=True, force=False):
         """Face contact: turn the head toward the person (part of the way each tick = smooth).
         While it talks, a small nod is added on top (so nodding never pulls the head off their face)."""
         rig = self.rig()
@@ -1269,11 +1287,13 @@ class Life:
         gx = _clamp(b / 60.0, -1, 1)
         gy = _clamp(tr.elev / 25.0, -1, 1)
         self.gaze = (round(gx, 2), round(gy, 2))
-        if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None or not c.get('look_at_people'):
+        if (rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None
+                or not (force or c.get('look_at_people'))):
             return
         want_pan = b
-        # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it
-        want_tilt = rig.level() + tr.elev - FACE_HIGH * float(c.get('vfov', 48))
+        # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it;
+        # a thing (track the ball) in the middle
+        want_tilt = rig.level() + tr.elev - getattr(tr, 'frame_high', FACE_HIGH) * float(c.get('vfov', 48))
         nodding = nod and time.time() - self._nod_start < 0.35
         if nodding:
             want_tilt += NOD_DEG
@@ -1525,6 +1545,119 @@ class Life:
         threading.Thread(target=run, daemon=True).start()
 
     # ---------- for the console / OLED ----------
+    # ---------- track mode (KK, session 12: "if I ask track faces or balls, Alive should stop; once it found one
+    # it must only track that") ----------
+    def track_start(self, specs, by='operator'):
+        """specs: brightly_watch specs (a face, the ball, something blue...). Until track_stop(): no hello, no
+        glances, no looking around; it searches with calm sweeps, and the first thing found is the only thing it
+        tracks from then on (the head, and the body when it is beyond the head's reach and moving is allowed)."""
+        import brightly_watch
+        now = time.time()
+        self.stop_moving()
+        self.track = {'specs': list(specs), 'locked': None, 'by': by, 'since': now, 'last': None, 'tid': None,
+                      'found_n': 0, 'sweep_i': 0, 'words': ' or '.join(brightly_watch.describe(sp) for sp in specs)}
+        self._watch = None
+        if self.perception is not None:
+            self.perception.set_faces_always(any(sp.get('face') or sp.get('name') for sp in specs))
+        self._set('track', f"tracking: looking for {self.track['words']}")
+        return self.track['words']
+
+    def track_stop(self, why='asked', quiet=False):
+        if self.track is None:
+            return False
+        self.track = None
+        self.target = None
+        self.stop_moving()
+        if self.perception is not None:
+            self.perception.set_faces_always(False)
+        self.cooldown_until = max(self.cooldown_until, time.time() + 10)   # no hello right after
+        if self.state == 'track':
+            self._set('idle', f'stopped tracking ({why}): watching again')
+        return True
+
+    def _track_status(self):
+        tk = self.track
+        if tk is None:
+            return None
+        import brightly_watch
+        now = time.time()
+        last = tk.get('last')
+        return {'words': tk['words'], 'found': bool(tk['locked']), 'by': tk['by'],
+                'locked': brightly_watch.describe(tk['locked']) if tk['locked'] else None,
+                'seen_s': round(now - last['t'], 1) if last else None,
+                'since_s': round(now - tk['since']), 'for_s': round(now - tk['since'])}
+
+    def track_colors(self):
+        if self.track is None:
+            return []
+        import brightly_watch
+        return brightly_watch.colors_for(self.track['locked'] and [self.track['locked']] or self.track['specs'])
+
+    def _tick_track(self, people, c):
+        import brightly_watch
+        now = time.time()
+        tk = self.track
+        if self.state != 'track':
+            self._set('track', f"tracking: looking for {tk['words']}")
+        p = self.perception
+        things = [t for t in (getattr(p, 'things', None) or []) if now - t.last < 1.0] if p is not None else []
+        hit = None
+        if tk['locked'] is None:
+            for sp in tk['specs']:
+                hit = brightly_watch.match(sp, people, things)
+                if hit is not None:
+                    tk['locked'] = sp                   # from now on only this kind of thing
+                    if p is not None and not (sp.get('face') or sp.get('name')):
+                        p.set_faces_always(False)
+                    words = brightly_watch.describe(sp)
+                    self.alert(f"Tracking: found {words} ({brightly_watch.direction_words(self._bearing(hit))})", 'info')
+                    self._feel('focused', 2)
+                    break
+        else:
+            sp = tk['locked']
+            if tk['tid'] is not None and (sp.get('face') or sp.get('name') or sp.get('person')):
+                hit = next((t for t in people if t.id == tk['tid']), None)      # the same person, also turned away
+            if hit is None:
+                hit = brightly_watch.match(sp, people, things)
+        if hit is not None:
+            tk['last'] = {'angle': hit.angle, 'elev': hit.elev, 't': now, 'sway': 0}
+            tk['tid'] = getattr(hit, 'id', None)
+            tk['found_n'] += 1
+            if hasattr(hit, 'has_face'):
+                self.target = hit.id
+            words = brightly_watch.describe(tk['locked'])
+            self.msg = f'tracking {words} ({brightly_watch.direction_words(self._bearing(hit))})'
+            self._look_at(hit, speed=200, nod=False, force=True)
+            self._body_face(hit, c)
+            return
+        self.stop_moving()
+        last = tk['last']
+        if last and now - last['t'] < 10:            # lost a moment: look where it was, then small searching moves
+            self.msg = f"tracking: lost {brightly_watch.describe(tk['locked'] or tk['specs'][0])} for a moment"
+            return self._hold_gaze(last, now)
+        self.gaze = None
+        self.msg = f"tracking: looking for {brightly_watch.describe(tk['locked']) if tk['locked'] else tk['words']}"
+        self._track_sweep(tk, c)
+        if now - max(tk['since'], (last or {}).get('t', 0)) > 600:
+            self.alert(f"Tracking stopped: no {tk['words']} seen for 10 minutes", 'info')
+            self.track_stop('nothing seen for 10 minutes')
+
+    def _track_sweep(self, tk, c):
+        """Searching: calm sweeps from one side to the other, a different height each time."""
+        rig = self.rig()
+        if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None:
+            return
+        if time.time() < rig.busy_until() + 0.4:
+            return
+        pl, tl = rig.limits()
+        lvl = rig.level()
+        faces = any(sp.get('face') or sp.get('name') for sp in ([tk['locked']] if tk['locked'] else tk['specs']))
+        heights = [lvl + 12, lvl + 25, lvl] if faces else [lvl, max(0.0, lvl - 12), lvl + 12]
+        i = tk['sweep_i']
+        tk['sweep_i'] += 1
+        side = 1 if i % 2 == 0 else -1
+        rig.look(pan=side * pl * 0.95, tilt=_clamp(heights[(i // 2) % 3], 0, tl), speed=35)
+
     def status(self):
         tr = self._track()
         c = self.cfg()
@@ -1537,6 +1670,7 @@ class Life:
                 'temp_c': getattr(self, 'temp_c', None), 'heat': getattr(self, 'heat', 'ok'),
                 'paused_s': max(0, round(self.paused_until - time.time())), 'error': self.error,
                 'holding': self.hold_why if self.holding() else None,
+                'track': self._track_status(),
                 'crisis': self.crisis_status() if self.state == 'crisis' or self.crisis_plan.get('phase') else None,
                 'log': list(self.log)[-12:],
                 'perception': self.perception.status() if self.perception is not None else None}

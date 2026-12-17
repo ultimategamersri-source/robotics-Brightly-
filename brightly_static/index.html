@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=5.9">
+<link rel="stylesheet" href="/static/app.css?v=6.0">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -25,6 +25,7 @@
     <a href="#conversations" data-nav="conversations"><i data-icon="chat"></i><span>Conversations</span><span id="helpbadge" class="badge" hidden>!</span></a>
     <a href="#teach" data-nav="teach"><i data-icon="teach"></i><span>Teach</span></a>
     <a href="#scan" data-nav="scan"><i data-icon="scan"></i><span>Look around</span></a>
+    <a href="#gallery" data-nav="gallery"><i data-icon="photo"></i><span>Gallery</span><span id="galbadge" class="badge" hidden>!</span></a>
     <a href="#data" data-nav="data"><i data-icon="chart"></i><span>Data</span><span id="databadge" class="badge" hidden>!</span></a>
     <a href="#health" data-nav="health"><i data-icon="health"></i><span>Health</span></a>
     <a href="#logs" data-nav="logs"><i data-icon="logs"></i><span>Logs</span><span id="lbadge2" class="badge" hidden>0</span></a>
@@ -32,7 +33,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v5.9 · session 11</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v6.0 · session 12</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -133,8 +134,9 @@
       <label class="field col1">Service address
         <span class="row"><input id="bot-url" type="url" spellcheck="false" placeholder="https://…run.app" style="flex:1;min-width:0" aria-label="Chatbot service address"><button id="botsave">Save</button></span></label>
       <label class="field">Answers <select id="bot-who" aria-label="Who the chatbot answers"><option value="customers">customers</option><option value="everyone">customers and me (the operator)</option></select></label>
+      <label class="field">Ask it <select id="bot-when" aria-label="When the chatbot is asked"><option value="unknown">only when Brightly doesn't know (fewer calls)</option><option value="school">first, for every school question (faster)</option></select></label>
       <div class="row wrap" style="margin-top:10px"><button id="bottest" class="primary">Test it</button><span id="botres" class="muted"></span></div>
-      <p class="hint">School questions go to this chatbot. Questions about the robot, the room, moving, people and emergencies stay with Brightly's own AI. Switched off, Brightly answers everything itself; the address stays saved.</p>
+      <p class="hint">Brightly answers first; only a school fact it doesn't know (fees, timings, staff…) goes to this chatbot. Commands ("take a photo", "track faces"…) and questions about the robot, the room, people and emergencies never go to it. Switched off, Brightly answers everything itself; the address stays saved.</p>
     </div>
   </div>
 
@@ -445,6 +447,32 @@
   </div>
 </section>
 
+<!-- ═══════════ GALLERY (photos, watching, tracking) ═══════════ -->
+<section class="page" data-page="gallery" hidden>
+  <div class="grid2">
+    <div class="card">
+      <h2>Watching for</h2>
+      <p class="hint" style="margin-top:0">Say to Brightly <q>report me if you see a blue thing</q> (or <q>tell me when you see a ball</q>, <q>let me know if Raj comes</q>). It reports every time it appears, until you say <q>stop reporting</q>. Asked here or in the console: a message here and at the top. Asked by voice: it also says it out loud.</p>
+      <ul id="watchlist" class="wlist"></ul>
+      <div class="row wrap" style="margin-top:10px"><input id="watchadd" placeholder="e.g. a blue thing, a ball, a person, Raj" maxlength="80" class="grow ginput"><button id="watchaddbtn" class="primary">Watch for it</button></div>
+      <ul id="watchlog" class="wlog"></ul>
+    </div>
+    <div class="card">
+      <h2>Tracking</h2>
+      <p class="hint" style="margin-top:0">Say <q>track faces or balls</q>: the head searches, keeps its eyes on the first one it finds and then only on that kind of thing (also with Alive off). Say <q>stop tracking</q> to end it.</p>
+      <div id="trackstate" class="statusbox">Not tracking.</div>
+      <div class="row wrap" style="margin-top:10px"><input id="trackwhat" placeholder="faces, a ball, a red thing" maxlength="60" class="grow ginput"><button id="trackbtn">Track</button><button id="trackstop" class="danger">Stop tracking</button></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row wrap"><h2 style="margin:0">Photos</h2><span class="spacer"></span><span id="galcount" class="tag"></span>
+      <select id="galfilter" aria-label="Which photos"><option value="all">All photos</option><option value="photo">Asked for (take a photo)</option><option value="report">Watch reports</option></select>
+      <button id="galtake" class="primary"><i data-icon="photo"></i> Take a photo now</button></div>
+    <p class="hint">Say <q>take a photo</q>, <q>take a photo of me</q> or <q>take a photo of that</q>. Photos stay on the robot (newest 500), in ~/brightly_data/photos.</p>
+    <div id="galgrid" class="scangrid galgrid"></div>
+  </div>
+</section>
+
 <!-- ═══════════ CONVERSATIONS ═══════════ -->
 <section class="page" data-page="conversations" hidden>
   <div class="card explainer"><p>Every conversation is noted on the robot: what customers said (tablet ears or the robot's microphone), what you typed or said in the console, the exact words you made it say, and every answer. <b>Customer</b> = a person at the robot · <b>Operator</b> = the console. Kept for 90 days in <code>~/brightly_data/conversations</code>.</p></div>
@@ -612,12 +640,13 @@
           <label class="radio"><input type="checkbox" id="lf-greet"><span><b>Say hello and offer help</b><small>"Hi, hello there! Do you require any help?" Known people by name. (Also see People: greet known / new faces.)</small></span></label>
           <label class="radio"><input type="checkbox" id="lf-auto_move"><span><b>Moves by itself</b><small>After the hello it comes closer for a few seconds; follows people who say "follow me"; goes back to its spot. <b>Test with the wheels lifted first.</b></small></span></label>
           <label class="radio"><input type="checkbox" id="lf-look_behind"><span><b>Look behind now and then</b><small>Turns on the spot while nobody is around (only when it moves by itself).</small></span></label>
+          <label class="radio"><input type="checkbox" id="lf-face_only"><span><b>Only real faces</b><small>Starts watching or greeting someone only after the camera has seen their face (not a body from behind, a poster or movement). Once seen, it keeps tracking them when they turn away.</small></span></label>
           <label class="radio"><input type="checkbox" id="lf-lively"><span><b>Lively</b><small>Glances, curious looks at movement, nods while talking.</small></span></label>
           <label class="radio"><input type="checkbox" id="lf-chatty"><span><b>Small talk when bored</b><small>A short remark when nobody came for a long time (at most every 30 minutes).</small></span></label>
         </div>
         <div>
           <div class="formgrid one">
-            <label>Wait for interest after the hello (s) <input id="lf-interest_s" type="number" min="2" max="60"></label>
+            <label>Keeps looking at a person after the hello (s) <input id="lf-interest_s" type="number" min="2" max="60"></label>
             <label>Follow distance (cm) <input id="lf-follow_cm" type="number" min="50" max="300" step="10"></label>
             <label>Top speed when moving by itself (1–9) <input id="lf-max_speed" type="number" min="1" max="9"></label>
             <label>Never further from its spot than (m) <input id="lf-max_wander_m" type="number" min="0.5" max="30" step="0.5"></label>
@@ -634,9 +663,12 @@
     <div class="card" id="set-mic">
       <h2><i data-icon="mic"></i> Robot's own microphone</h2>
       <p class="hint" style="margin-top:0">For a microphone fitted on the robot (the tablet works separately on its own page).</p>
+      <div id="micstatus" class="statusbox">…</div>
       <label class="radio"><input type="radio" name="rmic" value="off"><span><b>Off</b><small>Use the tablet or the console's mic.</small></span></label>
-      <label class="radio"><input type="radio" name="rmic" value="usb"><span><b>USB microphone</b><small>Plugged into the Pi. Find its name with <code>arecord -l</code> (card 3 → plughw:3,0).</small></span></label>
-      <label class="field">USB device <input id="rmicdev" placeholder="default" aria-label="USB microphone device"><button id="rmicsave">Save</button></label>
+      <label class="radio"><input type="radio" name="rmic" value="usb"><span><b>USB microphone</b><small>Plugged into the Pi. "auto" finds it by itself (or type its name, e.g. plughw:3,0).</small></span></label>
+      <label class="field">USB device <input id="rmicdev" placeholder="auto" aria-label="USB microphone device" list="rmiclist"><datalist id="rmiclist"></datalist><button id="rmicsave">Save</button></label>
+      <label class="radio"><input type="checkbox" id="rmicall"><span><b>Answer everything it hears</b><small>Like the tablet: no "Rover, …" needed. Off = only sentences that start with "Rover" or "Brightly".</small></span></label>
+      <label class="field">Speech starts at loudness <input type="number" id="rmicthr" min="0" max="8000" step="50" aria-label="loudness"> (0 = automatic)<button id="rmicthrsave">Save</button></label>
       <label class="radio"><input type="radio" name="rmic" value="esp32"><span><b>ESP32 + INMP441</b><small>Streams over Wi-Fi (see Parts guide).</small></span></label>
     </div>
     <div class="card" id="set-crisis">
@@ -719,6 +751,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=5.9"></script>
+<script type="module" src="/static/app.js?v=6.0"></script>
 </body>
 </html>

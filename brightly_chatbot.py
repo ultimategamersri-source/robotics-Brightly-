@@ -27,7 +27,24 @@ import urllib.error
 import urllib.request
 
 DEFAULT_URL = 'https://msss-backend-961983851669.asia-south1.run.app'
-DEFAULTS = {'enabled': True, 'url': DEFAULT_URL, 'who': 'customers', 'timeout_s': 10}
+DEFAULTS = {'enabled': True, 'url': DEFAULT_URL, 'who': 'customers', 'when': 'unknown', 'timeout_s': 10}
+
+# KK (session 12): "every command takes the google service link; use it only if the bot doesn't know". So by
+# default (when = 'unknown') Brightly's own AI answers first; only when it replies [SCHOOL] (a school fact it doesn't
+# have) is the chatbot asked. Commands and requests to the robot never go to the chatbot in either mode.
+SCHOOL_TAG = '[SCHOOL]'
+SCHOOL_RULE = ("The school's information desk (a separate chatbot) knows the school's facts. If the LATEST message "
+               "asks for a fact about this school (fees, admissions, timings, timetable, holidays, events, exams, "
+               "results, staff or teacher names, the principal, rules, uniform, transport, contact details) and the "
+               "answer is NOT in 'Things you know', reply with only " + SCHOOL_TAG + " and nothing else (no other "
+               "tag). For anything else (greetings, small talk, the robot, the room, requests, general knowledge) "
+               "answer yourself as usual.")
+# A request to the robot ("take a photo", "track faces", "tell me if you see...", "look left"): never the chatbot.
+_COMMAND = re.compile(
+    r"^(?:(?:hey|ok(?:ay)?|please|rover|brightly|can you|could you|would you|will you|i want you to)[, ]+)*"
+    r"(?:take|track|report|tell me (?:if|when)|let me know|notify|alert|watch|look|turn|move|go|come|stop|start|"
+    r"follow|find|search|show|switch|open|close|play|say|repeat|speak|remember|forget|photograph|snap|capture|"
+    r"click|record|scan|count|point|face|spin|dance|wave|nod|wake|sleep|keep|don'?t|do not|never)\b", re.I)
 
 # Questions that are about the robot itself, the room or what it does: Brightly's own AI knows those better.
 _ROBOT_TOPIC = re.compile(
@@ -74,11 +91,15 @@ def clean_url(url):
 def for_speech(text, max_chars=420):
     """The chatbot writes for a web page: make it something a robot can say."""
     t = str(text or '')
-    t = re.sub(r'\[([^\]]+)\]\((?:https?://)?[^)]+\)', r'\1', t)          # [label](link) -> label
-    t = re.sub(r'https?://\S+', 'the website', t)
-    t = _EMOJI.sub('', t)
-    t = re.sub(r'[*_`#>]+', '', t)                                          # **bold**, # headings, > quotes
-    t = re.sub(r'(?m)^\s*(?:[-•▪●]|\d+[.)])\s+', '', t)                     # bullet / numbered lines
+    try:
+        import brightly_lang                                                # emojis (all of them), markdown, links
+        t = brightly_lang.speakable(brightly_lang.drop_title(t))
+    except ImportError:
+        t = re.sub(r'\[([^\]]+)\]\((?:https?://)?[^)]+\)', r'\1', t)      # [label](link) -> label
+        t = re.sub(r'https?://\S+', 'the website', t)
+        t = _EMOJI.sub('', t)
+        t = re.sub(r'[*_`#>]+', '', t)                                      # **bold**, # headings, > quotes
+        t = re.sub(r'(?m)^\s*(?:[-•▪●]|\d+[.)])\s+', '', t)                 # bullet / numbered lines
     t = re.sub(r'\s*\n+\s*', '. ', t)
     t = re.sub(r'\.\s*\.', '.', t)
     t = re.sub(r'\s{2,}', ' ', t).strip(' .') + '.'
@@ -102,14 +123,30 @@ class Chatbot:
     def cfg(self):
         return settings()
 
-    def wanted(self, who, text=''):
-        """Should this question go to the school chatbot?"""
+    def usable(self, who):
+        """Switched on, an address saved, and this person's questions may go to it."""
         c = self.cfg()
         if not c.get('enabled') or not clean_url(c.get('url')):
             return False
-        if who != 'visitor' and c.get('who') != 'everyone':
+        return who == 'visitor' or c.get('who') == 'everyone'
+
+    def first(self):
+        """True = school questions go straight to the chatbot ('school'); False = only when Brightly doesn't know."""
+        return self.cfg().get('when') == 'school'
+
+    def wanted(self, who, text='', no_ai=False):
+        """Should this question go to the school chatbot BEFORE Brightly's own AI? Mode 'school', or no_ai: the cloud AI
+        is not there (no key / all down) and the small offline brain can't say [SCHOOL], so the chatbot goes first."""
+        if not self.usable(who) or not (self.first() or no_ai):
             return False
-        return not _ROBOT_TOPIC.search(text or '')
+        t = text or ''
+        return not _ROBOT_TOPIC.search(t) and not _COMMAND.search(t.strip())
+
+    def ask_rule(self, who, text=''):
+        """The prompt rule that lets Brightly's AI hand a school fact it doesn't know to the chatbot ([SCHOOL])."""
+        if not self.usable(who) or self.first() or _COMMAND.search((text or '').strip()):
+            return ''
+        return SCHOOL_RULE
 
     # ---------- talking to the service ----------
     def _http(self, method, url, body=None, timeout=10):
@@ -223,7 +260,7 @@ class Chatbot:
     def status(self):
         c = self.cfg()
         out = dict(self.stat, enabled=bool(c.get('enabled')), url=clean_url(c.get('url')), who=c.get('who'),
-                   timeout_s=c.get('timeout_s'), has_session={w: bool(s) for w, s in self.sessions.items()})
+                   when=c.get('when') or 'unknown', timeout_s=c.get('timeout_s'), has_session={w: bool(s) for w, s in self.sessions.items()})
         if not c.get('enabled'):
             out['state'] = 'off'
         return out

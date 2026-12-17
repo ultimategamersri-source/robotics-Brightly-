@@ -834,9 +834,15 @@ class Portal:
             last_stt = dict(brightly_ears.LAST_STT) or None
         except Exception:
             last_stt = None
+        try:
+            mics = brightly_ears.capture_cards()
+        except Exception:
+            mics = []
         return {'whisper': whisper, 'last_stt': last_stt,
                 'robot_mic': (f"{e.source}" + (f" (error: {e.error})" if e.error else '')) if e else 'off',
-                'last_heard': e.last_heard if e else None}
+                'last_heard': e.last_heard if e else None,
+                'mic': e.status() if e is not None and hasattr(e, 'status') else None,
+                'mics': mics}
 
     def instruct(self, text, source='portal'):
         st = _state()
@@ -1039,7 +1045,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self._json(API_GET[path[5:]](self.portal, self._query()))
             except Exception as e:
                 self._json({'ok': False, 'error': f'{type(e).__name__}: {e}'}, 500)
-        elif path.startswith('/people/') or path.startswith('/scans/'):
+        elif path.startswith('/people/') or path.startswith('/scans/') or path.startswith('/photos/'):
             self._image(path)
         elif path == '/stream.mjpg':
             self._stream()
@@ -1186,6 +1192,9 @@ class PortalHandler(BaseHTTPRequestHandler):
             elif parts[0] == 'scans' and len(parts) == 3:
                 import brightly_scan
                 full = brightly_scan.image_path(parts[1], parts[2])
+            elif parts[0] == 'photos' and len(parts) == 2:              # the Gallery (only its own photos)
+                import brightly_watch
+                full = brightly_watch.get_gallery().path(parts[1])
         except Exception:
             full = None
         if not full:
@@ -1194,7 +1203,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             body = f.read()
         self.send_response(200)
         self.send_header('Content-Type', 'image/jpeg')
-        self.send_header('Cache-Control', 'max-age=3600' if parts[0] == 'scans' else 'no-cache')
+        self.send_header('Cache-Control', 'max-age=3600' if parts[0] in ('scans', 'photos') else 'no-cache')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1724,12 +1733,40 @@ def _api_language(p, q):
     return out
 
 
+def _api_gallery(p, q):
+    fn = p.extra.get('gallery')
+    if fn:
+        return fn()
+    import brightly_watch                      # portal without the brain: the photos only
+    return {'photos': brightly_watch.get_gallery().list(), 'watch': {'rules': [], 'log': [], 'off': True}}
+
+
+def _api_gallery_set(p, d):
+    action = str(d.get('action', ''))
+    if action in ('delete', 'caption'):
+        import brightly_watch
+        g = brightly_watch.get_gallery()
+        if action == 'delete':
+            ok = g.delete(str(d.get('id', '')))
+            if ok:
+                blog('did', f"[portal] photo deleted: {d.get('id')}")
+            return {'ok': ok, 'message' if ok else 'error': 'Deleted' if ok else 'no such photo'}
+        e = g.caption(str(d.get('id', '')), d.get('caption', ''))
+        return {'ok': bool(e), 'photo': e} if e else {'ok': False, 'error': 'no such photo'}
+    fn = p.extra.get('gallery_action')
+    if not fn:
+        return {'ok': False, 'error': 'photos and watching run with the brain: start the robot with start_rover.sh'}
+    ok, msg = fn(action, d)
+    blog('did', f"[gallery] console: {action}: {msg}")
+    return {'ok': ok, 'message' if ok else 'error': msg}
+
+
 API_GET = {'state': _api_state, 'prompt_preview': _api_prompt_preview, 'memory': _api_memory,
            'map': _api_map, 'nav': _api_nav, 'gps': _api_gps, 'session': _api_session,
            'voices': _api_voices, 'checks': _api_checks, 'doc': _api_doc, 'profile': _api_profile,
            'people': _api_people, 'scan': _api_scan, 'conversations': _api_conversations, 'help': _api_help,
            'life': _api_life, 'chatbot': _api_chatbot, 'crisis': _api_crisis, 'language': _api_language,
-           'data': _api_data, 'room': _api_room}
+           'data': _api_data, 'room': _api_room, 'gallery': _api_gallery}
 def _api_llm_set(p, d):
     """Test the AI now: a tiny question to each cloud AI (Gemini, NVIDIA) and a check of the offline one."""
     if d.get('action') != 'test':
@@ -1782,7 +1819,7 @@ API_POST = {'state': _api_state_set, 'prompt': _api_prompt_set, 'memory': _api_m
             'map': _api_map_set, 'nav': _api_nav_set, 'session': _api_session_set, 'checks': _api_checks_set,
             'voice_test': _api_voice_test, 'people': _api_people_set, 'scan': _api_scan_set, 'help': _api_help_set,
             'life': _api_life_set, 'llm': _api_llm_set, 'chatbot': _api_chatbot_set, 'crisis': _api_crisis_set,
-            'arduino': _api_arduino_set}
+            'arduino': _api_arduino_set, 'gallery': _api_gallery_set}
 
 
 # ───────────────────────── entry points ─────────────────────────

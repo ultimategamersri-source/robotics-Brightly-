@@ -18,14 +18,17 @@ While the robot itself is talking, the ears ignore sound (so it doesn't hear its
 
 Test on its own (prints what it hears, does not move anything):
   python3 ~/brightly_ears.py udp      # or: usb   or: file some.wav
+  python3 ~/brightly_ears.py mics     # which microphones the Pi has (and which one 'auto' picks)
+  python3 ~/brightly_ears.py level    # a loudness bar: is the mic loud enough?
 
 Settings (environment variables, all optional):
   WHISPER_BIN    path to whisper-cli   (default: found under ~/whisper.cpp)
   WHISPER_MODEL  path to a ggml model  (default: base.en, else tiny.en, else any in ~/whisper.cpp/models)
   EARS_PORT      UDP port for the ESP32 stream (default 5005)
-  EARS_USB_DEVICE  arecord device, e.g. plughw:3,0 (default: "default")
+  EARS_USB_DEVICE  arecord device, e.g. plughw:3,0 (default: "auto" = the first USB microphone found)
   EARS_WAKE      comma-separated wake words (default "rover,brightly,bright"); set to "" to accept everything
-  EARS_THRESHOLD loudness (RMS) that counts as speech (default 900; raise it in a noisy room)
+  EARS_THRESHOLD loudness (RMS) that counts as speech (default 0 = automatic: a few times the room's
+                 background noise; a number like 900 = fixed, raise it in a noisy room)
 """
 import array
 import glob
@@ -41,8 +44,9 @@ import wave
 
 RATE = 16000                       # whisper wants 16 kHz mono 16-bit
 UDP_PORT = int(os.environ.get('EARS_PORT', '5005'))
-USB_DEVICE = os.environ.get('EARS_USB_DEVICE', 'default')
-THRESHOLD = int(os.environ.get('EARS_THRESHOLD', '900'))
+USB_DEVICE = os.environ.get('EARS_USB_DEVICE', 'auto')
+THRESHOLD = int(os.environ.get('EARS_THRESHOLD', '0'))      # 0 = automatic (from the room's background noise)
+AUTO_MIN, AUTO_MAX, AUTO_TIMES = 180, 4000, 3.5             # automatic: 3.5 x the background, within these
 WAKE_WORDS = [w.strip().lower() for w in os.environ.get('EARS_WAKE', 'rover,brightly,bright').split(',')
               if w.strip()]
 START_CHUNKS = 3                   # this many loud 32 ms chunks in a row = speech started
@@ -327,7 +331,48 @@ def udp_chunks(port=UDP_PORT, stop=None):
     sock.close()
 
 
+def capture_cards():
+    """Sound cards that can record (a microphone): [{'card': 3, 'id': 'Device', 'name': 'USB PnP Sound Device',
+    'usb': True, 'device': 'plughw:CARD=Device,DEV=0'}]. Read from /proc/asound (no arecord needed)."""
+    out = []
+    for d in sorted(glob.glob('/proc/asound/card[0-9]*')):
+        try:
+            num = int(re.sub(r'\D', '', os.path.basename(d)))
+            pcms = sorted(glob.glob(os.path.join(d, 'pcm*c')))
+            if not pcms:
+                continue                                   # playback only (speaker, HDMI)
+            cid = open(os.path.join(d, 'id')).read().strip()
+            name = cid
+            try:
+                for line in open('/proc/asound/cards'):
+                    m = re.match(r'\s*(\d+)\s+\[[^\]]*\]:\s*(.*)', line)
+                    if m and int(m.group(1)) == num:
+                        name = m.group(2).strip()
+            except OSError:
+                pass
+            dev = int(re.sub(r'\D', '', os.path.basename(pcms[0]).replace('c', '')) or 0)
+            usb = os.path.exists(os.path.join(d, 'usbid')) or 'usb' in name.lower()
+            out.append({'card': num, 'id': cid, 'name': name, 'usb': usb, 'device': f'plughw:CARD={cid},DEV={dev}'})
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def resolve_device(device):
+    """'auto' / 'default' / '' -> the first USB microphone (by its card NAME, which stays the same after a reboot,
+    unlike the card number). Anything else is used as typed (e.g. plughw:3,0)."""
+    d = str(device or '').strip()
+    if d.lower() not in ('', 'auto', 'default'):
+        return d
+    cards = capture_cards()
+    usb = [c for c in cards if c['usb']] or cards
+    if usb:
+        return usb[0]['device']
+    return 'default'
+
+
 def usb_chunks(device=USB_DEVICE, stop=None):
+    device = resolve_device(device)
     cmd = ['arecord', '-q', '-D', device, '-f', 'S16_LE', '-r', str(RATE), '-c', '1', '-t', 'raw']
     print(f"  [ears] recording from USB mic ({device})", flush=True)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -350,8 +395,45 @@ def _rms(pcm):
     return int(math.sqrt(sum(x * x for x in a) / len(a)))
 
 
-def utterances(chunks, is_busy=lambda: False):
+class Meter:
+    """How loud the microphone is now, the room's background noise and the loudness that counts as speech."""
+    def __init__(self, fixed=None):
+        self.fixed = THRESHOLD if fixed is None else int(fixed or 0)
+        self.recent = []               # RMS of the last ~10 s of chunks (while nobody speaks)
+        self.noise = None
+        self.level = 0                 # loudest chunk in the last half second
+        self._lvl_t = 0.0
+        self.peak_speech = 0           # loudest chunk of the last sentence (to check the mic's volume)
+
+    def threshold(self):
+        if self.fixed > 0:
+            return self.fixed
+        if self.noise is None:
+            return 900
+        return int(max(AUTO_MIN, min(AUTO_MAX, self.noise * AUTO_TIMES)))
+
+    def add(self, rms, speaking):
+        now = time.time()
+        if rms >= self.level or now - self._lvl_t > 0.5:
+            self.level, self._lvl_t = rms, now
+        if speaking:
+            self.peak_speech = max(self.peak_speech, rms)
+            return
+        self.recent.append(rms)
+        if len(self.recent) > 320:
+            del self.recent[:len(self.recent) - 320]
+        if len(self.recent) >= 30 and len(self.recent) % 15 == 0:
+            q = sorted(self.recent)
+            self.noise = q[len(q) // 4]          # the quieter quarter = the background
+
+    def status(self):
+        return {'level': self.level, 'noise': self.noise, 'threshold': self.threshold(),
+                'auto': self.fixed <= 0, 'peak_speech': self.peak_speech}
+
+
+def utterances(chunks, is_busy=lambda: False, meter=None):
     """Cut a stream of PCM chunks into utterances (bytes) with a loudness detector."""
+    meter = meter or Meter()
     pre = []
     pre_max = int(PRE_ROLL_S * RATE * 2)
     buf = bytearray()
@@ -377,7 +459,9 @@ def utterances(chunks, is_busy=lambda: False):
                     yield clip
                 buf.clear()
             continue
-        loud = _rms(chunk) > THRESHOLD
+        rms = _rms(chunk)
+        loud = rms > meter.threshold()
+        meter.add(rms, speaking or loud)
         if not speaking:
             pre.append(chunk)
             while sum(map(len, pre)) > pre_max:
@@ -385,6 +469,7 @@ def utterances(chunks, is_busy=lambda: False):
             loud_run = loud_run + 1 if loud else 0
             if loud_run >= START_CHUNKS:
                 speaking = True
+                meter.peak_speech = rms
                 loud_total = loud_run
                 last_loud = now
                 buf = bytearray(b''.join(pre))
@@ -404,13 +489,24 @@ def utterances(chunks, is_busy=lambda: False):
 
 
 # ───────────────────────── listener ─────────────────────────
+# Whisper writes these for noise / silence: never an instruction.
+PHANTOM_PHRASES = {'', 'you', 'thank you', 'thanks', 'thank you very much', 'thanks for watching', 'bye', 'okay',
+                   'the end', 'subtitles by the amaraorg community', 'music', 'applause', 'so', 'silence'}
+
+
 class Ears:
-    def __init__(self, source, on_instruction, is_busy=lambda: False, device=None):
+    def __init__(self, source, on_instruction, is_busy=lambda: False, device=None, answer_all=None, threshold=None):
         self.source = source
         self.device = device or USB_DEVICE
+        self.device_used = None
         self.on_instruction = on_instruction
         self.is_busy = is_busy
+        # answer_all: fn() -> True = everything it hears is for the robot (no "Rover" needed), like the tablet
+        self.answer_all = answer_all or (lambda: False)
+        self.meter = Meter(threshold)
         self.last_heard = None         # for the portal's telemetry
+        self.heard_n = 0
+        self.state = 'starting'
         self.error = None
         self._stop = threading.Event()
 
@@ -421,37 +517,64 @@ class Ears:
     def stop(self):
         self._stop.set()
 
+    def status(self):
+        out = {'source': self.source, 'state': self.state, 'error': self.error, 'device': self.device,
+               'device_used': self.device_used, 'answer_all': bool(self.answer_all()), 'heard_n': self.heard_n,
+               'last_heard': self.last_heard, 'wake_words': WAKE_WORDS}
+        out.update(self.meter.status())
+        return out
+
     def _run(self):
         if not WHISPER_BIN or not WHISPER_MODEL:
-            self.error = whisper_status()
-            print(f"  [ears] disabled: {self.error}", flush=True)
-            return
+            if CLOUD_HEAR is None:
+                self.error = whisper_status()
+                self.state = 'error'
+                print(f"  [ears] disabled: {self.error}", flush=True)
+                return
         while not self._stop.is_set():
             try:
-                chunks = (udp_chunks(stop=self._stop) if self.source == 'udp'
-                          else usb_chunks(self.device, stop=self._stop))
-                for pcm in utterances(chunks, self.is_busy):
+                if self.source == 'udp':
+                    chunks = udp_chunks(stop=self._stop)
+                else:
+                    self.device_used = resolve_device(self.device)
+                    chunks = usb_chunks(self.device_used, stop=self._stop)
+                self.state = 'listening'
+                self.error = None
+                for pcm in utterances(chunks, self.is_busy, self.meter):
                     if self._stop.is_set():
                         break
                     self._handle(pcm)
             except Exception as e:
                 self.error = str(e)
+                self.state = 'error'
                 print(f"  [ears] {e}; trying again in 5 s", flush=True)
                 self._stop.wait(5)
+        self.state = 'off'
         print(f"  [ears] {self.source} microphone stopped", flush=True)
 
     def _handle(self, pcm):
         path = '/dev/shm/brightly_ears.wav' if os.path.isdir('/dev/shm') else '/tmp/brightly_ears.wav'
         write_wav(path, pcm)
-        text, took, err = transcribe(path)
+        self.state = 'hearing'
+        try:
+            text, took, err = transcribe(path)
+        finally:
+            self.state = 'listening'
         if err:
             self.error = err
             print(f"  [ears] {err}", flush=True)
             return
-        if not text:
+        if not text or re.sub(r'[^a-z ]', '', text.lower()).strip() in PHANTOM_PHRASES:
             return
+        self.heard_n += 1
         command = strip_wake_word(text)
-        self.last_heard = {'t': time.time(), 'text': text, 'command': command, 'took_s': round(took, 1)}
+        why = None
+        if command is None and self.answer_all():
+            command = text.strip()                         # answer-everything mode: no wake word needed
+        elif command is None:
+            why = 'no wake word: start with "Rover, ..." (or switch on "Answer everything it hears")'
+        self.last_heard = {'t': time.time(), 'text': text, 'command': command, 'took_s': round(took, 1),
+                           'ignored': why}
         if command is None:
             print(f"  [ears] heard (no wake word, ignored): {text}", flush=True)
             overheard(text, 'ears')
@@ -471,6 +594,44 @@ def start(source, on_instruction, is_busy=lambda: False):
 if __name__ == '__main__':
     src = sys.argv[1] if len(sys.argv) > 1 else 'udp'
     print(f"whisper: {whisper_status()}")
+    if src in ('mics', 'list'):
+        cards = capture_cards()
+        for c in cards:
+            print(f"card {c['card']}: {c['name']}{'  (USB)' if c['usb'] else ''}  ->  {c['device']}")
+        print(f"auto picks: {resolve_device('auto')}" if cards else "NO MICROPHONE FOUND (is it plugged in? arecord -l)")
+        sys.exit(0)
+    if src == 'level':
+        # python3 ~/brightly_ears.py level [device]: a loudness bar for 15 s (robot program stopped, or another mic)
+        dev = resolve_device(sys.argv[2] if len(sys.argv) > 2 else 'auto')
+        import shutil
+        if not shutil.which('arecord'):
+            print("arecord is missing: sudo apt install -y alsa-utils")
+            sys.exit(1)
+        if not capture_cards() and dev == 'default':
+            print("NO USB MICROPHONE FOUND (is it plugged in? try another USB port; arecord -l)")
+            sys.exit(1)
+        test = subprocess.run(['arecord', '-q', '-D', dev, '-f', 'S16_LE', '-r', '16000', '-c', '1', '-d', '1',
+                               '/dev/null'], capture_output=True, text=True, timeout=10)
+        if test.returncode != 0:
+            err = (test.stderr or '').strip().splitlines()[-1:] or ['?']
+            print(f"the mic {dev} can't record: {err[0]}")
+            if 'busy' in err[0].lower():
+                print("It is busy: the robot program is using it. Stop the robot (Ctrl+C in its window), then try again.")
+            sys.exit(1)
+        meter = Meter()
+        print(f"mic: {dev}  -- stay quiet 3 s, then talk normally from 1 m away (15 s)")
+        end = time.time() + 15
+        for chunk in usb_chunks(dev):
+            r = _rms(chunk)
+            meter.add(r, r > meter.threshold() and meter.noise is not None)
+            if int(time.time() * 4) != int((time.time() - 0.032) * 4):
+                bar = '#' * min(50, r // 80)
+                print(f"\r{r:5d} {bar:<50} speech from {meter.threshold()} (background {meter.noise})", end='', flush=True)
+            if time.time() > end:
+                break
+        print(f"\nloudest talking: {meter.peak_speech}.  Under 600 = the mic is too quiet: raise its volume "
+              f"(alsamixer, F6, pick the USB card, F4 = capture).")
+        sys.exit(0)
     if src == 'file':
         text, took, err = transcribe(sys.argv[2])
         print(err or f"{took:.1f}s: {text!r} -> command {strip_wake_word(text)!r}")

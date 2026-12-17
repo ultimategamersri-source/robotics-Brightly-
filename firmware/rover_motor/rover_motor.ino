@@ -1,5 +1,7 @@
 /*
- * BRIGHTLY / ROVER-1 controller  v4.3  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * BRIGHTLY / ROVER-1 controller  v4.4  (Arduino Mega 2560 + L298N + 3x HC-SR04 + 2x SG90 camera servos)
+ * v4.4: D26 reads a DHT22 / AM2302 (white) OR a DHT11 (blue): found by itself (a DHT11 needs a longer start signal
+ *       and sends whole degrees). Everything else as v4.3.
  * v4.3: quicker obstacle sense (KK: "the obstacle sensors are so slow"): the front sensor every 90 ms (was 160),
  *       a missing sensor no longer costs 25 ms, the stop distance grows with speed, forward driving slows down
  *       near obstacles, distances to the Pi 10x a second (was 4x). Each distance comes from its last 3
@@ -61,7 +63,7 @@
  *           The supply's minus ALSO to a Mega GND (common ground, or the signal doesn't work).
  *           REAR  (middle of the back, facing backward):  TRIG -> D24  ECHO -> D25   (optional)
  *   NEW SENSORS (all optional, see docs/PARTS_GUIDE.md section 6-9)
- *           DHT22 / AM2302 data -> D26 (+ -> 5V, - -> GND; a bare 4-pin sensor also needs 10k from data to 5V)
+ *           DHT22 / AM2302 (or DHT11, v4.4) data -> D26 (+ -> 5V, - -> GND; a bare 4-pin sensor also needs 10k from data to 5V)
  *           MQ-135 AO -> A1 (VCC -> 5V, GND -> GND; DO not used)
  *           MPU6050 SDA -> D20, SCL -> D21 (VCC -> 5V, GND -> GND)
  *           battery: battery + -> 100k -> A0 -> 33k -> GND (battery - joined to the Mega GND)
@@ -87,7 +89,7 @@
 #include <Servo.h>
 #include <Wire.h>
 
-#define VERSION "v4.3"
+#define VERSION "v4.4"
 
 // ---------------- motors ----------------
 const uint8_t PIN_ENA = 5;   // left PWM
@@ -161,6 +163,7 @@ const unsigned long MPU_EVERY_MS = 20;
 const unsigned long ANALOG_EVERY_MS = 100;
 const unsigned long PRESENT_EVERY_MS = 5000; // look again for sensors that were not there
 bool dhtOk = false; uint8_t dhtFails = 0; int dhtT10 = 0, dhtH10 = 0;
+bool dhtLong = false; uint8_t dhtType = 22;   // v4.4: a DHT11 answers only to an 18 ms start signal (DHT22: either)
 unsigned long lastDhtMs = 0;
 bool mpuOk = false; int accX = 0, accY = 0, accZ = 0, bumpMg = 0;
 unsigned long lastMpuMs = 0, lastMpuLookMs = 0;
@@ -425,11 +428,12 @@ uint16_t dhtWait(uint8_t level, uint16_t maxUs) {     // how long the pin stays 
   return (uint16_t)(micros() - t0) + 1;
 }
 
-bool dhtRead() {
+bool dhtRead1() {
   uint8_t d[5] = {0, 0, 0, 0, 0};
   pinMode(PIN_DHT, OUTPUT);
   digitalWrite(PIN_DHT, LOW);
-  delayMicroseconds(1100);                  // start signal (DHT22: at least 1 ms)
+  if (dhtLong) delay(18);                   // start signal: DHT11 at least 18 ms
+  else delayMicroseconds(1100);             //               DHT22 at least 1 ms
   pinMode(PIN_DHT, INPUT_PULLUP);
   if (!dhtWait(HIGH, 120)) return false;    // the sensor answers: low 80 us, high 80 us
   if (!dhtWait(LOW, 120)) return false;
@@ -442,12 +446,27 @@ bool dhtRead() {
     if (h > 45) d[i / 8] |= 1;
   }
   if ((uint8_t)(d[0] + d[1] + d[2] + d[3]) != d[4]) return false;
-  int h10 = ((int)d[0] << 8) | d[1];
-  int t10 = ((int)(d[2] & 0x7F) << 8) | d[3];
-  if (d[2] & 0x80) t10 = -t10;
+  int h10, t10;
+  if (d[0] > 3) {                           // a DHT11: whole % and degrees (newer ones: tenths in bytes 1 and 3)
+    h10 = d[0] * 10 + (d[1] <= 9 ? d[1] : 0);
+    t10 = (d[2] & 0x7F) * 10 + ((d[3] & 0x7F) <= 9 ? (d[3] & 0x7F) : 0);
+    if ((d[2] | d[3]) & 0x80) t10 = -t10;
+    dhtType = 11;
+  } else {                                  // a DHT22: tenths, 16 bits (humidity up to 100.0 % = 3 in the top byte)
+    h10 = ((int)d[0] << 8) | d[1];
+    t10 = ((int)(d[2] & 0x7F) << 8) | d[3];
+    if (d[2] & 0x80) t10 = -t10;
+    dhtType = 22;
+  }
   if (h10 > 1000 || t10 < -400 || t10 > 850) return false;
   dhtH10 = h10; dhtT10 = t10;
   return true;
+}
+
+bool dhtRead() {
+  if (dhtRead1()) return true;
+  dhtLong = !dhtLong;                       // no answer: try the other start signal next time (DHT11 <-> DHT22)
+  return false;
 }
 
 // Is anything connected to this analog pin? A loose pin with the pull-up on reads 1023 at once;
@@ -573,7 +592,7 @@ void printSensorList() {
   Serial.print(F(" sensors="));
   bool any = false;
   if (distCm[US_REAR] > 0) { Serial.print(F("rear,")); any = true; }
-  if (dhtOk) { Serial.print(F("dht22,")); any = true; }
+  if (dhtOk) { Serial.print(dhtType == 11 ? F("dht11,") : F("dht22,")); any = true; }
   if (gasOk) { Serial.print(F("mq135,")); any = true; }
   if (batOk) { Serial.print(F("battery,")); any = true; }
   if (mpuOk) { Serial.print(F("mpu6050,")); any = true; }

@@ -55,6 +55,7 @@ const ICONS = {
   moon: '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   spark: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
+  photo: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 function paintIcons(root = document) { root.querySelectorAll('i[data-icon]').forEach((el) => { el.outerHTML = el.className ? `<span class="${el.className}">${icon(el.dataset.icon)}</span>` : icon(el.dataset.icon); }); }
@@ -67,6 +68,7 @@ const PAGES = {
   logs: ['Logs', 'everything it heard, said, saw and did'],
   conversations: ['Conversations', 'every conversation, noted on the robot'], settings: ['Settings', 'voice, languages, people, servos, guides'],
   data: ['Data', 'the sensors: temperature, air, battery, tilt, rear distance'],
+  gallery: ['Gallery', 'photos it took · what it watches for · tracking'],
 };
 const ALIASES = { talk: 'drive', personality: 'teach/talks', people: 'teach/people', memory: 'teach', servos: 'settings/servos', help: 'settings/guides', sensors: 'data' };
 let page = 'home', sub = '', mapApi = null;
@@ -88,6 +90,7 @@ function route() {
   setSide(false);
   if (p === 'teach') showTeach(['knows', 'talks', 'people'].includes(sub) ? sub : 'knows');
   if (p === 'scan') loadScan();
+  if (p === 'gallery') loadGallery();
   if (p === 'logs') { unread = 0; badge(); renderLogs(); }
   if (p === 'settings') { loadSettings().then(() => { if (sub) $('set-' + sub)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }
   if (p === 'conversations') loadConvs();
@@ -179,7 +182,8 @@ function banners(s) {
     if (s.net && !s.net.online) out.push(`<div class="banner bad">NO INTERNET for ${dur(s.net.for_s)}: the robot uses its offline brain.</div>`);
     const now = Date.now() / 1000;
     const newest = {}; for (const a of st.alerts || []) newest[a.kind] = a;     // one (the newest) per kind
-    for (const a of Object.values(newest)) if (now - a.t < 60) out.push(`<div class="banner ${a.kind === 'problem' ? 'bad' : a.kind === 'person' && st.mode !== 'crisis' ? 'info' : 'warn'}">${esc(a.text)} <small>(${ago(a.t)})</small></div>`);
+    for (const a of Object.values(newest)) if (now - a.t < 60) out.push(`<div class="banner ${a.kind === 'problem' ? 'bad' : (a.kind === 'person' && st.mode !== 'crisis') || a.kind === 'photo' ? 'info' : 'warn'}">${a.kind === 'watch' ? '👁 ' : ''}${esc(a.text)} <small>(${ago(a.t)})</small>${(a.kind === 'watch' || a.kind === 'photo') && page !== 'gallery' ? ' <a class="btn small" href="#gallery">Gallery</a>' : ''}</div>`);
+    galSeen(st.alerts || []);
   }
   const html = out.join('');
   if ($('banners').dataset.html !== html) { $('banners').innerHTML = html; $('banners').dataset.html = html; }
@@ -243,6 +247,7 @@ function renderStatus(s) {
   homeStatus(s); vitals(s); dataBadge(s);
   if (page === 'drive') renderDrive(s);
   if (page === 'health') renderHealth(s);
+  if (page === 'settings') renderMic(s.ears);
 }
 
 // ═════════ layout: page tabs (left), chat (right), navy / night look ═════════
@@ -1009,6 +1014,71 @@ $('scanrun').onclick = async () => {
   toast(r.message || 'Looking around'); scanShown = null; setTimeout(loadScan, 300);
 };
 
+// ═════════ gallery: photos, watching, tracking ═════════
+let GAL = null, galTimer = null, galLast = +store.get('brightly.galseen', '0') || 0;
+function galSeen(alerts) {               // a "!" on the Gallery tab for new watch reports / photos
+  const newest = Math.max(0, ...alerts.filter((a) => a.kind === 'watch' || a.kind === 'photo').map((a) => a.t));
+  if (page === 'gallery' && newest > galLast) { galLast = newest; store.set('brightly.galseen', String(newest)); }
+  $('galbadge').hidden = !(newest > galLast);
+}
+async function loadGallery() {
+  clearTimeout(galTimer);
+  const r = await api('gallery');
+  if (r.ok === false) { $('galgrid').innerHTML = `<p class="hint">${esc(r.error)}</p>`; return; }
+  GAL = r;
+  const w = r.watch || {}, rules = w.rules || [];
+  $('watchlist').innerHTML = rules.length ? rules.map((x) => `<li${x.visible ? ' class="seen"' : ''}><span class="grow"><b>${esc(x.what)}</b><small>asked ${ago(x.t)} ${x.by === 'visitor' ? 'by voice (it says it out loud)' : 'from the console'} · ${x.reports || 0} report${x.reports === 1 ? '' : 's'}${x.visible ? ' · <b class="ok">in view now</b>' : ''}</small></span><button class="danger small" data-unwatch="${esc(x.id)}">Stop reporting</button></li>`).join('')
+    : `<li class="empty">${w.off ? 'Watching runs with the brain and the camera.' : 'Not watching for anything.'}</li>`;
+  $('watchlog').innerHTML = (w.log || []).slice(-6).reverse().map((l) => `<li><span>${l.photo ? '👁 ' : ''}${esc(l.text)}</span><small class="muted">${ago(l.t)}</small></li>`).join('');
+  const tk = r.track;
+  $('trackstate').className = 'statusbox' + (tk ? '' : ' muted');
+  $('trackstate').innerHTML = tk ? `<b class="ok">Tracking ${esc(tk.locked || tk.words)}</b>${tk.locked ? (tk.seen_s != null && tk.seen_s < 2 ? ' · in view now' : ` · lost it, searching`) : ' · searching'} · for ${dur(tk.for_s || 0)}` : 'Not tracking.';
+  $('trackstop').disabled = !tk;
+  const want = $('galfilter').value, photos = (r.photos || []).filter((p) => want === 'all' || (p.kind || 'photo') === want);
+  $('galcount').textContent = `${(r.photos || []).length} photo${(r.photos || []).length === 1 ? '' : 's'}`;
+  const html = photos.length ? photos.map((p) => `<figure class="view" style="margin:0" data-pid="${esc(p.id)}"><a href="/photos/${encodeURIComponent(p.file)}" target="_blank" rel="noopener"><img loading="lazy" src="/photos/${encodeURIComponent(p.file)}" alt="${esc(p.caption || 'photo')}"></a><span class="dir">${p.kind === 'report' ? '👁 report' : 'photo'}</span>
+      <figcaption class="what"><b>${esc(when(p.t))}</b> ${esc(p.caption || '')}<span class="galacts"><a class="btn small" href="/photos/${encodeURIComponent(p.file)}" download>Download</a><button class="small" data-gact="caption">Caption</button><button class="small danger" data-gact="del">Delete</button></span></figcaption></figure>`).join('')
+    : '<p class="hint">No photos yet. Say "take a photo", or press "Take a photo now".</p>';
+  if ($('galgrid').dataset.html !== html) { $('galgrid').innerHTML = html; $('galgrid').dataset.html = html; }
+  if (page === 'gallery') galTimer = setTimeout(loadGallery, tk ? 1500 : 4000);
+}
+$('galfilter').onchange = () => loadGallery();
+$('galtake').onclick = async () => {
+  $('galtake').disabled = true; toast('Taking a photo…');
+  const r = await api('gallery', { action: 'take' });
+  $('galtake').disabled = false;
+  if (r.ok === false) return toast(r.error, true);
+  toast(r.message || 'Saved'); loadGallery();
+};
+$('galgrid').onclick = async (e) => {
+  const act = e.target.dataset?.gact; if (!act) return;
+  const id = e.target.closest('[data-pid]')?.dataset.pid; const p = (GAL?.photos || []).find((x) => x.id === id); if (!p) return;
+  let r;
+  if (act === 'del') { if (!confirm('Delete this photo?')) return; r = await api('gallery', { action: 'delete', id }); }
+  if (act === 'caption') { const c = prompt('Caption for this photo:', p.caption || ''); if (c == null) return; r = await api('gallery', { action: 'caption', id, caption: c }); }
+  if (r && r.ok === false) toast(r.error, true);
+  loadGallery();
+};
+$('watchlist').onclick = async (e) => {
+  const id = e.target.dataset?.unwatch; if (!id) return;
+  const r = await api('gallery', { action: 'watch_remove', id });
+  toast(r.ok === false ? r.error : r.message, r.ok === false); loadGallery();
+};
+$('watchaddbtn').onclick = async () => {
+  const text = $('watchadd').value.trim(); if (!text) return;
+  const r = await api('gallery', { action: 'watch_add', text });
+  toast(r.ok === false ? r.error : r.message, r.ok === false);
+  if (r.ok !== false) $('watchadd').value = '';
+  loadGallery();
+};
+$('watchadd').onkeydown = (e) => { if (e.key === 'Enter') $('watchaddbtn').click(); };
+$('trackbtn').onclick = async () => {
+  const r = await api('gallery', { action: 'track', text: $('trackwhat').value.trim() || 'faces' });
+  toast(r.ok === false ? r.error : r.message, r.ok === false); loadGallery();
+};
+$('trackwhat').onkeydown = (e) => { if (e.key === 'Enter') $('trackbtn').click(); };
+$('trackstop').onclick = async () => { const r = await api('gallery', { action: 'track_stop' }); toast(r.ok === false ? r.error : r.message, r.ok === false); loadGallery(); };
+
 // ═════════ health ═════════
 $('aitest').onclick = async () => {
   $('aitest').disabled = true; $('aitestres').textContent = 'Asking…';
@@ -1166,7 +1236,8 @@ async function loadSettings() {
   if (s.ok === false) return toast(s.error, true);
   document.querySelectorAll('input[name=voice]').forEach((r) => (r.checked = r.value === s.voice_engine));
   document.querySelectorAll('input[name=rmic]').forEach((r) => (r.checked = r.value === (s.robot_mic || 'off')));
-  $('rmicdev').value = s.robot_mic_device || 'default';
+  $('rmicdev').value = s.robot_mic_device || 'auto';
+  $('rmicall').checked = s.robot_mic_answer_all !== false; $('rmicthr').value = s.robot_mic_threshold || 0;
   $('beep').checked = s.thinking_sound !== false;
   $('cscan').checked = !!s.crisis_scan; $('cscans').value = s.crisis_scan_s;
   $('sesstimeout').value = Math.round((s.session_timeout_s || 300) / 60);
@@ -1212,11 +1283,11 @@ for (const k of HS_FIELDS) {
     if (r) { renderServoStatus(await api('scan')); }
   });
 }
-const LF_CHECKS = ['enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'];
+const LF_CHECKS = ['enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'face_only', 'lively', 'chatty'];
 const LF_NUMS = ['interest_s', 'follow_cm', 'max_speed', 'max_wander_m', 'hfov'];
 const LIFE_WORDS = { off: 'Switched off', idle: 'Watching for people', greet: 'Saying hello', offer: 'Offering help', engaged: 'Helping someone',
   follow: 'Following someone', return: 'Going back to its spot', crisis: 'Crisis: looking for people', guiding: 'Guiding on the map',
-  scan: 'Looking around', manual: 'The operator is driving' };
+  scan: 'Looking around', manual: 'The operator is driving', track: 'Tracking' };
 function renderLifeStatus(lf) {
   const el = $('lifestatus');
   if (!lf || lf.running === false) { el.className = 'statusbox warn'; el.innerHTML = `<b class="warn">Not running.</b> ${esc(lf?.error || 'Start the robot with start_rover.sh')}`; return; }
@@ -1262,7 +1333,29 @@ $('tall').onchange = () => saveSetting({ tablet_answer_all: $('tall').checked },
 $('gpeople').onchange = () => saveSetting({ greet_people: $('gpeople').checked });
 $('gstrangers').onchange = () => saveSetting({ greet_strangers: $('gstrangers').checked });
 document.querySelectorAll('input[name=rmic]').forEach((r) => (r.onchange = () => saveSetting({ robot_mic: r.value }, r.value === 'off' ? 'Robot microphone off' : 'Robot microphone on: watch Logs for "[ears]"')));
-$('rmicsave').onclick = () => saveSetting({ robot_mic_device: $('rmicdev').value || 'default' });
+$('rmicsave').onclick = () => saveSetting({ robot_mic_device: $('rmicdev').value || 'auto' }, 'Microphone device saved: it starts again with it');
+$('rmicall').onchange = () => saveSetting({ robot_mic_answer_all: $('rmicall').checked }, $('rmicall').checked ? 'The robot mic answers everything it hears' : 'The robot mic only answers "Rover, …" sentences');
+$('rmicthrsave').onclick = () => saveSetting({ robot_mic_threshold: +$('rmicthr').value || 0 }, +$('rmicthr').value ? 'Fixed loudness saved' : 'Automatic loudness');
+// the robot mic's live state: is it recording, how loud, what it heard and why it did (not) answer
+function renderMic(e) {
+  const box = $('micstatus'); if (!box || !e) return;
+  const m = e.mic, mics = e.mics || [];
+  $('rmiclist').innerHTML = ['auto', ...mics.map((c) => c.device)].map((d) => `<option value="${esc(d)}">`).join('');
+  const found = mics.length ? 'Microphones on the Pi: ' + mics.map((c) => `${esc(c.name)}${c.usb ? ' (USB)' : ''} → <code>${esc(c.device)}</code>`).join(', ') : '<b class="bad">No microphone found on the Pi</b> (plugged in? try another USB port; PuTTY: <code>arecord -l</code>)';
+  if (!m) { box.className = 'statusbox'; box.innerHTML = `<b>Off</b> · ${found}`; return; }
+  const cls = m.state === 'error' ? 'bad' : m.state === 'starting' ? 'warn' : 'ok';
+  const pct = Math.min(100, Math.round((m.level || 0) / Math.max(1, (m.threshold || 900) * 2) * 100));
+  const h = m.last_heard, ago = h ? Math.round(Date.now() / 1000 - h.t) : null;
+  box.className = 'statusbox ' + cls;
+  box.innerHTML = `<b class="${cls}">${m.state === 'error' ? 'Problem' : m.state === 'hearing' ? 'Writing down what it heard…' : m.state === 'listening' ? 'Listening' : esc(m.state)}</b>` +
+    ` · ${esc(m.device_used || m.device || '')}${m.error ? `<br><span class="bad">${esc(m.error)}</span>` : ''}` +
+    `<div class="micbar" title="loudness now"><i style="width:${pct}%"></i><s style="left:50%"></s></div>` +
+    `<small>Loudness now ${m.level ?? 0} · speech counts from ${m.threshold}${m.auto ? ' (automatic' + (m.noise != null ? `, room background ${m.noise}` : '') + ')' : ''}` +
+    `${m.peak_speech ? ` · last sentence peaked at ${m.peak_speech}` : ''} · ${m.answer_all ? 'answers everything' : 'only "Rover, …"'}</small>` +
+    (h ? `<br>Last heard (${ago < 90 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago): “${esc(h.text)}” ${h.ignored ? `<span class="warn">→ ignored: ${esc(h.ignored)}</span>` : '<span class="ok">→ answered</span>'}`
+       : `<br><span class="muted">Nothing heard yet: talk from about 1 m. The bar should pass the line while you talk.</span>`) +
+    `<br><small>${found}</small>`;
+}
 $('sesssave').onclick = async () => { const r = await saveSetting({ session_timeout_s: Math.round(+$('sesstimeout').value * 60) }); if (r) $('sesstimeout').value = Math.round(r.session_timeout_s / 60); };
 function servoForm() {
   const o = {}; for (const k of ['driver', 'pan', 'tilt']) o[k] = $('sv-' + k).value;
@@ -1387,7 +1480,7 @@ function renderBot(b) {
   box.innerHTML = `<b class="${cls}">${esc(w)}</b>${b.detail ? ` · ${esc(b.detail)}` : ''}${b.latency_s != null ? ` · ${b.latency_s} s` : ''}${b.answered ? ` · ${b.answered} answered` : ''}` +
     (b.last_q ? `<p class="hint">Last: “${esc(b.last_q)}” → “${esc((b.last_a || '').slice(0, 140))}”</p>` : '');
   $('bot-on').checked = !!b.enabled;
-  if (!botTyping) { $('bot-url').value = b.url || ''; $('bot-who').value = b.who || 'customers'; }
+  if (!botTyping) { $('bot-url').value = b.url || ''; $('bot-who').value = b.who || 'customers'; $('bot-when').value = b.when || 'unknown'; }
 }
 $('bot-url').addEventListener('input', () => (botTyping = true));
 $('bot-on').onchange = async () => {
@@ -1396,6 +1489,7 @@ $('bot-on').onchange = async () => {
 };
 $('botsave').onclick = async () => { const r = await saveSetting({ chatbot: { url: $('bot-url').value.trim() } }, 'Chatbot address saved'); if (r) { botTyping = false; BOT = null; pollHome(); } };
 $('bot-who').onchange = () => saveSetting({ chatbot: { who: $('bot-who').value } });
+$('bot-when').onchange = () => saveSetting({ chatbot: { when: $('bot-when').value } }, $('bot-when').value === 'unknown' ? "The chatbot is asked only when Brightly doesn't know" : 'School questions go straight to the chatbot');
 $('bottest').onclick = async () => {
   $('bottest').disabled = true; $('botres').textContent = 'Asking it “hello”…';
   if (botTyping) { await saveSetting({ chatbot: { url: $('bot-url').value.trim() } }, 'Chatbot address saved'); botTyping = false; }

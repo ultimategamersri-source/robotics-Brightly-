@@ -26,7 +26,7 @@ def answer(q, sid):
     else:
         a = next((v for k, v in FACTS.items() if k in ql), None) or \
             "I'm not sure about that. Please check with the school office: https://example.org/contact"
-        a = '**Sure!** ' + a
+        a = '📚 **School information**\n\n**Sure!** ' + a + ' ✅'     # like the real one: a title line with an emoji
     hist.append(q)
     return a
 

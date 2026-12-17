@@ -49,6 +49,10 @@ Makes a backup first; your data (memory, map, people, settings, logs) is never t
 ```bash
 cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
+**Until session 12 is merged into `main`**, update from its branch instead (it has everything in `main` too):
+```bash
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+```
 Then restart the robot (`Ctrl + C`, then `~/start_rover.sh`) and **reload the console page** in the browser.
 If the console still looks old: Chrome → ⋮ → Settings → Privacy → Clear browsing data → *Cached images and files*.
 
@@ -68,7 +72,7 @@ sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ## 3. Upload the Arduino code (the motor + obstacle-sensor sketch)
 
 The board is an **Arduino Mega 2560** (KK's is on `/dev/ttyUSB0`). The sketch is
-`firmware/rover_motor/rover_motor.ino` (**v4.3**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range,
+`firmware/rover_motor/rover_motor.ino` (**v4.4**, Mega only: motors, 3 obstacle sensors, the 2 camera servos + their turn range,
 and since session 11 the **new sensors**: rear distance, temperature + humidity, smoke / gas, battery voltage, tilt + bumps,
 wheel encoders. Each one is optional: not plugged in = simply left out). No extra library needed for the new sensors.
 Do this only when the sketch changed (Claude will say so).
@@ -122,7 +126,7 @@ Good: `Sketch uses … bytes` and then no `Error` lines.
 ```bash
 ~/start_rover.sh
 ```
-Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.3 mega range=400cm …`.
+Check: console → **Drive → What the Arduino says** shows `READY rover_motor v4.4 mega range=400cm …`.
 Then console → **Data**: the tiles fill in for every sensor that is plugged in (the others say *not plugged in* and where it goes).
 
 ### Way B: from the PC (Arduino IDE)
@@ -133,7 +137,7 @@ Then console → **Data**: the tiles fill in for every sensor that is plugged in
 3. Arduino IDE → File → Open → `firmware/rover_motor/rover_motor.ino`.
 4. Tools → Board → **Arduino Mega or Mega 2560** (Processor: ATmega2560). Tools → Port → the Arduino's COM port.
 5. Press **Upload** (→). Wait for "Done uploading".
-6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.3 mega …`;
+6. Tools → Serial Monitor, **9600 baud**, **No line ending**: you see `READY rover_motor v4.4 mega …`;
    type `?` for the status, pins and which sensors it found, `T` for a wheel test (wheels lifted!).
    Every second it also prints an `E …` line with the sensor values (e.g. `E temp=24.4 hum=55.1 gas=210 batmv=3080`).
 7. Plug the Arduino back into the Pi, start the robot (`~/start_rover.sh`).
@@ -166,7 +170,7 @@ By hand in the Arduino IDE Serial Monitor (9600, No line ending): `Z25,15,400;` 
 | HC-SR04 front (middle) / left / right | TRIG D3 / ECHO D4, TRIG D22 / ECHO D23, TRIG D11 / ECHO D12 (VCC 5 V, GND) |
 | Camera servos (SG90) | lower (pan) signal D30, upper (tilt) signal D31; power from their own 5 V supply, its minus to a Mega GND |
 | **New (v4.2):** HC-SR04 rear | TRIG D24 / ECHO D25 (VCC 5 V, GND): the robot refuses to back into something closer than the corner distance |
-| DHT22 temperature + humidity | DATA D26 (VCC 5 V, GND; a bare 4-pin DHT22 needs a 10 kΩ resistor DATA→5 V, the 3-pin boards have it) |
+| DHT22 temperature + humidity (v4.4: or a DHT11) | DATA D26 (VCC 5 V, GND; a bare 4-pin DHT22 needs a 10 kΩ resistor DATA→5 V, the 3-pin boards have it) |
 | MQ-135 smoke / gas | AO → A1 (VCC 5 V, GND); needs a few minutes to warm up, the first day reads high |
 | Battery voltage | 100 kΩ from battery + to A0, 33 kΩ from A0 to GND (the 12 V battery's minus joined to the Mega GND) |
 | MPU6050 tilt + bumps | SDA D20, SCL D21, VCC 5 V (the usual GY-521 board has a regulator), GND |

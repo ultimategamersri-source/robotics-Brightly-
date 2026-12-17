@@ -83,6 +83,28 @@ address, Test it), The room now, the crisis card + banner choices (a click decid
 measure, a gas alarm from `sensors.json`, an unplugged sensor, ranges, alarm levels, the Parts guide link), Settings
 crisis plan / languages / smart behaviour. `FAILED: none`; screenshots `d_*.png`.
 
+### Session 12 checks (photos, watching, tracking, chatbot routing)
+
+```bash
+FAKE_CLOUD=1 VENV=/tmp/cvenv MODELS=/tmp/models tools/dev/run_fake_robot.sh
+```
+```bash
+python3 ~/robotics-Brightly-/tools/dev/session12.py FACE.jpg BLUE.jpg PLAIN.jpg
+```
+```bash
+cd /tmp/brightly_fake && node ~/robotics-Brightly-/tools/dev/session12.js
+```
+`session12.py` (35 checks, needs `FAKE_CLOUD=1`: the fake Gemini answers `[SCHOOL]` for library / fee / admission
+questions when the prompt has the school rule): "take a photo" → Gallery, /photos/ serves only gallery files, a question
+about photos is no command, caption / delete, "report me if u see blue thing" → a report + photo once, again after it
+was gone, "stop reporting" → never again, voice ask → said out loud, console add / remove, "track faces or balls" with
+Alive off → locks on the face, "stop tracking", 15 s / only real faces defaults, small talk without the chatbot, a
+school fact → `[SCHOOL]` → one chatbot call, no emoji / title spoken, commands never to the chatbot. BLUE.jpg = a plain
+picture with a blue box (e.g. 640×480 beige, a 90×100 blue square), PLAIN.jpg = the same without it. `session12.js`
+(17, run after it): the Gallery tab (take, open, delete), watch list add / Stop reporting, Track / Stop tracking, the
+robot mic card, the chatbot "when" choice, phone width. Screenshots `s12_*.png`. `fake_chatbot.py` now starts its
+answers with an emoji title line like the real one.
+
 ## Life engine (head, greeting, following): whole stories in the fake world
 
 ```bash
@@ -114,4 +136,4 @@ bash ~/robotics-Brightly-/tools/dev/firmware_test/run.sh
 Compiles the real `firmware/rover_motor/rover_motor.ino` with a fake Arduino layer (`Arduino.h`, `Servo.h`) and
 and `Wire.h` (a fake MPU6050), with a fake DHT22 waveform, and checks 72 rules (servo limits, no jump on attach, a lost `;`
 can't swallow `S`, watchdog, M, new pins, W travel, v4.2: rear guard, E line, DHT22 / MQ-135 / battery / MPU6050 /
-encoders present or unplugged). `ALL OK`.
+encoders present or unplugged; v4.4: a DHT11 on D26). 89 checks, `ALL OK`.

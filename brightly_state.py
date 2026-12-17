@@ -53,7 +53,9 @@ DEFAULT_SETTINGS = {
     'crisis_scan_s': 15,
     'session_timeout_s': 300,         # quiet this long = new conversation (short-term memory cleared)
     'robot_mic': 'off',               # off | usb | esp32  (the robot's own microphone, if fitted)
-    'robot_mic_device': 'default',    # arecord device for a USB mic, e.g. plughw:3,0
+    'robot_mic_device': 'auto',       # arecord device for a USB mic: 'auto' = the first USB mic found, or e.g. plughw:3,0
+    'robot_mic_answer_all': True,     # robot mic: True = answer everything it hears (like the tablet); False = only "Rover, ..."
+    'robot_mic_threshold': 0,         # loudness that counts as speech: 0 = automatic (from the room's background noise)
     'tablet_listen': True,            # the tablet ears page keeps listening (until switched off)
     'tablet_answer_all': True,        # True = answer everything it hears; False = only "Rover, ..."
     'greet_people': True,             # recognise known faces and greet them by name (needs the face models)
@@ -67,7 +69,8 @@ DEFAULT_SETTINGS = {
         'look_at_people': True,           # face contact: the head follows the person it talks to
         'greet': True,                    # hello + "do you require any help?" (also greet_people / greet_strangers)
         'auto_move': False,               # drives by itself: comes closer, follows, goes back to its spot
-        'interest_s': 5,                  # after the hello: seconds to wait for interest
+        'interest_s': 15,                 # after the hello: seconds it keeps looking at them, waiting for interest (KK: 15)
+        'face_only': True,                # only a real face starts watching / greeting (not a body or movement alone)
         'follow_cm': 100,                 # distance kept from the person it follows
         'max_speed': 4,                   # 1-9
         'max_wander_m': 5.0,              # never further than this from its spot
@@ -106,6 +109,8 @@ DEFAULT_SETTINGS = {
         'enabled': True,                  # answer customers' questions with it (Dashboard switch)
         'url': 'https://msss-backend-961983851669.asia-south1.run.app',   # typed once, kept here
         'who': 'customers',               # 'customers' or 'everyone' (the operator's questions too)
+        'when': 'unknown',                # 'unknown' = only when Brightly's own AI doesn't know (KK: saves tokens),
+                                          # 'school' = school questions go straight to it (faster, more calls)
         'timeout_s': 10,                  # slower than this: Brightly's own AI answers
     },
     'language': {                     # many languages (brightly_lang.py)
@@ -173,6 +178,8 @@ def _clean_section(name, v, old):
             out['url'] = url
         if v.get('who') in ('customers', 'everyone'):
             out['who'] = v['who']
+        if v.get('when') in ('unknown', 'school'):
+            out['when'] = v['when']
     elif name == 'language':
         for k in ('hear', 'reply'):
             if k in v:
@@ -217,7 +224,7 @@ def _clean_life(v, old):
     out.update(old or {})
     v = v if isinstance(v, dict) else {}
     for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty', 'mirror_x', 'mirror_y',
-              'cam_rotate_180'):
+              'cam_rotate_180', 'face_only', 'interest_15'):
         if k in v:
             out[k] = bool(v[k])
     for k, lo, hi, cast in (('interest_s', 2, 60, int), ('follow_cm', 50, 300, int), ('max_speed', 1, 9, int),
@@ -343,6 +350,10 @@ class State:
             self.s['life'] = _clean_life(s.get('life'), DEFAULT_SETTINGS['life'])
         except ValueError:
             self.s['life'] = dict(DEFAULT_SETTINGS['life'])
+        if not self.s['life'].get('interest_15'):     # session 12: the old 5 s default becomes 15 s once (KK)
+            if self.s['life'].get('interest_s') == 5:
+                self.s['life']['interest_s'] = 15
+            self.s['life']['interest_15'] = True
         self.s['personas'].update({m: t for m, t in (s.get('personas') or {}).items()
                                    if m in MODES and isinstance(t, str) and t.strip()})
         if self.s['mode'] not in MODES:
@@ -393,7 +404,8 @@ class State:
                     v = max(5, min(120, int(v)))
                 elif k == 'session_timeout_s':
                     v = max(30, min(3600, int(v)))
-                elif k in ('thinking_sound', 'tablet_listen', 'tablet_answer_all', 'greet_people', 'greet_strangers'):
+                elif k in ('thinking_sound', 'tablet_listen', 'tablet_answer_all', 'greet_people', 'greet_strangers',
+                           'robot_mic_answer_all'):
                     v = bool(v)
                 elif k == 'scan':
                     v = _clean_scan(v, self.s.get('scan'))
@@ -411,9 +423,11 @@ class State:
                     if v not in ('off', 'usb', 'esp32'):
                         raise ValueError('robot_mic must be off, usb or esp32')
                 elif k == 'robot_mic_device':
-                    v = str(v or 'default').strip()[:40] or 'default'
-                    if not re.fullmatch(r'[\w:,.-]+', v):
+                    v = str(v or 'auto').strip()[:60] or 'auto'
+                    if not re.fullmatch(r'[\w:,.=-]+', v):
                         raise ValueError('bad microphone device name')
+                elif k == 'robot_mic_threshold':
+                    v = max(0, min(8000, int(float(v or 0))))
                 else:
                     continue
                 if self.s.get(k) != v:
@@ -564,9 +578,9 @@ class State:
         return '\n'.join(out)
 
     # ---- alerts (shown on the portal) ----
-    def alert(self, text, kind='info'):
+    def alert(self, text, kind='info', **extra):
         with self._lock:
-            self.alerts.append({'t': time.time(), 'text': text, 'kind': kind})
+            self.alerts.append(dict({k: v for k, v in extra.items() if v is not None}, t=time.time(), text=text, kind=kind))
             del self.alerts[:-20]
 
 

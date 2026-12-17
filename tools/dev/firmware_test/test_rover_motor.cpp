@@ -3,6 +3,7 @@
 #include "Wire.h"
 unsigned long g_ms = 0, g_us = 0; int g_pin[80]; int g_mode[80]; int g_pwm[80]; long g_echo_us[80]; int g_analog[80]; S_ Serial;
 bool g_dht_present = false; uint8_t g_dht_bytes[5]; unsigned long g_dht_release = 0; void (*g_isr[80])();
+bool g_dht11 = false; unsigned long g_dht_low = 0;
 bool g_mpu_present = false; int g_acc[3] = {0, 0, 16384}; int g_mpu_regs_written = 0; Wire_ Wire;
 void dhtSet(int h10, int t10, bool badSum = false) {
   int ta = t10 < 0 ? -t10 : t10;
@@ -22,7 +23,7 @@ int main() {
   for (int i = 0; i < 80; i++) { g_echo_us[i] = 0; g_analog[i] = -1; }   // all clear, nothing on the analog pins
   setup(); run(50);
   std::string o = take();
-  CHECK(has(o, "READY rover_motor v4.3 mega range=400cm"), "READY v4.3 mega");
+  CHECK(has(o, "READY rover_motor v4.4 mega range=400cm"), "READY v4.4 mega");
   CHECK(has(o, "US front=3/4 left=22/23 right=11/12 rear=24/25 SERVO pan=30 tilt=31 DHT=26"), "pins reported (with the rear sensor + DHT)");
   // servos stay off until set up
   send("P30;"); run(20); o = take();
@@ -110,7 +111,7 @@ int main() {
   CHECK(tiltServo.attached() && tiltServo.attaches == before + 1, "U after X re-attaches");
   // status
   send("?"); run(10); o = take();
-  CHECK(has(o, "STATUS v4.3 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
+  CHECK(has(o, "STATUS v4.4 mega") && has(o, "servos=on") && has(o, "travel=1900/1900"), "status shows servos + travel");
   // W: servo travel (v4.1). The middle (1450 us) never moves; wider travel = bigger real angles; pulses clamped 400..2700
   send("Y90,90,1,90,1,90,600,0,0;"); run(400); take();
   send("P0;"); run(800); take();
@@ -155,10 +156,20 @@ int main() {
   // DHT22
   dhtSet(551, 234); g_dht_present = true; run(3000); o = take();
   CHECK(has(o, " temp=23.4 hum=55.1"), "DHT22 23.4 C 55.1 % read (interrupts on, checksum OK)");
-  dhtSet(480, -52); run(2600); o = take();
+  dhtSet(480, -52); run(3600); o = take();        // a read (every 2.5 s) and a report line after it
   CHECK(has(o, " temp=-5.2 hum=48.0"), "DHT22 below zero");
-  dhtSet(480, 300, true); run(2600); o = take();
+  dhtSet(480, 300, true); run(3600); o = take();
   CHECK(has(o, " temp=-5.2"), "a bad checksum is ignored (the last good value stays)");
+  send("?"); run(10); o = take();
+  CHECK(has(o, "dht22,"), "DHT22 named in the sensor list");
+  // v4.4: a DHT11 (KK's blue one) on the same pin: needs the long start signal, sends whole numbers
+  g_dht11 = true; g_dht_bytes[0] = 61; g_dht_bytes[1] = 0; g_dht_bytes[2] = 27; g_dht_bytes[3] = 3;
+  g_dht_bytes[4] = (uint8_t)(61 + 0 + 27 + 3); run(9000); o = take();
+  CHECK(has(o, " temp=27.3 hum=61.0"), "DHT11 found by itself (18 ms start), 27.3 C 61 %");
+  send("?"); run(10); o = take();
+  CHECK(has(o, "dht11,"), "DHT11 named in the sensor list");
+  g_dht11 = false; dhtSet(551, 234); run(9000); o = take();
+  CHECK(has(o, " temp=23.4 hum=55.1"), "back to a DHT22: read again");
   g_dht_present = false; run(8000); o = take();
   std::string last = o.substr(o.rfind("E"));
   CHECK(!has(last, "temp="), "DHT22 unplugged: left out after 3 failed reads");

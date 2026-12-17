@@ -26,14 +26,17 @@ extern long g_echo_us[80];   // what pulseIn returns per echo pin
 extern int g_analog[80];     // what analogRead returns (-1 = nothing connected: the pin floats)
 // fake DHT22 on pin 26: present?, the 5 bytes it sends, when the Arduino released the line
 extern bool g_dht_present; extern uint8_t g_dht_bytes[5]; extern unsigned long g_dht_release;
+extern bool g_dht11; extern unsigned long g_dht_low;   // a DHT11 answers only after >= 18 ms low
 inline unsigned long micros(){ return g_ms*1000 + (++g_us); }
 inline void pinMode(int p,int m){
-  if (p == 26 && m == INPUT_PULLUP && g_mode[p] == OUTPUT) g_dht_release = g_ms*1000 + g_us;
+  if (p == 26 && m == OUTPUT) g_dht_low = g_ms*1000 + g_us;
+  if (p == 26 && m == INPUT_PULLUP && g_mode[p] == OUTPUT)
+    g_dht_release = (g_dht11 && g_ms*1000 + g_us - g_dht_low < 18000) ? 0 : g_ms*1000 + g_us;
   g_mode[p]=m;
 }
 inline void digitalWrite(int p,int v){ g_pin[p]=v; }
 inline int dhtLevel(){                       // the DHT22 answer, by time since the start signal ended
-  if (!g_dht_present) return HIGH;
+  if (!g_dht_present || !g_dht_release) return HIGH;
   long t = (long)(g_ms*1000 + g_us - g_dht_release);
   if (t < 30) return HIGH;                   // the sensor waits 20-40 us
   if (t < 110) return LOW;                   // answer: 80 us low
