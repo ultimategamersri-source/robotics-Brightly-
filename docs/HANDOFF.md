@@ -4,7 +4,7 @@ Updated 2026-12-17, end of **session 12** (§7j: USB mic finds itself + automati
 Brightly doesn't know + no emojis spoken, 15 s face watching + only real faces, "track faces or balls", "report me if you
 see a blue thing" until "stop reporting", "take a photo" → the new **Gallery** tab, sketch v4.4 DHT11 or DHT22, a parts
 guide for KK's new parts). Session 11b is in `main` (PR #12, merged 2026-12-17). Session 12 is on branch
-`claude/amazing-hamilton-bs3a8j`, NOT merged into `main` yet: see §9 step 0.
+`claude/amazing-hamilton-bs3a8j` = PR #13, NOT merged into `main` yet: see §9 step 0.
 
 Before that: session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
 boxes, Tanglish, online hearing, Camera check, sketch v4.3 quicker + filtered obstacle sensors with a raw test; all on
@@ -892,8 +892,8 @@ KK's asks, in order. Everything on the fake robot only; **nothing of session 12 
 
 ## 9. Next session: to-do list (in this order)
 
-0. **Merge or not:** branch `claude/amazing-hamilton-bs3a8j` (session 12) has no PR; KK didn't ask for one.
-   Ask KK whether to open one. Until it is merged, the update block must use the branch, not `main`:
+0. **Merged yet?** Branch `claude/amazing-hamilton-bs3a8j` (session 12) is PR #13 (opened 2026-12-17 at KK's ask).
+   If it is merged, use `main` again. Until then, the update block must use the branch, not `main`:
    `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz …`
    (STARTUP_PROCEDURE §2 has the full block).
 0-mic. **USB mic:** after the update, Settings → Robot's own microphone → USB (device auto). Does it answer? If not, get
