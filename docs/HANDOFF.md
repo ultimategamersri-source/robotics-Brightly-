@@ -1,6 +1,9 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-10, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
+Updated 2026-12-17, end of session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
+boxes, Tanglish, online hearing, Camera check, sketch v4.3 quicker + filtered obstacle sensors with a raw test; all on
+branch `claude/install-main-1796918624`, NOT merged yet, see §9 step 0).
+Before that, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
 conversations, the school chatbot service, many languages, a real crisis plan, social sense, sketch v4.2 sensors + Data
 tab, Checks & help tab removed). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
@@ -10,9 +13,10 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
-> Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `main`: session 11 was merged as PR #10). First read `docs/HANDOFF.md` completely
-> (section 7i is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`).
+> `main` has session 11 (PR #10); the newer work is on branch `claude/install-main-1796918624` (not merged yet:
+> start from that branch unless it was merged). First read `docs/HANDOFF.md` completely
+> (section 7i, last bullet "after the merge", is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
 > `main`. Then do the "Next session: to-do list" in section 9,
@@ -813,6 +817,22 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 
 ## 9. Next session: to-do list (in this order)
 
+0. **Merge or not:** branch `claude/install-main-1796918624` (11 commits after PR #10) has no PR yet; KK didn't ask.
+   Ask KK whether to open one. Until it is merged, the update block must use the branch, not `main`:
+   `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/install-main-1796918624 | tar xz …`
+   (the docs' install block says `main`).
+0a. **Obstacle sensors (open problem, KK's last report):** with the first v4.3 KK said: left fine, right "sometimes
+   right sometimes wrong", front always CLEAR. Fixed in code (missed echo ≠ clear, busy-ECHO wait, 45 ms gap) but
+   **not yet uploaded / confirmed**. Ask KK to upload v4.3 (STARTUP_PROCEDURE §3, port `/dev/ttyUSB0`), then Drive →
+   What the Arduino says → **Test the obstacle sensors** with a book at 50 cm, and send the lines. All `none` on the
+   front = hardware (front TRIG D3 / ECHO D4 swapped or loose, 5 V / GND). The first real AVR compile is KK's: ask for
+   any `Error` line.
+0b. **Camera check:** Settings → Camera servos → Head position → *Camera check* (camera facing a room with detail);
+   get the message text (mirrored? how far did the picture move?), then the tracking test (left, right, crouch).
+   KK's complaint: after finding a face it fails to adjust up/down / "disconnect between camera left/right and servos".
+0c. **Online hearing:** start line `Hearing: online AI first (Gemini)…`; Settings → Languages status "by online AI in
+   X s". The Gemini audio request was never tried for real: if it fails, the status shows the error (whisper is used).
+   Then "Rover, where is the principal's office?" and the same in Tamil; Tanglish "library enga irukku".
 1. **KK updates the robot** (STARTUP_PROCEDURE §2, from `main`) and checks the start lines:
    `Sensors: ready for sketch v4.2 (Data tab)`, `Smart: on (Today is …)`. Ask for the output if anything is red.
 2. **School chatbot:** Dashboard → School chatbot → **Test it** (`✓ working`)? Then on the tablet: a school question
@@ -839,6 +859,13 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 ---
 
 ## 10. History (short)
+
+* Session 11b (2026-12-10 … 12-17, after PR #10, branch `claude/install-main-1796918624`): KK's real-robot complaints
+  fixed one by one (details §7i last bullet): idle watching + hold a lost person 30 s, no repeat "good evening", head
+  steers only from settled pictures (per servo), steady up/down aim (`face_frac`), Dashboard object boxes (Coral; no
+  "fan" class), Tanglish, online hearing (Gemini, whisper backup), Camera check (mirror / short servos / upside down),
+  sketch v4.3 (front every 90 ms, slow-down zone, speed-based stop distance, filtered readings, V raw test + console
+  button). Fake robot + firmware tests only; nothing of 11b confirmed on the real robot yet.
 
 * Session 1–2: brain v6 (quick commands, cloud LLM failover, local llama, Piper), vision worker,
   support portal (camera, drive, say, look), voice streaming, tablet ears, logs, offline switch.
