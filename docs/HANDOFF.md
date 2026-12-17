@@ -1,6 +1,12 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-17, end of session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
+Updated 2026-12-17, end of **session 12** (§7j: USB mic finds itself + automatic loudness, the school chatbot only when
+Brightly doesn't know + no emojis spoken, 15 s face watching + only real faces, "track faces or balls", "report me if you
+see a blue thing" until "stop reporting", "take a photo" → the new **Gallery** tab, sketch v4.4 DHT11 or DHT22, a parts
+guide for KK's new parts). Session 11b is in `main` (PR #12, merged 2026-12-17). Session 12 is on branch
+`claude/amazing-hamilton-bs3a8j` = PR #13, NOT merged into `main` yet: see §9 step 0.
+
+Before that: session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
 boxes, Tanglish, online hearing, Camera check, sketch v4.3 quicker + filtered obstacle sensors with a raw test; all on
 branch `claude/install-main-1796918624`, NOT merged yet, see §9 step 0).
 Before that, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
@@ -14,12 +20,11 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`).
-> `main` has session 11 (PR #10); the newer work is on branch `claude/install-main-1796918624` (not merged yet:
-> start from that branch unless it was merged). First read `docs/HANDOFF.md` completely
-> (section 7i, last bullet "after the merge", is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> `main` has sessions 11 + 11b (PRs #10, #12); session 12 is on branch `claude/amazing-hamilton-bs3a8j`
+> (not merged yet: start from that branch unless it was merged). First read `docs/HANDOFF.md` completely
+> (section 7j is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
-> `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
-> `main`. Then do the "Next session: to-do list" in section 9,
+> `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given. Then do the "Next session: to-do list" in section 9,
 > in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
 
 ---
@@ -270,11 +275,12 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `perception_worker.py` (session 9) | Coral people + YuNet faces (480 px) + motion, JSON lines; `detect` command for photo files; `--fake` | YuNet on photos; **Coral path NOT tested** (no Coral here) |
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
+| `brightly_watch.py` (session 12) | "report me if you see X" rules (`~/brightly_data/watch.json`, kept over restarts), `parse_command()` (watch / unwatch / list / track / untrack / photo), `match()` (people, faces, names, Coral objects, colours), the **Gallery** (`~/brightly_data/photos/` + `photos.json`, newest 500); `python3 brightly_watch.py` = parser self-test | fake robot: `tools/dev/session12.py` (35 checks) + `session12.js` (17) |
 | `brightly_chatbot.py` (session 11) | the school chatbot service as Brightly's answerer for customers' school questions; sessions per customer; robot/room questions and "no answer" replies stay with Brightly; status for the Dashboard card | fake chatbot (`tools/dev/fake_chatbot.py`); **the real service was not reachable from the cloud box (proxy)** |
 | `brightly_lang.py` (session 11) | language of a message (script + Hinglish words), names, reply rule for the AI, Piper voice per language / eSpeak | unit + fake whisper `-l auto` |
 | `brightly_social.py` (session 11) | social sense: date + special days, AI-made greetings (pool + personal), people it knows (`~/brightly_data/social.json`), room picture, heated-argument scoring + calm lines, side-talk [QUIET] rule, someone waiting | self-test + fake robot (no cloud AI there: fallback lines) |
 | `brightly_sensors.py` (session 11) | sketch v4.2 E lines → values, battery %, tilt, wheel speed, history (15 min / 24 h), CSV per day (30 days), alerts | self-test + fake Arduino + session11.js |
-| `firmware/rover_motor/rover_motor.ino` (**v4.2**, session 11: rear sonar guard D24/D25, DHT22 D26, MQ-135 A1, battery A0, MPU6050 D20/D21, encoders D18/D19, `E` line) | Mega only: motors, 3+1 sonars, guard, Z, **M**, camera servos **Y/P/U/X** with limits, W, the new sensors | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
+| `firmware/rover_motor/rover_motor.ino` (**v4.4**, session 12: DHT11 or DHT22 on D26; v4.3 quicker sonars; **v4.2**, session 11: rear sonar guard D24/D25, DHT22 D26, MQ-135 A1, battery A0, MPU6050 D20/D21, encoders D18/D19, `E` line) | Mega only: motors, 3+1 sonars, guard, Z, **M**, camera servos **Y/P/U/X** with limits, W, the new sensors | v3.x on the real robot; v4.0: `tools/dev/firmware_test` (40 checks, g++ mock) only | v3.1 on the real Uno (sensors + upload work, KK 2026-12-01); v3.2 on KK's Mega (works); v3.3 g++ mock only (both boards) |
 | `firmware/esp32_ears` | ESP32-S3 + INMP441 mic → UDP | not on hardware |
 | `software/llm/brightly_llm/` | FailoverLLM (Gemini, NVIDIA), `vision()` + `GeminiProvider.see()`; session 10: per-provider state (ok / trouble / down + plain reason, `plain_reason()`), longer rests while failing (15→30→…→300 s, 404 = 10 min), `probe()`, `start_watch()` (failing provider skipped, re-checked in the background) | 22 unit tests pass |
 | `tools/pi/install.sh` | installer (now also people/faces/scan files + get_face_models.sh) | earlier version tested from a tarball |
@@ -723,9 +729,78 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
     sensors* shows it with a verdict per sensor. firmware_test 85/85 (front stop 100-165 ms in the fake). Compiled with g++ only: arduino-cli could not be
     downloaded on the cloud box, so the first real compile is KK's (STARTUP_PROCEDURE §3).
 
+## 7j. What session 12 built (2026-12-17, branch `claude/amazing-hamilton-bs3a8j`)
+
+KK's asks, in order. Everything on the fake robot only; **nothing of session 12 confirmed on the real robot**.
+
+* **Start:** merged `claude/install-main-1796918624` (11b) into the session branch; KK merged the same branch into
+  `main` as PR #12 during the session, so `main` was merged in too before the push.
+* **USB mini mic "working but not responding"** (`brightly_ears.py`): likely causes found: (1) the console never got the
+  mic started from Settings (`_PORTAL.ears` was not set in `apply_robot_mic`, so Settings always said off), (2) the fixed
+  speech level 900 was above a quiet mini mic (synthetic test: speech RMS 450 → 0 clips at 900, 1 clip with auto),
+  (3) the wake word was required. Now: device **auto** (`capture_cards()` reads `/proc/asound`, first USB capture card →
+  `plughw:CARD=<id>,DEV=0`), threshold **0 = automatic** (`Meter`: noise floor = 25th percentile of quiet chunks × 3.5,
+  180-4000), **answer everything it hears** on by default (`robot_mic_answer_all`), phantom whisper phrases skipped.
+  Settings → Robot's own microphone shows live state, a loudness bar, the last heard line and **why** it was ignored.
+  CLI: `python3 ~/brightly_ears.py mics` / `level [device]`. Settings validation accepts `plughw:CARD=…` (the old regex
+  refused `=`). Not tried with KK's mic: get the `mics` / `level` output if it still doesn't answer.
+* **School chatbot only when Brightly doesn't know** (KK: double tokens): `chatbot.when` = `unknown` (default) | `school`.
+  `unknown`: Brightly's cloud AI answers first; the prompt gets `SCHOOL_RULE` (`ask_rule()`): a school fact it can't know →
+  it answers only `[SCHOOL]` → then (only then) the chatbot is asked; chatbot fails → "the school office will know".
+  Commands (`_COMMAND`) never go to the chatbot. Without the cloud AI (no key / all providers down, `_cloud_ai_up()`) the
+  chatbot is asked first as before (the small offline brain can't say [SCHOOL]). Dashboard card → "Ask the school
+  chatbot": only when Brightly doesn't know / first for every school question. Fake cloud (`harness.py`) answers
+  [SCHOOL] for library / fee / admission / timetable / uniform when the rule is in the prompt.
+* **No emojis spoken** (`brightly_lang.speakable()`, `drop_title()`): every spoken line drops emoji (Unicode So / Sk / Co,
+  variation selectors, ZWJ, keycaps, flags, skin tones), `:shortcodes:`, markdown, links ("see the website"), °C →
+  "degrees Celsius"; chatbot answers also lose their title line ("📚 **Library Hours**"). Indian scripts kept.
+  `speak()` runs it on everything.
+* **Face watching 15 s + only real faces** (`brightly_life.py`): `life.interest_s` default 15 (one-time migration 5 → 15,
+  flag `interest_15`; Settings → Behaviour "Keeps looking at a person after the hello (s)"). `life.face_only` (default on,
+  KK chose "Only real faces"): idle / greet / offer only start on tracks whose face was seen at least twice
+  (`Track.has_face`); a person it is helping or following stays its person from behind. Crisis search ignores it (people
+  lying down).
+* **Track mode** ("track faces or balls", "track the red ball", "stop tracking"; console Gallery → Tracking):
+  `Life.track_start(specs)`: the head sweeps (±95 % of the pan limit, 3 heights) until one of the specs is seen, then
+  locks onto that kind only (KK: "if it found one it must only track faces"), sticks to the same person, holds 10 s
+  when lost, then sweeps again; gives up after 10 min. Works with Alive off; power off / crisis / "stop" end it. State
+  `track` in the life status.
+* **Watch rules** ("report me if u see blue thing", "tell me when you see a ball", "let me know if Raj comes", "what are
+  you watching for?", "stop reporting [the blue thing]"): `brightly_watch.Watcher`. Seen in 2 pictures in a row →
+  report once; gone 6 s = next sighting is a new report; never closer than 20 s per rule. Each report: a console alert
+  (kind `watch`, banner with a Gallery button, "!" on the Gallery tab) + a photo with a yellow box in the Gallery; asked
+  by voice (KK chose "same way I asked") → also said out loud. Rules survive restarts until "stop reporting". Keeps the
+  camera + perception running while rules exist (2 pictures/s with Alive off). Colours: the worker finds HSV patches
+  (`color_patches`, ≥ 1.2 % of the picture; red / orange / pink need strong colour and never count inside a face box =
+  skin is not "a red thing"); objects (ball, bag, bottle, cup, phone, chair, dog…) need the **Coral** (COCO labels),
+  each object gets its main colour ("the red ball"). "track a unicorn" → says what it can see.
+* **Take a photo** ("take a photo", "take a photo of me", "take a photo of that"; console "Take a photo now"): holds the
+  head still (8 s), "Say cheese!", waits for a fresh frame, saves it with a caption of what it sees → console
+  **Gallery** tab (new, between Look around and Data): photos (filter: asked / watch reports), open, download, caption,
+  delete; Watching for (list, add, Stop reporting, recent reports); Tracking (start / stop). API: GET `/api/gallery`,
+  POST `/api/gallery` {action: take | delete | caption | watch_add | watch_remove | track | track_stop}, images at
+  `/photos/<file>.jpg` (only files in the index). "can students take photos in the library?" is not a command.
+* **Sketch v4.4:** D26 reads a DHT22 **or** a DHT11 (KK has both): short start first, after a failed read the 18 ms
+  start (DHT11); bytes decoded by type (b0 > 3 = DHT11); `?` lists `dht11,` / `dht22,`. firmware_test 89/89.
+* **Parts:** PARTS_GUIDE §13 for every part in KK's photo (GPS + antenna + header soldering, BMP280 3.3 V on the Pi I2C
+  with the OLED, MPU-6050, DHT22 vs DHT11, microSD not needed); §3 USB mic rewritten; GPS VCC now pin 4 (5 V).
+* **Tests:** `tools/dev/session12.py` (35 checks, needs `FAKE_CLOUD=1`) + `session12.js` (17, after it); smoke.js,
+  scenarios.js (81), session11.js (33), test_scan.py, firmware_test (89), 23 LLM unit tests all pass. Console v6.0.
+  **life_scenarios.py:** the first run showed a real bug (following / "stop following" broke: "only real faces" also
+  filtered the person it was following → fixed: engaged / follow use everyone). After the fix: 56/56 in one run; other
+  runs missed timing checks ("back at its spot within 0.5 m" twice, 0.6-0.7 m off after a body turn; head card once).
+  The session-11b code missed 2 other checks in 1 of 2 runs, so the suite is timing-flaky; nothing of session 12 is on
+  the go-back path, but watch "back at its spot" if it keeps failing.
+
 ---
 
 ## 8. Known problems / honest limits
+
+* **Session 12, all on fakes only.** The USB mic fix is a diagnosis from the code + a synthetic test, not KK's mic. The
+  Coral object classes (ball, cup…) were never tested (no Coral here): with the Coral off only faces, people and colours
+  work. Colour detection was tested on drawn pictures + two photos only: real rooms (posters, clothes, a blue wall) will
+  give false reports; a wall-sized colour (> 60 % of the picture) is ignored. Watch reports while Alive is off use 2
+  pictures/s (CPU). Tracking a ball needs the Coral.
 
 * **Session 11, all on fakes only.** Not tried on the real robot: hold for photos, face contact while talking, separate
   tracks, the chatbot routing, languages, the crisis plan, social sense, sketch v4.2 and the Data tab.
@@ -817,10 +892,18 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 
 ## 9. Next session: to-do list (in this order)
 
-0. **Merge or not:** branch `claude/install-main-1796918624` (11 commits after PR #10) has no PR yet; KK didn't ask.
-   Ask KK whether to open one. Until it is merged, the update block must use the branch, not `main`:
-   `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/install-main-1796918624 | tar xz …`
-   (the docs' install block says `main`).
+0. **Merged yet?** Branch `claude/amazing-hamilton-bs3a8j` (session 12) is PR #13 (opened 2026-12-17 at KK's ask).
+   If it is merged, use `main` again. Until then, the update block must use the branch, not `main`:
+   `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz …`
+   (STARTUP_PROCEDURE §2 has the full block).
+0-mic. **USB mic:** after the update, Settings → Robot's own microphone → USB (device auto). Does it answer? If not, get
+   `python3 ~/brightly_ears.py mics` and `python3 ~/brightly_ears.py level` (talk at 1 m) and the "why ignored" line.
+0-s12. **Session 12 on the real robot:** "take a photo" (Gallery), "report me if you see a blue thing" (hold up something
+   blue; false reports from clothes / posters?), "stop reporting", "track faces" (Alive off), the 15 s face watching
+   (does it look away too late now?), a school question on the tablet (Logs: `[SCHOOL]` → chatbot; small talk without
+   the chatbot), a chatbot answer with an emoji is spoken without it.
+0-parts. **KK's new parts** (PARTS_GUIDE §13): GPS soldered + outside test; DHT22 on D26 (upload v4.4); MPU-6050 D20/D21.
+   Ask whether to write the BMP280 reader (floor / weather) and whether the microSD should become a black box.
 0a. **Obstacle sensors (open problem, KK's last report):** with the first v4.3 KK said: left fine, right "sometimes
    right sometimes wrong", front always CLEAR. Fixed in code (missed echo ≠ clear, busy-ECHO wait, 45 ms gap) but
    **not yet uploaded / confirmed**. Ask KK to upload v4.3 (STARTUP_PROCEDURE §3, port `/dev/ttyUSB0`), then Drive →
@@ -860,7 +943,12 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 
 ## 10. History (short)
 
-* Session 11b (2026-12-10 … 12-17, after PR #10, branch `claude/install-main-1796918624`): KK's real-robot complaints
+* Session 12 (2026-12-17, branch `claude/amazing-hamilton-bs3a8j`; 11b went into main as PR #12): USB mic auto device + automatic
+  loudness + answer everything + live mic card; school chatbot only on [SCHOOL]; no emojis spoken; 15 s face watching,
+  only real faces; track mode; watch rules with reports + photos; "take a photo" + Gallery tab; sketch v4.4 (DHT11);
+  parts guide §13. Fakes only.
+
+* Session 11b (2026-12-10 … 12-17, after PR #10, branch `claude/install-main-1796918624`, merged as PR #12): KK's real-robot complaints
   fixed one by one (details §7i last bullet): idle watching + hold a lost person 30 s, no repeat "good evening", head
   steers only from settled pictures (per servo), steady up/down aim (`face_frac`), Dashboard object boxes (Coral; no
   "fan" class), Tanglish, online hearing (Gemini, whisper backup), Camera check (mirror / short servos / upside down),

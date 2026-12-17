@@ -382,6 +382,9 @@ body.chat-open .chat{display:flex}
 .statusbox{padding:10px 12px;border-radius:12px;background:var(--bg2);border:1px solid var(--line);font-size:14.5px;color:var(--text)}
 .statusbox.ok{border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
 .statusbox.warn{border-color:color-mix(in srgb,var(--warn) 50%,transparent)}
+.micbar{position:relative;height:10px;border-radius:6px;background:var(--line);margin:8px 0 4px;overflow:hidden}
+.micbar i{position:absolute;left:0;top:0;bottom:0;background:var(--ok);transition:width .3s}
+.micbar s{position:absolute;top:0;bottom:0;width:2px;background:var(--warn)}
 .statusbox.bad{border-color:color-mix(in srgb,var(--bad) 60%,transparent)}
 .statusbox b.ok{color:var(--ok)}.statusbox b.warn{color:var(--warn)}.statusbox b.bad{color:var(--bad)}
 .statusbox.ok,.statusbox.warn,.statusbox.bad,.card.hcard{color:var(--text)}
@@ -620,3 +623,19 @@ details.numbers.card{margin-top:var(--gap);padding:14px 18px}
 #datatable{overflow-x:auto}
 #set-guides .docbtns{flex-direction:row;flex-wrap:wrap}
 #set-guides .doc{margin-top:14px;max-height:70vh;overflow:auto}
+
+/* gallery (session 12) */
+.wlist,.wlog{list-style:none;margin:10px 0 0;padding:0}
+.wlist li{display:flex;gap:10px;align-items:center;padding:9px 11px;border:1px solid var(--line);border-radius:12px;background:var(--bg2);margin-bottom:7px}
+.wlist li.seen{border-color:var(--ok)}
+.wlist li small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.wlist li.empty{display:block;text-align:center;color:var(--muted);background:none;border:0}
+.wlog li{display:flex;gap:10px;justify-content:space-between;align-items:baseline;font-size:13px;padding:5px 2px;border-bottom:1px solid var(--line)}
+.wlog li small{flex:none}
+.ginput{flex:1 1 160px;min-width:140px}
+.galgrid{margin-top:12px}
+.galgrid .view{background:var(--bg2)}
+.galgrid .view .dir{color:#fff}
+.galgrid .what{display:flex;flex-direction:column;gap:4px}
+.galacts{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.galacts .btn,.galacts button{padding:3px 9px;font-size:12px}

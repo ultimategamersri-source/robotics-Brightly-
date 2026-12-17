@@ -1,5 +1,8 @@
 # Parts guide: where to plug what, when it arrives
 
+**Session 12 (2026-12-17): KK's new parts (DHT22, DHT11, NEO-6M GPS + antenna, MPU-6050, BMP280, microSD module,
+header strip): see "§13 The parts in KK's photo" at the end. The USB microphone (§3) now finds itself.**
+
 Updated 2026-12-01 (later): **sketch v4.0**: new ultrasonic pins (front D3/D4, left D22/D23, right D11/D12), the camera servos on the Mega (D30 / D31) with a set-up wizard (§10). Earlier: **moving to an Arduino Mega 2560** (same pin numbers, Mega pin map below), no ESP32; OLED face (§12) added; servo order explained (§10). 2026-11-30: obstacle sensors working on the robot; camera servos (Tower Pro) and face recognition added.
 **This is the one place for wiring.** If another file shows different pins, this file is right. For each part: what it does, where it connects, how to switch it on in the
 software, and how to test it. **Have** = KK has it now. **Software ready** = the code already
@@ -37,7 +40,8 @@ nothing made up). Their values: console → **Data** tab.
 | D18, D19 | left / right wheel encoders (interrupt pins, §9), v4.2 |
 | D20 (SDA), D21 (SCL) | MPU6050 tilt / bump sensor (§7), v4.2. **Not A4/A5 on the Mega.** (The OLED is on the Pi.) |
 | D24 (TRIG), D25 (ECHO) | rear ultrasonic (§9b, protects reversing), v4.2 |
-| D26 | DHT22 temperature / humidity data (§8), v4.2 |
+| D26 | DHT22 temperature / humidity data (§8), v4.2. **v4.4: a DHT11 also works here** (found by itself; only one sensor on D26) |
+| D50–D53 | kept free for the microSD module (§13, not used by the software) |
 
 Tip: the Mega's double header (D22–D53) has two **5V** pins at the D22 end and two **GND** pins at the D52 end.
 
@@ -50,12 +54,14 @@ camera servos can't go on an Uno (its Servo library breaks PWM on D10 = ENB).
 |---|---|
 | USB (any) | Arduino Uno |
 | USB 3 (blue) | Coral TPU |
-| USB (any free) | USB microphone (when it arrives) |
+| USB (any free) | USB microphone (§3: found by itself since session 12) |
 | CSI camera slot | Pi camera |
-| Header pin 1 (3.3 V) | GPS VCC |
+| Header pin 4 (5 V) | GPS VCC (the GY-GPS6MV2 board has its own 3.3 V regulator; pin 1 = 3.3 V also works) |
 | Header pin 6 (GND) | GPS GND |
 | Header pin 8 (GPIO14 TXD) | GPS RX (optional) |
 | Header pin 10 (GPIO15 RXD) | GPS TX |
+| Header pin 1 (3.3 V) | BMP280 VCC (§13, **3.3 V only**; software not written yet) |
+| Header pins 3 / 5 + pin 14 (GND) | BMP280 SDA / SCL / GND: shares the I2C pins with the OLED (different address) |
 | Header pins 32 / 33 (GPIO12/13) | free (the camera servos used to go here; now they are on the Mega D30/D31) |
 | Header pin 3 (GPIO2 SDA) | OLED face SDA (I2C) |
 | Header pin 5 (GPIO3 SCL) | OLED face SCL (I2C) |
@@ -109,20 +115,26 @@ Console → Health → **What uses the processor** shows which program makes the
 6 = GND, or a fan case like the "Argon"/armour cases). Leave air space round the Pi inside the robot.
 **Test:** Health → CPU temperature after Brightly watched for 10 minutes: under 65 °C is good, up to 75 °C is OK.
 
-## 3. USB microphone (maybe arriving, software ready)
-**What it does:** the robot hears people directly ("Rover, take me to the library").
-**Connect:** any free USB port on the Pi.
-**Find it:** `arecord -l` → e.g. `card 3: Device [USB PnP Sound Device]` → its name is `plughw:3,0`.
-**Quick test:** `arecord -D plughw:3,0 -f S16_LE -r 16000 -c 1 -d 3 /tmp/t.wav && aplay /tmp/t.wav`
-**Switch on:** Portal → Settings → Robot's own microphone → **USB microphone**, type `plughw:3,0`
-in USB device, Save. Logs show `[ears] recording from USB mic`.
-**Use:** start with the wake word: "Rover, …" or "Brightly, …". It ignores sound while the robot
-itself talks. Keep the mic away from the speaker.
+## 3. USB microphone (Have since 2026-12-17, software ready)
+**What it does:** the robot hears people directly ("take me to the library"), without the tablet.
+**Connect:** any free USB port on the Pi (not next to the Coral if it gets hot).
+**Switch on:** Console → Settings → Robot's own microphone → **USB microphone**. USB device: leave **auto** (it finds the
+USB mic by itself; a name like `plughw:CARD=Device,DEV=0` or `plughw:3,0` also works). **Answer everything it hears** is
+on by default (like the tablet: no "Rover, …" needed; off = only sentences that start with "Rover" / "Brightly").
+**Speech starts at loudness: 0 = automatic** (it learns the room's background noise; a quiet mini mic used to be
+ignored by the old fixed level 900, KK's "it's working but not responding").
+The card shows live: the mic it uses, a loudness bar with the speech level, the last thing heard, and **why** something
+was ignored.
+**PuTTY checks:** `arecord -l` (is it there?), `python3 ~/brightly_ears.py mics` (what the robot sees),
+`python3 ~/brightly_ears.py level` (15 s loudness bar: talk at 1 m; under 600 = too quiet → `alsamixer`, F6 = pick the
+USB card, F4 = capture, raise it).
+**Use:** it ignores sound while the robot itself talks. Keep the mic away from the speaker (the back of the robot, facing
+forward, a hand's width from the speaker).
 
-## 4. GPS module, NEO-6M type (not yet bought, software ready)
+## 4. GPS module, NEO-6M type (Have since 2026-12-17: GY-GPS6MV2, software ready; how to fit it: §13)
 **What it does:** shows the robot's coordinates (crisis: share the location), and warns
 "wheels driven but GPS not moving" (stuck wheels, flat battery). Outdoors only.
-**Connect:** VCC → Pi pin 1 (3.3 V) (pin 2 = 5 V only if the board says so), GND → pin 6,
+**Connect:** VCC → Pi pin 4 (5 V; KK's GY-GPS6MV2 has a regulator. Pin 1 = 3.3 V also works), GND → pin 6,
 GPS TX → pin 10 (GPIO15), GPS RX → pin 8 (GPIO14, optional).
 **Switch on (once):** `sudo raspi-config` → Interface Options → Serial Port → login shell over
 serial: **No** → serial port hardware: **Yes** → reboot.
@@ -297,3 +309,56 @@ other); the 4 jumper wires firm and short, not running along the motor / servo w
 
 ## 11. MAX98357A amplifier (Sriram's)
 Not needed: the Pi's speaker already talks. Only for giving the ESP32 its own voice later.
+
+## 13. The parts in KK's photo (session 12, 2026-12-17: "I don't know where to fit those")
+
+| Part (photo) | What it is | Where it goes | Software |
+|---|---|---|---|
+| White housed sensor, 3 pins (+ out −) | **DHT22 / AM2302** temperature + humidity (the good one: ±0.5 °C) | **Mega D26**, side of the robot in open air (§8) | ready (sketch v4.2+) |
+| Blue open sensor, 3 pins | **DHT11** temperature + humidity (cheaper: whole degrees, ±2 °C) | **spare**: only if the DHT22 breaks, on the same D26 | ready (sketch v4.4 reads either) |
+| Blue board + beige square on a thin cable, 4 holes VCC RX TX GND | **NEO-6M GPS** (GY-GPS6MV2) + ceramic patch antenna | Pi pins 4 / 6 / 8 / 10, antenna on top (below) | ready (§4) |
+| Loose 4-pin male header | belongs to the GPS board | solder into the GPS board's 4 holes (below) | – |
+| Blue board, 8 pins, chip in the middle | **MPU-6050** (GY-521) tilt + bump | **Mega D20 (SDA) / D21 (SCL)**, flat in the middle (§7) | ready (sketch v4.2+) |
+| Purple board, 6 pins (VCC GND SCL SDA CSB SDO) | **BMP280** air pressure + temperature, **3.3 V only** | Pi I2C next to the OLED (below) | **not yet** (needs new code: ask) |
+| Board with a card slot, 6 pins (CS SCK MOSI MISO VCC GND) | **microSD card module** (SPI) | not needed: keep it in the box (below) | none |
+
+### GPS (NEO-6M) step by step
+1. **Header:** the 4 header pins must be **soldered** into the board's VCC RX TX GND holes (short ends through the
+   board from the side with the parts, solder on the other side, long ends free for the jumper wires). Pushed in
+   without solder they lose contact when the robot drives. No soldering iron? The school lab, or buy the same board
+   with the pins already soldered.
+2. **Antenna:** the small gold plug on the antenna cable presses **straight down** onto the round socket on the board
+   until it clicks (don't twist, don't pull on the cable later: tape the cable down).
+3. **Wires to the Pi** (Pi off): VCC → **pin 4** (5 V), GND → **pin 6**, GPS **TX → pin 10**, GPS **RX → pin 8**
+   (TX goes to RX: crossed). The GPS board's TX is 3.3 V, safe for the Pi.
+4. **Where:** the **highest point of the robot**, antenna **flat, beige side up**, nothing metal above it, at least
+   10 cm from the Pi, the camera cable and the motors (they hiss in the GPS's ear). Under a plastic lid is fine.
+5. **Switch on once:** `sudo raspi-config` → Interface Options → Serial Port → login shell: **No** → serial hardware:
+   **Yes** → reboot.
+6. **Test outside** (GPS doesn't work indoors): `python3 ~/brightly_gps.py`. The first fix takes **1-15 minutes** under
+   open sky; the board's little LED **blinks once a second** when it has a fix. Then Console → Map → GPS.
+
+### BMP280 (purple, 6 pins): 3.3 V only
+Measures air pressure very finely: the weather trend, and **which floor the robot is on** (one floor ≈ 0.4 hPa). The
+6-pin purple board has **no regulator: 5 V kills it**.
+* VCC → Pi **pin 1** (3.3 V), GND → **pin 14**, SDA → **pin 3**, SCL → **pin 5** (the same two pins as the OLED:
+  two wires on one pin with a small splitter / a 2-into-1 jumper, or a tiny I2C hub), **CSB → 3.3 V** (I2C mode),
+  **SDO → GND** (address 0x76; the OLED is 0x3C, no clash).
+* Check: `i2cdetect -y 1` shows `3c` (OLED) and `76`.
+* Software: **not written yet**. It's a small job (a reader + a Data tab tile + "which floor"); ask for it when it's
+  wired. Not on the Mega: its I2C is 5 V (D20/D21) and the board is 3.3 V.
+
+### MPU-6050 (GY-521)
+Only 4 of its 8 pins: **VCC → Mega 5V, GND → GND, SCL → D21, SDA → D20**. Leave XDA, XCL, AD0, INT empty. Solder its
+header strip too. Flat, screwed down near the middle, the arrow (Y) pointing forward (§7). Data tab → Tilt.
+
+### DHT22 and DHT11
+Fit the **white DHT22**: **+ → Mega 5V, out → D26, − → GND**, on the side of the robot in open air, ≥ 10 cm from the
+Pi, motors, L298N and MQ-135 (§8). The blue DHT11 is the less accurate twin: keep it as a spare. Sketch **v4.4** reads
+either one on D26 by itself (never both at once). Data tab → Temperature / Humidity.
+
+### microSD card module
+Not needed: the Pi already keeps every log, photo and sensor reading on its own card. It could become a "black box" on
+the Mega (driving + sensors even when the Pi is off: Mega D50 MISO, D51 MOSI, D52 SCK, D53 CS, 5V, GND; D50-D53 are kept
+free), but there is no software for it. Keep it in the box unless you want that.
+

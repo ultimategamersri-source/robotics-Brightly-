@@ -66,6 +66,8 @@ class Track:
         self.frontal_since = None
         self.greeted = False                # the life engine marks people it already talked to
         self.seen_n = 0                     # the perception's picture count when they were last seen
+        self.face_hits = 0                  # pictures in which a real face was found for this person
+        self.face_t = 0.0                   # when their face was last seen
         self.update(det, t)
 
     def update(self, det, t):
@@ -84,6 +86,9 @@ class Track:
         self.box, self.face, self.kind = det['box'], det['face'], det['kind']
         self.score = det['score']
         self.aim = det['aim']
+        if det['face']:
+            self.face_hits += 1
+            self.face_t = t
         frontal = bool(det['face'] and det['face'][5])
         if frontal:
             self.frontal_since = self.frontal_since or t
@@ -122,6 +127,12 @@ class Track:
     def confirmed(self):
         return self.hits >= CONFIRM_HITS
 
+    @property
+    def has_face(self):
+        """A real face was seen for this person (twice: one odd picture isn't a face). Once true it stays true, so the
+        robot keeps tracking them when they turn away (KK: only track a face after seeing it once)."""
+        return self.face_hits >= 2
+
     def looking_for(self, now=None):
         """Seconds this person has been looking straight at the robot (0 if not now)."""
         return ((now or time.time()) - self.frontal_since) if self.frontal_since else 0.0
@@ -140,7 +151,36 @@ class Track:
                 'elev': round(self.elev, 1), 'dist': round(self.dist, 2) if self.dist else None,
                 'box': self.box, 'face': self.face[:4] if self.face else None, 'looking': round(self.looking_for(now), 1),
                 'age': round(now - self.first, 1), 'seen_ago': round(now - self.last, 2), 'hits': self.hits,
-                'greeted': self.greeted, 'confirmed': self.confirmed}
+                'greeted': self.greeted, 'confirmed': self.confirmed, 'has_face': self.has_face}
+
+
+class Thing:
+    """Something that is not a person, in the latest picture: a Coral object ('sports ball', 'cup', with its colour)
+    or a patch of a colour Brightly was asked to look for ('blue'). angle / elev like a Track (room direction), so the
+    head can look at it the same way (track the ball) and reports can say where it is."""
+    frame_high = 0.0                       # aim at its middle (a face is aimed a little above the middle)
+
+    def __init__(self, kind, label, color, box, score, angle, elev, t):
+        self.kind, self.label, self.color, self.box, self.score = kind, label, color, box, score
+        self.angle, self.elev, self.last = angle, elev, t
+        self.speed = 0.0
+        self.name = None
+        self.id = f'{kind}:{label}:{color}'
+
+    def bearing(self, heading_now, t=None):
+        return norm(self.angle - heading_now)
+
+    def words(self):
+        """'a blue sports ball' -> 'a blue ball'; 'blue' -> 'something blue'."""
+        if self.kind == 'color':
+            return f'something {self.color}'
+        what = {'sports ball': 'ball', 'cell phone': 'phone', 'dining table': 'table', 'tv': 'TV'}.get(self.label, self.label)
+        what = f'{self.color} {what}' if self.color else what
+        return ('an ' if what[0] in 'aeiou' else 'a ') + what
+
+    def info(self, heading=0.0):
+        return {'kind': self.kind, 'label': self.label, 'color': self.color, 'box': self.box,
+                'angle': round(norm(self.angle - heading), 1), 'elev': round(self.elev, 1)}
 
 
 class Perception:
@@ -161,6 +201,9 @@ class Perception:
         self.identify_fn = None      # fn(image_path) -> faces [{'box': [x,y,w,h] px, 'name', 'similarity'}], size
         self.listeners = []          # fn(result) after every picture
         self.last = None             # the last picture's result
+        self.things = []             # Thing: objects (not people) + colour patches in the last picture
+        self.want_colors = []        # colours the worker looks for (watch rules / track mode)
+        self.faces_always = False    # the worker looks for faces in every picture ("track faces")
         self.motion = None           # (t, angle, elev) where something moved
         self.fps = 0.0
         self.result_n = 0            # pictures analysed so far (to tell "no new picture yet" from "they are gone")
@@ -217,6 +260,10 @@ class Perception:
             threading.Thread(target=self._stderr, args=(self.proc,), daemon=True).start()
             self._rate_sent = False
             self.set_rate(self.hz)
+            if self.want_colors:
+                self._send({'cmd': 'colors', 'want': self.want_colors})
+            if self.faces_always:
+                self._send({'cmd': 'faces', 'always': True})
             for line in self.proc.stdout:
                 try:
                     msg = json.loads(line)
@@ -267,6 +314,19 @@ class Perception:
         self.hz = hz
         if changed or not getattr(self, '_rate_sent', False):
             self._rate_sent = self._send({'cmd': 'rate', 'hz': hz})
+
+    def set_colors(self, colors):
+        """Colours to look for in every picture (only when asked: it costs a little processor time)."""
+        colors = sorted(set(c for c in colors if c))[:6]
+        if colors != self.want_colors:
+            self.want_colors = colors
+            self._send({'cmd': 'colors', 'want': colors})
+
+    def set_faces_always(self, on):
+        on = bool(on)
+        if on != self.faces_always:
+            self.faces_always = on
+            self._send({'cmd': 'faces', 'always': on})
 
     def detect_files(self, paths, timeout=15.0):
         """Coral objects in photo files [[(label, score)], ...]; None if the worker can't (then the
@@ -334,6 +394,31 @@ class Perception:
             d['dist'] = round(max(0.2, min(8.0, dist)), 2)
         return dets
 
+    def _aim(self, box, head, t):
+        """(room angle, elevation) of the middle of a box in the picture taken at t."""
+        x, y, w, h = box
+        ax, ay = x + w / 2, y + h / 2
+        if self.mirror_x:
+            ax = 1.0 - ax
+        if self.mirror_y:
+            ay = 1.0 - ay
+        base = self.heading_at(t) if self.heading_at else 0.0
+        lvl = self.level() if self.level else 0.0
+        return norm(base + head['pan'] + (ax - 0.5) * self.hfov), (head['tilt'] - lvl) + (0.5 - ay) * self.vfov
+
+    def _things(self, res, head, t):
+        out = []
+        cols = res.get('ocolors') or []
+        for i, o in enumerate(res.get('objects') or []):
+            if o[0] == 'person' or len(o) < 6:
+                continue
+            a, e = self._aim(o[2:6], head, t)
+            out.append(Thing('object', o[0], cols[i] if i < len(cols) else None, o[2:6], o[1], a, e, t))
+        for c in res.get('colors') or []:
+            a, e = self._aim(c[1:5], head, t)
+            out.append(Thing('color', None, c[0], c[1:5], c[5], a, e, t))
+        return out
+
     def _on_result(self, res):
         t = float(res.get('t') or time.time())
         head = self.head_at(t) if self.head_at else {'pan': 0.0, 'tilt': 0.0}
@@ -372,6 +457,7 @@ class Perception:
             for tid in [k for k, tr in self.tracks.items()
                         if now - tr.last > FORGET_S and (self.result_n - tr.seen_n >= 3 or now - tr.last > 10)]:
                 del self.tracks[tid]
+            self.things = self._things(res, head, t)
             if res.get('motion'):
                 cx, cy, _ = res['motion']
                 cx, cy = (1 - cx) if self.mirror_x else cx, (1 - cy) if self.mirror_y else cy
@@ -471,7 +557,10 @@ class Perception:
                            for tr in self.people(max_age=1.0, confirmed=False)],
                 # other things the Coral sees in the latest picture (tv, chair, laptop, ...), for the dashboard boxes
                 'objects': [o for o in (self.last or {}).get('objects', []) if o[0] != 'person'][:10],
-                'objects_ago': round(time.time() - float((self.last or {}).get('t') or 0), 2) if self.last else None}
+                'objects_ago': round(time.time() - float((self.last or {}).get('t') or 0), 2) if self.last else None,
+                'ocolors': [c for o, c in zip((self.last or {}).get('objects', []), (self.last or {}).get('ocolors') or [])
+                            if o[0] != 'person'][:10],
+                'colors': (self.last or {}).get('colors') or [], 'want_colors': self.want_colors}
 
 
 def _iou(a, b):

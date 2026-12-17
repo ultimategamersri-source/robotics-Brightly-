@@ -296,6 +296,7 @@ _SCAN = None           # brightly_scan: servo look-around + the camera head (ser
 _PERCEPTION = None     # brightly_perception: people around the robot, many times a second
 _LIFE = None           # brightly_life: what it does by itself (looks at people, greets, follows)
 _PORTAL = None         # brightly_portal.Portal (camera, console)
+_WATCH = None          # brightly_watch.Watcher: "tell me if you see a blue thing" (session 12)
 _manual_t = 0.0        # when a person last drove it (console arrows, voice 'turn left')
 
 
@@ -1283,6 +1284,11 @@ def speak(text, force=False, lang=None):
     if not force and _STATE is not None and not _STATE.power:
         return None
     clean = re.sub(r'\[.*?\]', '', text).strip()
+    try:                                  # no emojis / markdown read out loud (KK: the chatbot's title emoji)
+        import brightly_lang
+        clean = brightly_lang.speakable(clean)
+    except Exception:
+        pass
     if not clean:
         return None
     if not _speech_started:
@@ -1778,6 +1784,13 @@ def build_system_prompt(user_message='', local=False, mode=None, who='visitor'):
             quiet = _SOCIAL.side_talk_rule() if _SOCIAL is not None and who == 'visitor' else ''
             if quiet:
                 parts.append(quiet)
+            try:                       # a school fact it doesn't know -> [SCHOOL] -> the school chatbot (KK: tokens)
+                import brightly_chatbot
+                rule = brightly_chatbot.get().ask_rule(who, user_message) if (_net is None or _net.online) else ''
+                if rule:
+                    parts.append(rule)
+            except ImportError:
+                pass
     parts.append(TAG_RULES)
     return '\n\n'.join(parts)
 
@@ -1886,6 +1899,16 @@ def _local_status(ok, detail=None, latency=None):
     _LOCAL_LLM.update({'provider': 'local', 'model': 'llama-server (offline)', 'state': 'ok' if ok else 'down',
                        'detail': detail, 'latency_s': None if latency is None else round(latency, 1),
                        ('last_ok_t' if ok else 'last_fail_t'): time.time()})
+
+
+def _cloud_ai_up():
+    """Gemini / NVIDIA can answer now (a key, and not every provider down)."""
+    if CLOUD_LLM is None:
+        return False
+    try:
+        return any(x.get('state') != 'down' for x in CLOUD_LLM.status())
+    except Exception:
+        return True
 
 
 def ask_llm(user_message, history, who='visitor'):
@@ -2452,6 +2475,8 @@ def _run_instruction(ser, user_input, source):
 
     # stop always works, even when switched off (also "ruko", "रुको", "nillu", "para"...)
     if words in _stop_words():
+        if _LIFE is not None:
+            _LIFE.track_stop('stop', quiet=True)
         execute_movement(ser, 'NORMAL', 'S', 0)
         speak("Stopped!", force=True); print("Emergency stop.")
         return "Stopped!"
@@ -2510,6 +2535,11 @@ def _run_instruction(ser, user_input, source):
         print(f"  [scan] {msg}")
         return _say(ser, user_input, msg)
 
+    # session 12: "tell me if you see a blue thing" / "stop reporting" / "track faces or balls" / "take a photo"
+    reply = _watch_command(text, source)
+    if reply:
+        return _say(ser, user_input, reply)
+
     # the life engine: "follow me", "stop following", "go back to your spot", "this is your spot", "stay here"...
     if _LIFE is not None and not sounds_like_story(text):
         import brightly_life
@@ -2560,15 +2590,16 @@ def _run_instruction(ser, user_input, source):
         print(f"  ({time.time()-t0:.3f}s)  <- instant")
         return reply
 
-    # The school's own chatbot answers customers' questions (Dashboard switch). Questions about the robot or the
-    # room stay with Brightly's AI, and so does everything when the chatbot is slow, down or has no answer.
+    # The school's own chatbot (Dashboard switch). Normally (when = 'unknown') it is asked only after Brightly's own
+    # AI answered [SCHOOL] (below). With when = 'school', school questions go straight to it here. Commands and
+    # questions about the robot or the room never go to it.
     beeped = False
     try:
         import brightly_chatbot
         global _turn_via
         bot = brightly_chatbot.get()
         who = _who(source)
-        if (_net is None or _net.online) and bot.wanted(who, text):
+        if (_net is None or _net.online) and bot.wanted(who, text, no_ai=not _cloud_ai_up()):
             print("ROVER-1: ... (asking the school chatbot)", end='\r', flush=True)
             thinking_sound()
             beeped = True
@@ -2593,6 +2624,22 @@ def _run_instruction(ser, user_input, source):
     if '[QUIET]' in llm_reply.upper():
         print("  [social] people are talking to each other: keeping quiet")
         return 
+    if '[SCHOOL]' in llm_reply.upper():
+        # Brightly's AI doesn't know this school fact: now (and only now) ask the school chatbot
+        answer = None
+        try:
+            import brightly_chatbot
+            bot = brightly_chatbot.get()
+            if bot.usable(_who(source)) and (_net is None or _net.online):
+                print("ROVER-1: ... (Brightly doesn't know: asking the school chatbot)", end='\r', flush=True)
+                answer, _raw = bot.ask(text, _who(source))
+        except ImportError:
+            pass
+        if answer:
+            _turn_via = 'school chatbot'
+            print(f"  ({time.time()-t0:.1f}s, school chatbot)")
+            return _say(ser, user_input, answer)
+        llm_reply = "I'm afraid I don't have that information. The school office will know. [CMD:NORMAL:S:0]"
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
         llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
@@ -2605,6 +2652,196 @@ def _run_instruction(ser, user_input, source):
         if not ok:
             speak(msg)
     return clean or llm_reply
+
+
+# ---- session 12: watch for things, track mode, photos (brightly_watch.py) ----
+_ME_WORDS = re.compile(r"^(?:me|us|myself|ourselves|my face|our faces|me and \w+|us together|a selfie)\b", re.I)
+
+
+def _watch_command(text, source):
+    """What KK asked in session 12. Returns what to say, or None (not one of these)."""
+    try:
+        import brightly_watch
+    except ImportError:
+        return None
+    names = []
+    try:
+        names = _PEOPLE.names() if _PEOPLE is not None else []
+    except Exception:
+        pass
+    pc = brightly_watch.parse_command(text, names)
+    if not pc:
+        return None
+    kind, data = pc
+    who = _who(source)
+    coral = bool(((_PERCEPTION.hello or {}) if _PERCEPTION is not None else {}).get('coral'))
+    can_do = ("I can watch for people, faces, people I know by name, colours, and things like a ball, a bag, a bottle, "
+              "a cup, a phone, a chair or a dog.")
+    if kind in ('watch', 'unwatch', 'list') and _WATCH is None:
+        return "I'm afraid I can't watch for things: my camera isn't running."
+    if kind == 'watch':
+        try:
+            rule, new = _WATCH.add(data, by=who, source=source)
+        except ValueError as e:
+            return str(e)
+        _update_watch_needs()
+        print(f"  [watch] {'new' if new else 'again'}: {rule['what']} (reports to the {'customer, out loud' if who == 'visitor' else 'console'})")
+        note = ''
+        if data.get('label') and not coral:
+            note = " But my Coral stick isn't working, so for now I can only see faces, people and colours."
+        return (f"Very well. From now on I shall tell you whenever I see {rule['what']}, until you say stop "
+                f"reporting.{note}")
+    if kind == 'bad_watch':
+        return f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
+    if kind == 'unwatch':
+        gone = _WATCH.remove(data)
+        _update_watch_needs()
+        if not gone:
+            return "I wasn't watching for that." if data else "I wasn't reporting anything."
+        print(f"  [watch] stopped: {', '.join(r['what'] for r in gone)}")
+        return f"Understood. I shall not report {' or '.join(r['what'] for r in gone)} any more."
+    if kind == 'list':
+        rules = _WATCH.status()['rules']
+        if not rules:
+            return "I'm not watching for anything special at the moment."
+        return "I am watching for " + ', '.join(r['what'] for r in rules) + ". Say stop reporting to end it."
+    if kind in ('track', 'bad_track', 'untrack') and _LIFE is None:
+        return "I'm afraid I can't track things: my camera head isn't running."
+    if kind == 'track':
+        words = _LIFE.track_start(data, by=who)
+        _update_watch_needs()
+        if any(sp.get('label') for sp in data) and not coral:
+            return (f"I shall look for {words}. But my Coral stick isn't working, so I can only find faces and "
+                    f"colours just now. Say stop tracking when you are done.")
+        return f"Tracking {words}. I shall keep my eyes on the first one I find. Say stop tracking when you are done."
+    if kind == 'bad_track':
+        return f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
+    if kind == 'untrack':
+        if _LIFE.track_stop('asked'):
+            _update_watch_needs()
+            return "Very well. I have stopped tracking."
+        return "I wasn't tracking anything."
+    if kind == 'photo':
+        return _take_photo(data, who, source)
+    return None
+
+
+def _scene_words():
+    """'Raj, someone else; a laptop, a red cup' from what the camera sees now (photo captions)."""
+    bits, things = [], []
+    try:
+        people = _PERCEPTION.people() if _PERCEPTION is not None else []
+        names = [p.name for p in people if p.name]
+        others = len(people) - len(names)
+        if names:
+            bits.append(', '.join(names))
+        if others:
+            bits.append(f"{others} {'person' if others == 1 else 'people'}" if not names else
+                        f"{others} other {'person' if others == 1 else 'people'}")
+        now = time.time()
+        for th in (_PERCEPTION.things if _PERCEPTION is not None else []):
+            if th.kind == 'object' and now - th.last < 2 and th.words() not in things:
+                things.append(th.words())
+    except Exception:
+        pass
+    return ' and '.join(bits) + ('; ' if bits and things else '') + ', '.join(things[:5])
+
+
+def _take_photo(of='', who='operator', source='console', quiet=False):
+    """"Take a photo (of me / of that)": the head keeps still (on their face for "me"; on the tracked thing while
+    tracking), "Say cheese!", then the camera picture goes into the Gallery (console > Gallery)."""
+    import brightly_watch
+    cam = getattr(_PORTAL, 'camera', None)
+    if cam is None:
+        return "I'm afraid my camera isn't running, so I can't take a photo."
+    me = bool(_ME_WORDS.match(of or ''))
+    tracking = _LIFE is not None and _LIFE.track is not None
+    held = False
+    if _LIFE is not None and not tracking:
+        _LIFE.hold('taking a photo', 8)          # no glances or hellos; with "me" it centres their face
+        held = True
+    if not quiet:
+        speak("Say cheese!" if me else "Hold still, please. Taking a photo.")
+        _wait_quiet(5)
+    time.sleep(0.8 if me else 0.3)
+    try:
+        jpeg = cam.wait_fresh_frame(5)
+        scene = _scene_words()
+        what = '' if (me or (of or '').lower() in ('', 'that', 'this', 'it', 'there', 'here')) else of
+        caption = ' · '.join(x for x in (what, scene) if x) or 'photo'
+        entry = brightly_watch.get_gallery().save(jpeg, caption=caption, by=who)
+    except Exception as e:
+        print(f"  [photo] failed: {e}")
+        return "Oh dear, my camera didn't give me a picture. Please try again."
+    finally:
+        if held:
+            _LIFE.release()
+    print(f"  [photo] saved {entry['file']}: {entry['caption']}")
+    if _STATE is not None:
+        _STATE.alert(f"New photo in the Gallery: {entry['caption']}", 'photo', photo=entry['id'])
+    return "Done! I have saved the photo in my gallery."
+
+
+def _watch_report(rule, text, photo):
+    """A watch rule saw its thing: tell the person who asked, the way they asked."""
+    print(f"  [watch] {text}")
+    if _STATE is not None:
+        _STATE.alert(text, 'watch', photo=photo['id'] if photo else None)
+    if rule.get('by') == 'visitor':
+        speak(text)
+        print(f"ROVER-1: {text}")
+
+
+def _update_watch_needs():
+    """Colours the perception worker looks for and face search in every picture: only while something needs it."""
+    if _PERCEPTION is None:
+        return
+    import brightly_watch
+    colors = set(_WATCH.colors_needed() if _WATCH is not None else [])
+    faces = bool(_WATCH is not None and _WATCH.needs_faces())
+    if _LIFE is not None and _LIFE.track is not None:
+        colors |= set(_LIFE.track_colors())
+        tk = _LIFE.track
+        faces = faces or any(sp.get('face') or sp.get('name') for sp in ([tk['locked']] if tk['locked'] else tk['specs']))
+    _PERCEPTION.set_colors(sorted(colors))
+    _PERCEPTION.set_faces_always(faces)
+
+
+def _start_watch():
+    """Watch rules keep the camera + perception running (even with Alive off) while there is something to watch."""
+    global _WATCH
+    if _PERCEPTION is None or _PORTAL is None:
+        print("  Watch / photos: off (needs the camera and the life engine)")
+        return
+    try:
+        import brightly_watch
+        w = brightly_watch.get_watcher()
+        w.grab = lambda: getattr(_PORTAL.camera, 'frame', None)
+        w.heading = lambda: _LIFE._heading() if _LIFE is not None else 0.0
+        w.power = lambda: _STATE.power if _STATE is not None else True
+        w.report = _watch_report
+        _PERCEPTION.listeners.append(lambda res: w.check(_PERCEPTION.people(), list(_PERCEPTION.things)))
+        _WATCH = w
+
+        def keep():
+            while True:
+                time.sleep(1.0)
+                try:
+                    _update_watch_needs()
+                    on = _STATE is None or _STATE.power
+                    if w.rules and on and _PERCEPTION is not None:
+                        if not _PERCEPTION.wanted:
+                            _PERCEPTION.start()
+                        if _LIFE is None or _LIFE.state == 'off':
+                            _PERCEPTION.set_rate(2)          # Alive is off: a few pictures a second are enough
+                        _camera_want(4, True)
+                except Exception as e:
+                    print(f"  [watch] {e}")
+        threading.Thread(target=keep, daemon=True, name='watch').start()
+        rules = w.status()['rules']
+        print(f"  Watch / photos: ready" + (f" (watching for {', '.join(r['what'] for r in rules)})" if rules else ''))
+    except Exception as e:
+        print(f"  Watch / photos: off ({type(e).__name__}: {e})")
 
 
 # ---- reactions to the portal's switches, guiding events and crisis scanning ----
@@ -2752,7 +2989,7 @@ def _on_state_change(changes, source):
         print(f"\n  [state] voice: {changes['voice_engine']}")
     if 'voice_model' in changes:
         apply_voice_model(changes['voice_model'])
-    if 'robot_mic' in changes or 'robot_mic_device' in changes:
+    if 'robot_mic' in changes or 'robot_mic_device' in changes or 'robot_mic_threshold' in changes:
         apply_robot_mic()
 
 
@@ -2780,15 +3017,23 @@ def apply_robot_mic():
     if _ears is not None:
         _ears.stop()
         _ears = None
+    if _PORTAL is not None:
+        _PORTAL.ears = None
     if want == 'off':
         return
     try:
         import brightly_ears
         src = 'udp' if want == 'esp32' else 'usb'
-        device = _STATE.s.get('robot_mic_device', 'default')
+        device = _STATE.s.get('robot_mic_device', 'auto')
         _ears = brightly_ears.Ears(src, lambda text: handle_instruction(_SER, text, 'robot mic'),
-                                   is_busy=_robot_is_talking, device=device).start()
-        print(f"  [ears] robot microphone: {want}" + (f" ({device})" if src == 'usb' else ''))
+                                   is_busy=_robot_is_talking, device=device,
+                                   answer_all=lambda: bool(_STATE.s.get('robot_mic_answer_all', True)),
+                                   threshold=int(_STATE.s.get('robot_mic_threshold', 0) or 0)).start()
+        if _PORTAL is not None:
+            _PORTAL.ears = _ears                 # the console shows what it hears (Settings > Robot's own microphone)
+        used = brightly_ears.resolve_device(device) if src == 'usb' else ''
+        print(f"  [ears] robot microphone: {want}" + (f" ({used})" if src == 'usb' else '')
+              + ("; answers everything it hears" if _STATE.s.get('robot_mic_answer_all', True) else '; only "Rover, ..."'))
     except Exception as e:
         print(f"  [ears] could not start the robot microphone: {e}")
 
@@ -2888,6 +3133,44 @@ def _life_action(action, data=None):
     if action == 'crisis_decide':                    # console Crisis card: how to proceed
         return _LIFE.crisis_decide(str((data or {}).get('decision', '')), by='operator')
     return False, f'unknown action {action}'
+
+
+def _gallery_action(action, data=None):
+    """Console > Gallery: take a photo now, watch rules (add / remove), track mode (start / stop)."""
+    data = data or {}
+    if action == 'take':
+        msg = _take_photo(str(data.get('of') or ''), 'operator', 'console', quiet=True)
+        return msg.startswith('Done'), msg
+    if action == 'watch_add':
+        words = ' '.join(str(data.get('text') or '').split())[:80]
+        if not words:
+            return False, 'type what to watch for, e.g. a blue thing'
+        msg = _watch_command(f"tell me if you see {words}", 'console')
+        return bool(msg) and msg.startswith('Very well'), msg or 'not understood'
+    if action == 'watch_remove':
+        if _WATCH is None:
+            return False, 'watching is not running'
+        rule = _WATCH.remove_id(str(data.get('id') or ''))
+        if rule is None:
+            return False, 'no such rule'
+        _update_watch_needs()
+        return True, f"No more reports of {rule['what']}."
+    if action == 'track':
+        msg = _watch_command(f"track {' '.join(str(data.get('text') or 'faces').split())[:60]}", 'console')
+        return bool(msg) and not msg.startswith("I'm sorry"), msg or 'not understood'
+    if action == 'track_stop':
+        ok = _LIFE is not None and _LIFE.track_stop('console')
+        _update_watch_needs()
+        return True, 'Stopped tracking.' if ok else 'It was not tracking.'
+    return False, f'unknown action {action}'
+
+
+def _gallery_status():
+    import brightly_watch
+    return {'photos': brightly_watch.get_gallery().list(),
+            'watch': _WATCH.status() if _WATCH is not None else {'rules': [], 'log': [], 'off': True},
+            'track': (_LIFE.status().get('track') if _LIFE is not None else None),
+            'coral': bool(((_PERCEPTION.hello or {}) if _PERCEPTION is not None else {}).get('coral'))}
 
 
 _SENSORS = None
@@ -3269,6 +3552,8 @@ def main():
                        'note_said': note_said, 'help': help_status, 'help_action': help_action,
                        'life': lambda: _LIFE.status() if _LIFE is not None else None,
                        'life_action': _life_action,
+                       'gallery_action': _gallery_action,
+                       'gallery': _gallery_status,
                        'crisis': lambda: _LIFE.crisis_status() if _LIFE is not None else None,
                        'local_llm': lambda: dict(_LOCAL_LLM) or None,
                        'llm_url': LLM_URL})
@@ -3330,6 +3615,7 @@ def main():
     except Exception as e:
         print(f"  Look-around scan: off ({e})")
     _start_life(ser)
+    _start_watch()
     _start_social()
 
     print("\nROVER-1 ready.")

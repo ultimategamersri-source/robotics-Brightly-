@@ -1,0 +1,51 @@
+// Session 12 console checks (run after session12.py, so there are photos): the Gallery tab, the watch list,
+// tracking, the robot mic card, the school chatbot "when" choice, "Only real faces".
+//   cd /tmp/brightly_fake && node ~/robotics-Brightly-/tools/dev/session12.js
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ httpCredentials: { username: 'op', password: 'pw' }, viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1 });
+  const p = await ctx.newPage(); const errs = [], fails = [];
+  p.on('pageerror', (e) => errs.push('PAGEERROR ' + e.message));
+  p.on('console', (m) => { if (m.type() === 'error' && !/40[49]/.test(m.text())) errs.push('CONSOLE ' + m.text()); });
+  p.on('dialog', (d) => d.accept());
+  const check = (name, ok, extra = '') => { console.log((ok ? 'ok   ' : 'FAIL ') + name + (extra ? ' | ' + extra : '')); if (!ok) fails.push(name); };
+  const U = 'http://localhost:8830/';
+  await p.goto(U + '#gallery'); await p.waitForTimeout(2500);
+  check('Gallery tab in the menu', await p.isVisible('.crumbs a[data-nav="gallery"]'));
+  check('Gallery page title', (await p.textContent('#pagetitle')) === 'Gallery');
+  const n0 = await p.locator('#galgrid figure').count();
+  check('photos shown', n0 > 0, String(n0));
+  await p.click('#galtake'); await p.waitForTimeout(2500);
+  const n1 = await p.locator('#galgrid figure').count();
+  check('"Take a photo now" adds one', n1 === n0 + 1, `${n0} -> ${n1}`);
+  const img = await p.locator('#galgrid figure img').first().evaluate((i) => i.naturalWidth);
+  check('the photo loads', img > 0, String(img));
+  await p.fill('#watchadd', 'a green thing'); await p.click('#watchaddbtn'); await p.waitForTimeout(1200);
+  check('watch list shows the new rule', (await p.textContent('#watchlist')).includes('something green'), (await p.textContent('#watchlist')).slice(0, 80));
+  await p.screenshot({ path: 's12_gallery.png', fullPage: true });
+  await p.locator('#watchlist li', { hasText: 'something green' }).locator('[data-unwatch]').click(); await p.waitForTimeout(1200);
+  check('Stop reporting removes it', !(await p.textContent('#watchlist')).includes('something green'));
+  await p.fill('#trackwhat', 'faces'); await p.click('#trackbtn'); await p.waitForTimeout(1500);
+  check('Track: status shows tracking', (await p.textContent('#trackstate')).startsWith('Tracking'), await p.textContent('#trackstate'));
+  await p.click('#trackstop'); await p.waitForTimeout(1500);
+  check('Stop tracking', (await p.textContent('#trackstate')).startsWith('Not tracking'), await p.textContent('#trackstate'));
+  await p.locator('#galgrid figure [data-gact="del"]').first().click(); await p.waitForTimeout(1500);
+  check('Delete a photo', (await p.locator('#galgrid figure').count()) === n1 - 1);
+  await p.goto(U + '#settings'); await p.waitForTimeout(3500);
+  check('Settings: robot mic "Answer everything it hears"', await p.isVisible('#rmicall'));
+  check('Settings: robot mic status box', (await p.textContent('#micstatus')).length > 5, (await p.textContent('#micstatus')).slice(0, 100));
+  check('Settings: chatbot "when" choice', (await p.inputValue('#bot-when')) === 'unknown');
+  check('Settings: "Only real faces" ticked', await p.isChecked('#lf-face_only'));
+  check('Settings: face watching 15 s', (await p.inputValue('#lf-interest_s')) === '15');
+  await p.locator('#micstatus').scrollIntoViewIfNeeded();
+  await p.screenshot({ path: 's12_mic.png' });
+  await p.setViewportSize({ width: 375, height: 800 });
+  await p.goto(U + '#gallery'); await p.waitForTimeout(2000);
+  const over = await p.evaluate(() => document.documentElement.scrollWidth);
+  check('phone: Gallery fits the width', over <= 375, String(over));
+  await p.screenshot({ path: 's12_phone.png', fullPage: false });
+  console.log('ERRORS:', errs.join(' | ') || 'none');
+  console.log('\nFAILED:', fails.join(', ') || 'none');
+  await b.close();
+})();

@@ -16,6 +16,7 @@ Run it to test:  python3 brightly_lang.py "आप कैसे हैं?"
 import glob
 import os
 import re
+import unicodedata
 
 NAMES = {   # code: (English name, own name, eSpeak voice)
     'en': ('English', 'English', 'en-us'), 'hi': ('Hindi', 'हिन्दी', 'hi'), 'ta': ('Tamil', 'தமிழ்', 'ta'),
@@ -193,6 +194,54 @@ STOP_WORDS = {'RUKO', 'RUKIYE', 'RUK', 'RUK JAO', 'BAS', 'THAMBO', 'NILLU', 'NIL
               'NILLISU', 'PARA', 'ALTO', 'ARRETE', 'ARRÊTE', 'HALT STOP', 'STOPP', 'FERMA',
               'रुको', 'रुकिए', 'बस', 'நில்லு', 'நிறுத்து', 'ఆగు', 'ఆపు', 'നിൽക്കൂ', 'ನಿಲ್ಲಿಸು', 'থামো'}
 
+
+
+# ---------- text that a voice can say (KK: "it speaks the chatbot's title emoji") ----------
+_SKIP_CHARS = set(range(0xFE00, 0xFE10)) | set(range(0x1F3FB, 0x1F400)) | set(range(0xE0020, 0xE0080)) | {0x200D, 0x20E3}
+
+
+def speakable(text):
+    """Remove what a voice must not read out: emojis and other pictures (any language's letters stay), markdown
+    marks (** # ` _ ~ >), bullet points, :emoji_names: and web links. '25°C' -> '25 degrees Celsius'."""
+    t = str(text or '')
+    t = re.sub(r'\[([^\]]+)\]\((?:https?://)?[^)]+\)', r'\1', t)            # [label](link) -> label
+    t = re.sub(r'https?://\S+|www\.\S+', 'the website', t)
+    t = re.sub(r'(?<!\w):[a-z0-9_+-]{2,30}:(?!\w)', ' ', t)                     # :books: shortcodes
+    t = re.sub(r'(\d)\s*°\s*C\b', r'\1 degrees Celsius', t)
+    t = re.sub(r'(\d)\s*°\s*F\b', r'\1 degrees Fahrenheit', t)
+    t = re.sub(r'(\d)\s*°', r'\1 degrees', t)
+    out = []
+    for ch in t:
+        cp = ord(ch)
+        if cp in _SKIP_CHARS:
+            continue
+        cat = unicodedata.category(ch)
+        if cat in ('So', 'Co', 'Cs') or (cat == 'Sk' and cp > 0x2000):
+            out.append(' ')
+            continue
+        out.append(ch)
+    t = ''.join(out)
+    t = re.sub(r'(?m)^\s*(?:[-•▪●◦‣*+]|\d+[.)])\s+', '', t)                      # bullet / numbered lines
+    t = re.sub(r'[*_`#~|>]+', ' ', t)                                             # **bold**, # headings, tables
+    t = re.sub(r'[ \t]{2,}', ' ', t)
+    t = re.sub(r' +([,.!?;:])', r'\1', t)
+    return t.strip()
+
+
+def drop_title(text):
+    """The chatbot starts many answers with a title line ('📚 **Library Hours**'): not something to say aloud.
+    Dropped only when it looks like a title (a heading, all bold, starts with an emoji, or ends with ':') and more
+    text follows."""
+    lines = [ln for ln in str(text or '').splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return str(text or '')
+    first = lines[0].strip()
+    words = len(re.findall(r'\w+', first))
+    emoji_first = bool(first) and unicodedata.category(first[0]) in ('So', 'Sk')
+    if words <= 8 and (first.startswith('#') or re.fullmatch(r'\W*\*\*[^*]+\*\*\W*', first) or emoji_first
+                       or first.endswith(':')):
+        return '\n'.join(lines[1:])
+    return str(text or '')
 
 if __name__ == '__main__':
     import sys

@@ -212,4 +212,17 @@ Testing everything from fresh: go through the groups in order. Session 11's new 
 | 121 | **Rear guard** | Rear sonar fitted: hand 10 cm behind it, press Back (wheels lifted) | It refuses (BLOCKED backward: rear …cm); without the hand it reverses. | ☐ yes ☐ no | |
 | 122 | **Battery voltage** | Data → Battery vs a multimeter on the battery (robot standing still) | Within 0.2 V (else change Divider under Alarm levels). | ☐ yes ☐ no | |
 
-122 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.
+## 17. Session 12: microphone, photos, watching, tracking, chatbot
+
+| # | Test | How | Expected | Works? | Notes |
+|---|---|---|---|---|---|
+| 123 | **USB mic answers** | Settings → Robot's own microphone → USB microphone (device auto). Stand 1 m away and say "what is your name?" (no "Rover" needed) | The card shows the mic's name, the loudness bar moves when you talk, Last heard shows your words and Brightly answers. If not: the card says why (copy that line), and in PuTTY: python3 ~/brightly_ears.py mics, then python3 ~/brightly_ears.py level | ☐ yes ☐ no | |
+| 124 | **Take a photo** | Say or type "take a photo of me", stand in front of the camera | "Say cheese!", then "Done! I have saved the photo in my gallery." Console → Gallery shows it; open, download, delete work | ☐ yes ☐ no | |
+| 125 | **Report a blue thing** | Say "report me if you see a blue thing", then hold a blue book in front of the camera, take it away for 10 s, show it again | Each time it appears: a message at the top of the console (with a photo in the Gallery); asked by voice it also says "I can see something blue…". Not again and again while it stays in view. Note any false reports (clothes, posters) | ☐ yes ☐ no | |
+| 126 | **Stop reporting** | Say "stop reporting", show the blue thing again | "I shall not report something blue any more"; no more reports, also after a restart | ☐ yes ☐ no | |
+| 127 | **Track faces** | Switch Alive off, say "track faces or balls", walk slowly left and right in front of it, then "stop tracking" | The head searches, finds your face, follows it (only faces from then on); "stop tracking" ends it | ☐ yes ☐ no | |
+| 128 | **15 s face watching, only real faces** | Alive on. Walk up, get the hello, then stand still without talking | It keeps looking at you about 15 s, then watches the room. A poster or someone's back does not get a hello | ☐ yes ☐ no | |
+| 129 | **Chatbot only when needed** | On the tablet ask "hello, how are you?", then a school question it can't know ("what are the library hours?") | Logs: the hello answered by Brightly alone; the school question shows [SCHOOL] → school chatbot. No emoji or title words spoken | ☐ yes ☐ no | |
+| 130 | **DHT22 (or DHT11) on D26** | Upload sketch v4.4, plug the DHT22 into D26, type ? in the Serial Monitor | READY … v4.4; the sensors list has dht22, (a DHT11 shows dht11,); Data tab shows temperature + humidity | ☐ yes ☐ no | |
+
+130 tests. Generated from `brightly_static/checks.json` by `tools/make_test_sheet.py`.

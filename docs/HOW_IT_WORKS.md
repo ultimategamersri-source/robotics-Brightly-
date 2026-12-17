@@ -273,6 +273,33 @@ KK's own chatbot service (the msss-backend on Cloud Run, not changed by Brightly
 `POST /ask {question, session_id}`. The address is saved once (Dashboard → School chatbot); the switch only turns it on
 or off. Questions about the robot, the room, moving, people or emergencies stay with Brightly's AI (`_ROBOT_TOPIC`), and
 so does everything when the chatbot is slow (10 s), down, switched off in its own dashboard, or says it doesn't know.
+**Session 12 (KK: "it uses the chatbot for every command, double tokens"):** Brightly's own AI answers first. Its prompt
+says: a school fact you can't know (fees, timetable, library hours…) → answer only `[SCHOOL]`. Only then the chatbot is
+asked. Commands ("turn left", "take a photo") never go to it. Without the cloud AI the chatbot goes first (the small
+offline brain can't say `[SCHOOL]`). Settings card: "only when Brightly doesn't know" (default) or "first, for every
+school question". Its answers lose their emoji title line before they are spoken (`brightly_lang.speakable`: no
+emoji, markdown or links are ever spoken).
+
+### Watching for things, tracking, photos (session 12, `brightly_watch.py`)
+* **"Report me if you see a blue thing"** = a *watch rule* (kept in `~/brightly_data/watch.json` until "stop
+  reporting"). After every camera picture the rules are checked: seen in 2 pictures in a row → one report (a console
+  alert + a photo with a yellow box in the Gallery; asked by voice → also said out loud). It must be gone 6 s before the
+  next sighting counts, and one rule reports at most every 20 s. Colours come from the picture's HSV colours (biggest
+  patch of that colour, at least 1.2 % of the picture; skin-like reds never inside a face); things (ball, cup, bag…)
+  from the Coral's object classes, each with its main colour.
+* **"Track faces or balls"**: the head sweeps left-right at 3 heights until it sees one of them, then follows only that
+  kind of thing (the proportional head control of §5, faster), holds 10 s when it is lost, sweeps again. Also with
+  Alive off. "Stop tracking" / "stop" ends it.
+* **"Take a photo (of me / of that)"**: the head holds still, "Say cheese!", the next fresh camera picture goes into the
+  Gallery with a caption of what it sees. Console → **Gallery**.
+* **Only real faces** (Settings → Behaviour, on): it starts looking at / greeting someone only after their face was
+  found in 2 pictures (not a body, a poster or movement); then it stays with them also from behind. It keeps looking at
+  a person for **15 s** after the hello (was 5 s).
+
+### The robot's own USB microphone (session 12, `brightly_ears.py`)
+It finds the USB mic itself (`/proc/asound`: the first USB card that can record) and learns the room's background
+noise: speech starts at 3.5 × the quiet level (180-4000), so a quiet mini mic works. By default it answers everything it
+hears (like the tablet). Settings → Robot's own microphone shows the live loudness and why a sentence was ignored.
 
 ### Languages (`brightly_lang.py`)
 Hearing: with a multilingual whisper model (`ggml-base.bin`) whisper finds the language itself (`-l auto`). Answering:
@@ -297,7 +324,7 @@ voice for that language if one is in `~/piper/piper`, otherwise eSpeak. Stop wor
 * **Advice like a person** (`ADVICE_RULES` in rover_brain): acknowledge the feeling, one concrete suggestion, offer a
   staff member; never "as a robot…".
 
-### The new sensors (sketch v4.2, `brightly_sensors.py`)
+### The new sensors (sketch v4.2, `brightly_sensors.py`; v4.4: DHT11 or DHT22)
 The Mega sends `E temp=… hum=… gas=… batmv=… ax= ay= az= bump=… encl= encr=` once a second (only the sensors it found),
 and the `D` line has a 4th distance (rear). The Pi turns that into battery V and %, tilt in degrees, wheel speed, keeps
 15 minutes at 1 s and 24 hours at 10 s in memory, and a CSV per day in `~/brightly_data/sensors` (30 days). Alerts
@@ -308,14 +335,14 @@ need the value several times in a row (no false alarm from one bad reading). Con
 ## 8. Testing without the robot (how I tested all of this)
 
 * **Firmware on the PC:** `tools/dev/firmware_test/run.sh` compiles the real `rover_motor.ino` with a fake
-  Arduino (fake clock, serial, servos, echoes) and checks 72 rules (session 11): tilt never below the mark, a lost `;` can't
+  Arduino (fake clock, serial, servos, echoes) and checks 89 rules (session 12): tilt never below the mark, a lost `;` can't
   swallow `S`, the watchdog stops `M`, the new sensor pins…
 * **The fake robot** (`tools/dev/run_fake_robot.sh`): the real `rover_brain.py` with a fake Arduino, camera,
   voice, whisper and AI. `smoke.js` and `scenarios.js` click through the console in a real browser.
 * **The fake world** (`tools/dev/fake_world.py` + `life_scenarios.py`): a person (a face photo) stands
   somewhere around the robot; each camera picture is drawn from where the head and body point. The real face
-  detector, life engine and wheel commands run in a loop with it, like on the robot: 34 checks (greets,
-  looks at them, waits 5 s, follows, turns its body, stops, goes back, crisis, power off).
+  detector, life engine and wheel commands run in a loop with it, like on the robot: 50+ checks (greets,
+  looks at them, waits, follows, turns its body, stops, goes back, crisis, power off).
 * Everything above ran with fakes. **On the real robot, things will need tuning** (camera angle, speeds,
   distances): the settings are in the console so you don't have to edit code.
 
@@ -325,6 +352,9 @@ need the value several times in a row (no false alarm from one bad reading). Con
 |---|---|
 | what it says when it greets / in crisis | `GREET_STRANGER`, `GREET_KNOWN`, `CRISIS_LINES` at the top of `brightly_life.py` |
 | how long it waits for interest, follow distance, speed | console → Settings → Behaviour (no code) |
+| which colours it knows, how big a colour patch must be | `HUES`, `COLOR_MIN_SHARE`, `SAT_MIN` in `perception_worker.py` |
+| which things it can watch for (names → Coral labels) | `OBJECTS` in `brightly_watch.py` |
+| how often a watch rule may report | `REPORT_GAP_S`, `GONE_S` in `brightly_watch.py` |
 | how far the head may turn / the mark | console → Settings → Camera servos (the Arduino keeps the limits) |
 | how smooth the head follows | `0.7` in `_look_at()` (smaller = smoother, slower) |
 | how eagerly it drives toward someone | `60.0` (speed) and `0.6` (turning) in `_follow()` |

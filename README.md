@@ -12,6 +12,10 @@ and crisis (assists people, with a human support portal).
 ```bash
 cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
+**Until session 12 is merged into `main`**, update from its branch instead (it has everything in `main` too):
+```bash
+cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
+```
 
 All commands (start, update, upload the Arduino code, checks): [docs/STARTUP_PROCEDURE.md](docs/STARTUP_PROCEDURE.md).
 
@@ -26,6 +30,16 @@ bash ~/robotics-Brightly-/tools/pi/get_face_models.sh
 ```bash
 sudo apt install -y python3-gpiozero python3-lgpio espeak-ng
 ```
+
+## What's new (session 12)
+
+* **USB microphone:** finds the mic by itself, learns the room's noise (a quiet mini mic works), answers everything it
+  hears; Settings → Robot's own microphone shows the loudness and why something was ignored.
+* **School chatbot only when Brightly doesn't know** (fewer calls, KK's tokens); no emojis or titles are spoken.
+* **Watching people:** 15 s after the hello, and only real faces (not a body or a poster).
+* **"Report me if you see a blue thing"** until "stop reporting"; **"track faces or balls"**; **"take a photo"** →
+  the new **Gallery** tab (photos, what it watches for, tracking).
+* **Sketch v4.4:** the DHT11 also works on D26. Parts guide §13: where every new part goes.
 
 ## What's new (session 11)
 

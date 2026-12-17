@@ -32,6 +32,16 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
                 _t.sleep(min(timeout, 2))
                 raise P.ProviderError(P.NETWORK, 'network error: timed out')
             text = f"Certainly, this is {who} speaking. [CMD:NORMAL:S:0]"
+            import json as _j, re as _re                  # session 12: a school fact it can't know -> [SCHOOL]
+            last = ''
+            try:
+                last = body['contents'][-1]['parts'][0]['text'] if who == 'gemini' else body['messages'][-1]['content']
+            except Exception:
+                pass
+            if '[SCHOOL]' in _j.dumps(body) and _re.search(r'library|fees?\b|admission|timetable|uniform', last, _re.I):
+                text = "[SCHOOL]"
+            with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
+                f.write(f"  asked: {last[-80:]!r} -> {text[:30]!r}\n")
             if who == 'gemini':
                 return P.HttpResponse(200, {}, {"candidates": [{"content": {"parts": [{"text": text}]}}]})
             return P.HttpResponse(200, {}, {"choices": [{"message": {"content": text}}]})
