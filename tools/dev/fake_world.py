@@ -57,12 +57,18 @@ def write_atomic(path, data, binary=False):
 
 rx = ry = rh = 0.0                    # robot: metres, heading degrees (0 = where it started, + = right)
 px, py = 0.0, 2.0                     # person (world): starts 2 m in front
-bg = Image.new('RGB', (640, 480), (70, 80, 95))
-d = ImageDraw.Draw(bg)
+# the room all around: a 360° strip (x = degrees right of the start, y = degrees up), so the picture moves when
+# the head or the body turns, like a real room (the Camera check measures that)
+PXD = FOCAL * math.radians(1)          # picture pixels per degree near the middle
+PANO_W, PANO_UP = int(360 * PXD), 70   # degrees of room above / below straight ahead in the strip
+pano = Image.new('RGB', (PANO_W + 700, int(2 * PANO_UP * PXD)), (70, 80, 95))
+d = ImageDraw.Draw(pano)
 random.seed(3)
-for _ in range(40):                   # some furniture-ish shapes so the picture isn't flat
-    x, y = random.randint(0, 600), random.randint(260, 460)
+for _ in range(700):                  # furniture-ish shapes so the picture isn't flat
+    x, y = random.randint(0, PANO_W), random.randint(0, pano.size[1])
     d.rectangle([x, y, x + random.randint(20, 90), y + random.randint(10, 40)], fill=(90 + random.randint(0, 60),) * 3)
+pano.paste(pano.crop((0, 0, 700, pano.size[1])), (PANO_W, 0))     # wrap around
+MIRROR = os.environ.get('FAKE_CAM_MIRROR', '')                       # 'x' / 'xy': a mirrored / upside-down camera
 open(os.path.join(W, 'camsrc'), 'w').write(os.path.join(W, 'world.jpg'))
 last = time.time()
 while True:
@@ -97,7 +103,10 @@ while True:
     tilt = float(sv.get('tilt', 0)) if sv.get('cfg') else 0.0
     off = bearing - pan                                      # degrees right of where the camera points
     elev = math.degrees(math.atan2(FACE_H - CAM_H, dist)) - tilt
-    img = bg.copy()
+    look = (rh + pan) % 360
+    x0 = int(look * PXD - 320) % PANO_W
+    y0 = int((PANO_UP - tilt) * PXD - 240)
+    img = pano.crop((x0, y0, x0 + 640, y0 + 480))
     seen = False
     if want.get('visible', True) and abs(off) < HFOV / 2 + 5 and abs(elev) < VFOV / 2 + 5:
         face_w = max(12, int(0.16 * FOCAL / dist * 1.5))     # the crop is ~1.5x the face width
@@ -106,6 +115,10 @@ while True:
         cy = 240 - math.tan(math.radians(elev)) * FOCAL
         img.paste(FACE.resize((face_w, face_h)), (int(cx - face_w / 2), int(cy - face_h / 2)))
         seen = True
+    if 'x' in MIRROR:
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+    if 'y' in MIRROR:
+        img = img.transpose(Image.FLIP_TOP_BOTTOM)
     import io
     b = io.BytesIO()
     img.save(b, 'JPEG', quality=80)

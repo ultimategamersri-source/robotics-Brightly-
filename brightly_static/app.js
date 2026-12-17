@@ -1319,6 +1319,12 @@ function drawLife(lf) {
     const label = `${p.name || (p.kind === 'face' ? 'face' : 'person')}${p.dist ? ' · ' + p.dist + ' m' : ''}${p.looking > 0 ? ' · looking' : ''}`;
     return `<g class="${p.id === tid ? 'tgt' : ''}${p.confirmed ? '' : ' new'}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + 4}" y="${Math.max(14, y - 6)}">${esc(label)}</text></g>`;
   }).join('');
+  // other things it recognises (tv, chair, laptop, ...): thin green boxes, from the latest picture only
+  const pc = lf.perception || {};
+  if (pc.objects_ago != null && pc.objects_ago < 1.5) svg.innerHTML += (pc.objects || []).map(([lab, sc, bx, by, bw, bh]) => {
+    const x = ox + bx * dw, y = oy + by * dh;
+    return `<g class="obj"><rect x="${x}" y="${y}" width="${bw * dw}" height="${bh * dh}" rx="4"/><text x="${x + 4}" y="${Math.max(14, y + 14)}">${esc(lab)} ${Math.round(sc * 100)}%</text></g>`;
+  }).join('');
 }
 
 // ═════════ guides (Settings → Guides) ═════════
@@ -1514,12 +1520,14 @@ async function loadSettings11(s) {
   const opts = (first, cur) => first + Object.entries(names).map(([k, [en, own]]) => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(en)}${own && own !== en ? ' · ' + esc(own) : ''}</option>`).join('');
   $('lg-hear').innerHTML = opts(`<option value="auto"${(L.hear || 'auto') === 'auto' ? ' selected' : ''}>Any language (it finds out which)</option>`, L.hear);
   $('lg-reply').innerHTML = opts(`<option value="same"${(L.reply || 'same') === 'same' ? ' selected' : ''}>The language the person speaks</option>`, L.reply);
+  $('lg-online_hear').checked = L.online_hear !== false;
   const ears = lg.ears || {}, pv = lg.piper || {};
   const multi = !!ears.multi_model;
   $('langstatus').className = 'statusbox ' + (multi ? 'ok' : 'warn');
   $('langstatus').innerHTML = `<b class="${multi ? 'ok' : 'warn'}">${multi ? 'Hears other languages' : 'Hears English only'}</b> · ${esc(ears.status || '')}` +
     `<br>Natural voices: ${Object.keys(pv).length ? Object.entries(pv).map(([k, f]) => `${esc(names[k]?.[0] || k)} (${esc(f)})`).join(', ') : 'English only'} · other languages use the eSpeak robot voice` +
-    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '');
+    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '') +
+    (ears.last?.model ? ` · by ${esc(ears.last.model)} in ${ears.last.took_s} s${ears.last.backup ? ` (online AI failed: ${esc(ears.last.backup)})` : ''}` : '');
   const sug = lg.suggest || {};
   $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 140 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
     `<p class="hint">2) A natural voice for a language (example: Hindi). It first checks the file exists:</p><pre>${esc(voiceBlock(sug.hi || 'hi_IN-pratham-medium'))}</pre>` +
@@ -1537,11 +1545,29 @@ $('crsave').onclick = async () => {
   if (r) { $('cr-wait_s').value = r.crisis.wait_s; $('cscans').value = r.crisis_scan_s; }
 };
 $('lg-hear').onchange = () => saveSetting({ language: { hear: $('lg-hear').value } }, 'Hearing language saved (from the next sentence)');
+$('lg-online_hear').onchange = () => saveSetting({ language: { online_hear: $('lg-online_hear').checked } }, $('lg-online_hear').checked ? 'Hearing with the online AI (whisper when offline)' : 'Hearing with whisper on the Pi only');
 $('lg-reply').onchange = () => saveSetting({ language: { reply: $('lg-reply').value } }, 'Answer language saved');
 $('smsave').onclick = async () => {
   const o = { room_ai_min: +$('sm-room_ai_min').value }; for (const k of ['greetings', 'room', 'step_in', 'side_talk']) o[k] = $('sm-' + k).checked;
   if (o.room_ai_min > 0 && !(SMART_AI > 0) && !confirm('Every ' + o.room_ai_min + ' minutes a photo of the room goes to the cloud vision AI (only while people are there).\n\nPlease make sure the school agrees. Switch it on?')) return;
   const r = await saveSetting({ smart: o }, 'Smart behaviour saved'); if (r) { $('sm-room_ai_min').value = r.smart.room_ai_min; SMART_AI = r.smart.room_ai_min; }
+};
+
+// Drive > What the Arduino says > Test the obstacle sensors (sketch v4.3 'V')
+$('sensortest').onclick = async () => {
+  const out = $('sensorres'); out.hidden = false; out.textContent = 'Testing… (about 2 s)';
+  const r = await api('arduino', { action: 'sensor_test' });
+  if (!r || !r.ok) { out.textContent = r?.error || 'failed'; return; }
+  out.textContent = r.rows.map((row) => {
+    const [name, idle, ...v] = row.split(' '), got = v.filter((x) => x !== 'none').map(Number);
+    const spread = got.length ? Math.max(...got) - Math.min(...got) : 0;
+    const note = idle === 'idle=HIGH' && name !== 'rear' ? 'ECHO wire stuck high: check ECHO / TRIG wires (swapped?) and 5 V'
+      : name === 'rear' && idle === 'idle=HIGH' ? 'not fitted (fine)'
+      : !got.length ? 'no echo at all: nothing within 4 m, or a wiring problem (TRIG / ECHO / 5 V / GND)'
+      : got.length < v.length ? `misses ${v.length - got.length} of ${v.length} echoes: aim it straight at a flat surface; if it stays like this, check the wires`
+      : spread > 10 ? `jumps by ${spread} cm: loose wire, or it hears another sensor` : 'good';
+    return `${name.padEnd(6)} ${v.join(' ').padEnd(26)} ${note}`;
+  }).join('\n');
 };
 
 // ═════════ start ═════════

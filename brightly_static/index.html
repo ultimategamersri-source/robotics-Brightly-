@@ -226,6 +226,9 @@
       <details class="card">
         <summary><b>What the Arduino says</b></summary>
         <ul id="replies" class="replies"><li>…</li></ul>
+        <div class="row wrap"><button id="sensortest" type="button">Test the obstacle sensors</button>
+          <span class="muted">Stops the wheels, pings each sensor 5 times. Hold something at a known distance in front of it.</span></div>
+        <pre id="sensorres" class="note" hidden></pre>
       </details>
       <details class="card" id="miccheck">
         <summary><b>Mic check</b> <span class="muted">(mic not working? open this)</span></summary>
@@ -560,6 +563,7 @@
           <div class="row wrap testbtns"><span class="muted">Test:</span>
             <button data-sv="full_left">Full left</button><button data-sv="front">Front</button><button data-sv="full_right">Full right</button>
             <button data-sv="full_up">Full up</button><button data-sv="look_level">Straight ahead</button><button data-sv="full_down">Lowest</button>
+            <button data-sv="camera_check" class="primary" title="Turns the head a little and measures how far the picture moves: fixes a mirrored / upside-down picture and servos that turn less than told. Point the camera at a room with things in it.">Camera check</button>
             <button data-sv="wiggle">Wiggle</button><button data-sv="relax">Relax</button>
             <button data-sv="done" title="Alive may move the head again at once (otherwise after 60 s)">Done adjusting</button></div>
         </div>
@@ -651,6 +655,7 @@
       <div id="langstatus" class="statusbox">…</div>
       <label class="field">It hears <select id="lg-hear" aria-label="Language it hears"></select></label>
       <label class="field">It answers in <select id="lg-reply" aria-label="Language it answers in"></select></label>
+      <label class="radio"><input type="checkbox" id="lg-online_hear"><span><b>Hear with the online AI</b><small>When the internet is up, each sentence is written down by Gemini: far fewer wrong words (names, "principal", Tamil, Hindi) and usually faster. The recording goes to Google. Offline, or if it fails, whisper on the Pi hears.</small></span></label>
       <p class="hint">"Any language" needs the multilingual whisper model (see below); English-only models hear English only. A natural voice per language is used when its Piper file is on the Pi, otherwise the eSpeak robot voice speaks that language.</p>
       <details class="more"><summary>Add hearing and voices for other languages (PuTTY)</summary><div id="langhelp"></div></details>
     </div>

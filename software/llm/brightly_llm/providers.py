@@ -184,6 +184,21 @@ class GeminiProvider(Provider):
             body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
         return self._generate(body, timeout, transport)
 
+    supports_hearing = True
+
+    def hear(self, prompt, wav, timeout, transport):
+        """Write down what is said in a WAV clip (Gemini models accept audio inline)."""
+        import base64
+        parts = [{"text": prompt},
+                 {"inline_data": {"mime_type": "audio/wav", "data": base64.b64encode(wav).decode("ascii")}}]
+        body = {"contents": [{"role": "user", "parts": parts}],
+                "generationConfig": {"maxOutputTokens": 300, "temperature": 0.0}}
+        if self.thinking_level:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
+        elif self.thinking_budget is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
+        return self._generate(body, timeout, transport)
+
     def _generate(self, body, timeout, transport):
         # Key goes in a header, not the URL, so it never shows up in logs of URLs.
         headers = {"x-goog-api-key": self._api_key}

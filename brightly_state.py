@@ -113,6 +113,8 @@ DEFAULT_SETTINGS = {
                                           # 'en' = English only (fastest), or one language code ('hi', 'ta', ...)
         'reply': 'same',                  # 'same' = answer in the language the person used, or a fixed code
         'voices': {},                     # language code -> Piper voice file in ~/piper/piper ('' = found by itself)
+        'online_hear': True,              # write down speech with the online AI (Gemini) when the internet is up;
+                                          # whisper on the Pi is the backup (KK: whisper misheard "principal")
     },
     'crisis': {                       # crisis mode plan (brightly_life.py)
         'ask_operator': True,             # first ask the operator how to proceed (console card)
@@ -179,6 +181,8 @@ def _clean_section(name, v, old):
                 if x not in ok and not _LANG_CODE.match(x):
                     raise ValueError(f'language {k} must be {ok[0]} or a language code like hi')
                 out[k] = x
+        if 'online_hear' in v:
+            out['online_hear'] = bool(v['online_hear'])
         if isinstance(v.get('voices'), dict):
             voices = {}
             for code, f in v['voices'].items():
@@ -212,7 +216,8 @@ def _clean_life(v, old):
     out = dict(DEFAULT_SETTINGS['life'])
     out.update(old or {})
     v = v if isinstance(v, dict) else {}
-    for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty'):
+    for k in ('enabled', 'look_at_people', 'greet', 'auto_move', 'look_behind', 'lively', 'chatty', 'mirror_x', 'mirror_y',
+              'cam_rotate_180'):
         if k in v:
             out[k] = bool(v[k])
     for k, lo, hi, cast in (('interest_s', 2, 60, int), ('follow_cm', 50, 300, int), ('max_speed', 1, 9, int),
