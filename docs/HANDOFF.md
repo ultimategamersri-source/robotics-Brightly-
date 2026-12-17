@@ -785,8 +785,12 @@ KK's asks, in order. Everything on the fake robot only; **nothing of session 12 
 * **Parts:** PARTS_GUIDE §13 for every part in KK's photo (GPS + antenna + header soldering, BMP280 3.3 V on the Pi I2C
   with the OLED, MPU-6050, DHT22 vs DHT11, microSD not needed); §3 USB mic rewritten; GPS VCC now pin 4 (5 V).
 * **Tests:** `tools/dev/session12.py` (35 checks, needs `FAKE_CLOUD=1`) + `session12.js` (17, after it); smoke.js,
-  scenarios.js (81), session11.js (33), life_scenarios.py, test_scan.py, firmware_test, 23 LLM unit tests all pass (see
-  §8 for life_scenarios). Console v6.0.
+  scenarios.js (81), session11.js (33), test_scan.py, firmware_test (89), 23 LLM unit tests all pass. Console v6.0.
+  **life_scenarios.py:** the first run showed a real bug (following / "stop following" broke: "only real faces" also
+  filtered the person it was following → fixed: engaged / follow use everyone). After the fix: 56/56 in one run; other
+  runs missed timing checks ("back at its spot within 0.5 m" twice, 0.6-0.7 m off after a body turn; head card once).
+  The session-11b code missed 2 other checks in 1 of 2 runs, so the suite is timing-flaky; nothing of session 12 is on
+  the go-back path, but watch "back at its spot" if it keeps failing.
 
 ---
 
