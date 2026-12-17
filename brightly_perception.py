@@ -54,6 +54,8 @@ class Track:
         self.id = tid
         self.first = self.last = t
         self.hits = 0
+        self.face_frac = None               # where their face sits in their body box (0 = top), learned when seen
+        self._steady_aim(det)
         self.name = None
         self.similarity = 0.0
         self.identify_t = 0.0
@@ -68,6 +70,7 @@ class Track:
 
     def update(self, det, t):
         dt = max(1e-3, t - self.last)
+        self._steady_aim(det)
         if self.hits:
             a = 0.65
             diff = norm(det['angle'] - self.angle)
@@ -88,6 +91,32 @@ class Track:
             self.frontal_since = None
         self.last = t
         self.hits += 1
+
+    def _steady_aim(self, det):
+        """Up/down: the face, when the camera sees one, is the aim; without it the aim was a guess (14 % down the body
+        box), so the head jumped up or down each time the face came and went (KK). Learn where THIS person's face sits
+        in their body box and use that when the face is missed; a body cut off at the top = the face is above the
+        picture, so aim at the top edge (the head tilts up until it sees the face)."""
+        if det['kind'] != 'person' or 'elev0' not in det:
+            return
+        x, y, w, h = det['box']
+        flip = det.get('mirror_y')                      # upside-down picture: work in the real up/down
+        if flip:
+            y = 1.0 - (y + h)
+        if det['face']:
+            f = det['face']
+            fcy = f[1] + f[3] / 2
+            frac = max(0.0, min(0.6, (((1.0 - fcy) if flip else fcy) - y) / max(0.02, h)))
+            self.face_frac = frac if self.face_frac is None else 0.7 * self.face_frac + 0.3 * frac
+            return
+        if y <= 0.02:
+            ay = 0.05
+        elif self.face_frac is not None:
+            ay = y + self.face_frac * h
+        else:
+            return
+        det['aim'] = [det['aim'][0], round(ay, 3)]
+        det['elev'] = det['elev0'] + (0.5 - ay) * det['vfov']
 
     @property
     def confirmed(self):
@@ -128,6 +157,7 @@ class Perception:
         self.heading_at = None       # fn(t) -> the robot's heading then (degrees, dead reckoning)
         self.level = lambda: 0.0     # fn() -> degrees above the mark where the camera looks straight ahead
         self.hfov, self.vfov = 62.0, 48.0
+        self.mirror_x = self.mirror_y = False   # the picture is mirrored / upside down against the servos (Camera check)
         self.identify_fn = None      # fn(image_path) -> faces [{'box': [x,y,w,h] px, 'name', 'similarity'}], size
         self.listeners = []          # fn(result) after every picture
         self.last = None             # the last picture's result
@@ -288,14 +318,19 @@ class Perception:
                 ax, ay = f[0] + f[2] / 2, f[1] + f[3] / 2
                 dist = FACE_W_M * fx / max(0.01, f[2])
             else:
-                ax, ay = x + w / 2, y + 0.14 * h                 # where the face would be
+                ax, ay = x + w / 2, (y + h - 0.14 * h) if self.mirror_y else (y + 0.14 * h)   # where the face would be
                 if y > 0.02 and y + h < 0.98:
                     dist = PERSON_H_M * fy / max(0.02, h)        # the whole body is in the picture
                 else:
                     dist = SHOULDERS_M * fx / max(0.02, w)       # cut off: use the width
+            if self.mirror_x:
+                ax = 1.0 - ax
+            if self.mirror_y:
+                ay = 1.0 - ay
             d['aim'] = [round(ax, 3), round(ay, 3)]
             d['angle'] = norm(base + pan + (ax - 0.5) * self.hfov)     # direction in the room
             d['elev'] = (tilt - lvl) + (0.5 - ay) * self.vfov
+            d['elev0'], d['vfov'], d['mirror_y'] = tilt - lvl, self.vfov, self.mirror_y
             d['dist'] = round(max(0.2, min(8.0, dist)), 2)
         return dets
 
@@ -339,6 +374,7 @@ class Perception:
                 del self.tracks[tid]
             if res.get('motion'):
                 cx, cy, _ = res['motion']
+                cx, cy = (1 - cx) if self.mirror_x else cx, (1 - cy) if self.mirror_y else cy
                 base = self.heading_at(t) if self.heading_at else 0.0
                 self.motion = (t, norm(base + head['pan'] + (cx - 0.5) * self.hfov),
                                (head['tilt'] - (self.level() if self.level else 0)) + (0.5 - cy) * self.vfov)
@@ -432,7 +468,10 @@ class Perception:
                 'faces': bool(h.get('faces')), 'fake': bool(h.get('fake')), 'error': self.error,
                 'fps': self.fps, 'hz': self.hz, 'ms': (self.last or {}).get('ms'),
                 'people': [tr.info(heading=self.heading_at(time.time()) if self.heading_at else 0.0)
-                           for tr in self.people(max_age=1.0, confirmed=False)]}
+                           for tr in self.people(max_age=1.0, confirmed=False)],
+                # other things the Coral sees in the latest picture (tv, chair, laptop, ...), for the dashboard boxes
+                'objects': [o for o in (self.last or {}).get('objects', []) if o[0] != 'person'][:10],
+                'objects_ago': round(time.time() - float((self.last or {}).get('t') or 0), 2) if self.last else None}
 
 
 def _iou(a, b):

@@ -1,6 +1,9 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-10, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
+Updated 2026-12-17, end of session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
+boxes, Tanglish, online hearing, Camera check, sketch v4.3 quicker + filtered obstacle sensors with a raw test; all on
+branch `claude/install-main-1796918624`, NOT merged yet, see §9 step 0).
+Before that, session 11 (Alive steady for photos + face contact while talking, separate customer / operator
 conversations, the school chatbot service, many languages, a real crisis plan, social sense, sketch v4.2 sensors + Data
 tab, Checks & help tab removed). This file is the single source of truth for continuing the
 project in a fresh chat. It covers every part of the project; read all of it before changing code.
@@ -10,9 +13,10 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
-> Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`,
-> branch `main`: session 11 was merged as PR #10). First read `docs/HANDOFF.md` completely
-> (section 7i is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`).
+> `main` has session 11 (PR #10); the newer work is on branch `claude/install-main-1796918624` (not merged yet:
+> start from that branch unless it was merged). First read `docs/HANDOFF.md` completely
+> (section 7i, last bullet "after the merge", is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given, starting from
 > `main`. Then do the "Next session: to-do list" in section 9,
@@ -677,6 +681,47 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
   (library/fee → chatbot, "which direction are you looking?" → Brightly, Hindi → Brightly's AI, Hinglish "mujhe library
   ka time batao" → chatbot). **Nothing of session 11 has run on the real robot; the real chatbot URL and the Piper voice
   names could not be reached from the cloud box.**
+* **Session 11, after the merge (branch `claude/install-main-1796918624`), from KK's real-robot complaints:**
+  - Idle watching: the head stays on the person it sees for `WATCH_S` 60 s, one 8 s look around, back to them; when the
+    camera loses them it keeps looking at their spot (small searching sways) for `WATCH_LOST_S` 30 s.
+  - No second hello: one unnamed person in view within `SAME_PERSON_S` 180 s of a hello = the same person.
+  - Face contact steers each servo only from a picture taken after that servo stopped (`HEAD_SETTLE_S` 0.25 s, at most
+    1 s wait): KK saw the head jump a fixed ~30° and hunt.
+  - Up/down: each track learns where its face sits in its body box (`Track.face_frac`) and uses it when the face is
+    missed (the tilt no longer jumps when the face comes and goes); a body cut off at the top aims at the top edge.
+  - Dashboard camera: thin green boxes + label for the other Coral objects (tv, chair, laptop…; `perception.status()
+    ['objects']`). Needs the Coral. The COCO model has no "fan" class.
+  - Fake robot: life_scenarios 55/55. Not tried on the real robot yet.
+  - Tanglish (Tamil in English letters, e.g. "library enga irukku") is detected like Hinglish (`ta-en`): the AI answers
+    the same way, the normal English voice speaks it. Tamil script → Tamil answer → eSpeak `ta` (no Piper Tamil voice known).
+  - session11.js: run it at least 3 min after the fake robot starts (`GAS_WARMUP_S` 180), or the 3 gas checks fail.
+  - Hearing (KK: whisper wrote "principal" as "pince i n palm"): `brightly_ears.CLOUD_HEAR` = `_cloud_hear` in the brain:
+    each sentence goes to Gemini first (`FailoverLLM.hear()` / `GeminiProvider.hear()`, WAV inline, `HEAR_TIMEOUT_S` 6)
+    when online and Settings → Languages → "Hear with the online AI" is on (`language.online_hear`, default on); whisper
+    is the backup (offline / error; a hearing failure does not rest Gemini for chat). Whisper's English prompt now has
+    school words. Health shows who heard it (`LAST_STT.model` = 'online AI' / the whisper file, `backup` = the error).
+    Tested with fakes only (no Gemini call from the cloud box): the Gemini audio request shape is untested for real.
+  - **Camera check** (KK: "a disconnect between the camera's left/right and the servos"): Settings → Camera servos →
+    Head position → *Camera check*. `Scanner.camera_check()` turns the head ±8° then tilts 16°, measures how far the
+    picture moved (`image_shift`: brightness profiles, pure Python + Pillow) and saves `life.hfov` / `life.vfov` (degrees
+    of view in SERVO degrees, so servos that turn short are covered) and `life.mirror_x` / `mirror_y` (perception flips x / y
+    before its angle maths). Fake world now draws a 360° room that moves with head + body; `FAKE_CAM_MIRROR=x|xy` makes a
+    mirrored / upside-down fake camera: life_scenarios then passes after the check (normal 54-55, mirrored 55).
+    Upside down (both reversed) = faces can't be detected at all, so the check sets `life.cam_rotate_180` and restarts
+    rpicam-vid with `--rotation 180` (`Camera._cmd_now`); with a custom PORTAL_CAMERA_CMD it only warns. Not tried on the
+    real Pi camera yet.
+  - **Sketch v4.3** (KK: "the obstacle sensors are so slow"): front HC-SR04 every other turn (`US_ORDER` {0,1,0,2,0,3}, gap
+    45 ms → front every 90 ms, was 160 ms; sides / rear every 270 ms), an echo pin already HIGH (no sensor / busy) is
+    skipped (no 25 ms wait), the stop distance grows with speed (+`STOP_EXTRA_CM_FULL` 20 cm at full PWM), slow-down zone
+    (stop + `SLOW_ZONE_CM` 40 cm ahead → forward PWM capped at `SLOW_PWM` 120), `D` lines every 0.1 s. Each distance =
+    filtered from its last 3 readings (`usHist`, `filtered()`: a MISSED echo -1 is "no reading", not "far": 3 → middle,
+    2 → larger, 1 → that one), a stop needs 2 close RAW readings in a row (`nearCount`). History: first v4.3 had a 30 ms
+    gap (the next sensor heard the previous one's echo from a 5 m wall) → 45 ms; then a median that counted -1 as far made
+    KK's front show CLEAR and the right flip → `filtered()`. Copies of the HC-SR04 that hold ECHO high after a silent ping:
+    `readCm` waits up to 30 ms for it to drop (only the rear's pulled-up pin means "not fitted"). **V** = raw test (5 pings
+    per sensor, `RAW front idle=LOW 52 52 none 52 52`); console Drive → What the Arduino says → *Test the obstacle
+    sensors* shows it with a verdict per sensor. firmware_test 85/85 (front stop 100-165 ms in the fake). Compiled with g++ only: arduino-cli could not be
+    downloaded on the cloud box, so the first real compile is KK's (STARTUP_PROCEDURE §3).
 
 ---
 
@@ -772,6 +817,22 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 
 ## 9. Next session: to-do list (in this order)
 
+0. **Merge or not:** branch `claude/install-main-1796918624` (11 commits after PR #10) has no PR yet; KK didn't ask.
+   Ask KK whether to open one. Until it is merged, the update block must use the branch, not `main`:
+   `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/install-main-1796918624 | tar xz …`
+   (the docs' install block says `main`).
+0a. **Obstacle sensors (open problem, KK's last report):** with the first v4.3 KK said: left fine, right "sometimes
+   right sometimes wrong", front always CLEAR. Fixed in code (missed echo ≠ clear, busy-ECHO wait, 45 ms gap) but
+   **not yet uploaded / confirmed**. Ask KK to upload v4.3 (STARTUP_PROCEDURE §3, port `/dev/ttyUSB0`), then Drive →
+   What the Arduino says → **Test the obstacle sensors** with a book at 50 cm, and send the lines. All `none` on the
+   front = hardware (front TRIG D3 / ECHO D4 swapped or loose, 5 V / GND). The first real AVR compile is KK's: ask for
+   any `Error` line.
+0b. **Camera check:** Settings → Camera servos → Head position → *Camera check* (camera facing a room with detail);
+   get the message text (mirrored? how far did the picture move?), then the tracking test (left, right, crouch).
+   KK's complaint: after finding a face it fails to adjust up/down / "disconnect between camera left/right and servos".
+0c. **Online hearing:** start line `Hearing: online AI first (Gemini)…`; Settings → Languages status "by online AI in
+   X s". The Gemini audio request was never tried for real: if it fails, the status shows the error (whisper is used).
+   Then "Rover, where is the principal's office?" and the same in Tamil; Tanglish "library enga irukku".
 1. **KK updates the robot** (STARTUP_PROCEDURE §2, from `main`) and checks the start lines:
    `Sensors: ready for sketch v4.2 (Data tab)`, `Smart: on (Today is …)`. Ask for the output if anything is red.
 2. **School chatbot:** Dashboard → School chatbot → **Test it** (`✓ working`)? Then on the tablet: a school question
@@ -798,6 +859,13 @@ help in a heated conversation"); (10) more ideas; (11) new sensors: where to fit
 ---
 
 ## 10. History (short)
+
+* Session 11b (2026-12-10 … 12-17, after PR #10, branch `claude/install-main-1796918624`): KK's real-robot complaints
+  fixed one by one (details §7i last bullet): idle watching + hold a lost person 30 s, no repeat "good evening", head
+  steers only from settled pictures (per servo), steady up/down aim (`face_frac`), Dashboard object boxes (Coral; no
+  "fan" class), Tanglish, online hearing (Gemini, whisper backup), Camera check (mirror / short servos / upside down),
+  sketch v4.3 (front every 90 ms, slow-down zone, speed-based stop distance, filtered readings, V raw test + console
+  button). Fake robot + firmware tests only; nothing of 11b confirmed on the real robot yet.
 
 * Session 1–2: brain v6 (quick commands, cloud LLM failover, local llama, Piper), vision worker,
   support portal (camera, drive, say, look), voice streaming, tablet ears, logs, offline switch.
