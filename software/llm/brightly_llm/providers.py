@@ -141,7 +141,8 @@ class GeminiProvider(Provider):
     BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
     def __init__(self, api_key: str, model: str, thinking_budget: Optional[int] = None,
-                 thinking_level: Optional[str] = None):
+                 thinking_level: Optional[str] = None, hear_model: Optional[str] = None,
+                 hear_thinking: Optional[str] = None):
         self.name = "gemini"
         self.model = model
         self._api_key = api_key
@@ -150,6 +151,10 @@ class GeminiProvider(Provider):
         self.thinking_budget = thinking_budget
         # Gemini 3.x uses thinkingLevel instead ("low" is much faster than the default).
         self.thinking_level = thinking_level
+        # Hearing (writing down speech) needs no thinking: the least the model allows is fastest.
+        # hear_model: another model just for hearing (GEMINI_HEAR_MODEL); hear_thinking: GEMINI_HEAR_THINKING.
+        self.hear_model = hear_model or None
+        self._hear_configs = self._hear_thinking_options(hear_thinking)
 
     def complete(self, messages, max_tokens, temperature, timeout, transport):
         system_parts = [{"text": m["content"]} for m in messages if m["role"] == "system"]
@@ -186,23 +191,56 @@ class GeminiProvider(Provider):
 
     supports_hearing = True
 
+    def _hear_thinking_options(self, want):
+        """thinkingConfig values to try for hearing, fastest first. A model that refuses one (HTTP 400 about
+        thinking) gets the next; the one that worked is kept (self._hear_configs[0])."""
+        w = str(want or "").strip().lower()
+        if w in ("off", "none", "default"):
+            return [None]
+        if w.isdigit():
+            return [{"thinkingBudget": int(w)}, None]
+        if w:
+            return [{"thinkingLevel": w}, None]
+        if self.thinking_level:                     # Gemini 3.x: levels
+            return [{"thinkingLevel": "minimal"}, {"thinkingLevel": "low"}, None]
+        if self.thinking_budget is not None:        # Gemini 2.5: budgets (0 = off on flash)
+            return [{"thinkingBudget": 0}, {"thinkingBudget": self.thinking_budget}, None]
+        return [{"thinkingLevel": "minimal"}, {"thinkingBudget": 0}, None]
+
     def hear(self, prompt, wav, timeout, transport):
-        """Write down what is said in a WAV clip (Gemini models accept audio inline)."""
+        """Write down what is said in a WAV clip (Gemini models accept audio inline). Uses the least thinking the
+        model accepts (fast), and GEMINI_HEAR_MODEL if one is set (falls back to the main model if that one is
+        not found)."""
         import base64
+        import time as _time
         parts = [{"text": prompt},
                  {"inline_data": {"mime_type": "audio/wav", "data": base64.b64encode(wav).decode("ascii")}}]
-        body = {"contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"maxOutputTokens": 300, "temperature": 0.0}}
-        if self.thinking_level:
-            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
-        elif self.thinking_budget is not None:
-            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": self.thinking_budget}
-        return self._generate(body, timeout, transport)
+        end = _time.monotonic() + timeout
+        while True:
+            cfg = self._hear_configs[0]
+            body = {"contents": [{"role": "user", "parts": parts}],
+                    # thinking tokens count here too: room for them and a long sentence
+                    "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.0}}
+            if cfg:
+                body["generationConfig"]["thinkingConfig"] = dict(cfg)
+            model = self.hear_model or self.model
+            try:
+                return self._generate(body, max(1.0, end - _time.monotonic()), transport, model=model)
+            except ProviderError as e:
+                msg = str(e).lower()
+                if e.kind == BAD_REQUEST and self.hear_model and (e.status == 404 or "not found" in msg):
+                    self.hear_model = None             # GEMINI_HEAR_MODEL is wrong: the main model hears
+                elif e.kind == BAD_REQUEST and "thinking" in msg and len(self._hear_configs) > 1:
+                    self._hear_configs.pop(0)           # this model wants other thinking settings
+                else:
+                    raise
+                if end - _time.monotonic() < 1.0:
+                    raise
 
-    def _generate(self, body, timeout, transport):
+    def _generate(self, body, timeout, transport, model=None):
         # Key goes in a header, not the URL, so it never shows up in logs of URLs.
         headers = {"x-goog-api-key": self._api_key}
-        resp = transport(f"{self.BASE}/{self.model}:generateContent", headers, body, timeout)
+        resp = transport(f"{self.BASE}/{model or self.model}:generateContent", headers, body, timeout)
         _raise_for_status(self.name, resp)
         candidates = resp.body.get("candidates") or []
         if not candidates:

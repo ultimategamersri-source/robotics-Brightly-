@@ -39,7 +39,8 @@ brain running, which fights over the fake Arduino exactly like two brains on the
 
 Session 10 extras:
 * `FAKE_CLOUD=1 … run_fake_robot.sh`: a fake Gemini + NVIDIA instead of "no keys"; `$W/cloud.txt` sets them, e.g.
-  `echo "gemini=busy nvidia=ok" > $W/cloud.txt` (busy = 503 high demand, down = times out, 404 = model not found);
+  `echo "gemini=busy nvidia=ok" > $W/cloud.txt` (busy = 503 high demand, down = times out, 404 = model not found,
+  chatbusy = 503 for chat but hearing works); the fake Gemini also hears (`$W/say.txt`, language `$W/say_lang.txt`);
   calls go to `$W/cloud_calls.txt`. Health shows the AI cards. Leave it off for scenarios.js (it reads the local
   fake llama's prompt).
 * `echo 77000 > $W/temp.txt`: the Pi temperature in millidegrees (heat guard + Health).
@@ -138,6 +139,28 @@ the overshoot / turning back is printed but not checked: a fast look-around stop
 the side. The test uses the `forget_where` life action (forget where it last saw someone; also ends a conversation)
 between runs. Best on a freshly started fake robot (after `life_scenarios.py` it works since session 13, but a fresh
 start gives clean numbers).
+
+## Hearing (session 14)
+
+```bash
+python3 ~/robotics-Brightly-/tools/dev/hearing.py
+```
+No robot needed (fake mic, fake online AI, a fake whisper program, a fake `amixer`): the online AI's `LANG:` / `TEXT:`
+answer, wake word + a lone "Rover", noise in every script, cutting sentences by sound time, the robot's own voice
+dropped, clipping + mic volume, the online / whisper race, the listener end to end, languages. Prints `FAILED: none`
+(73 checks).
+
+```bash
+FAKE_CLOUD=1 VENV=/tmp/cvenv MODELS=/tmp/models BRIGHTLY_VOICE_RETRY_S=8 tools/dev/run_fake_robot.sh
+```
+```bash
+python3 ~/robotics-Brightly-/tools/dev/session14.py
+```
+21 checks on the fake robot through the tablet's `/api/hear`: German heard by the fake online AI (`$W/say.txt` +
+`$W/say_lang.txt`) and the German answer rule in the AI's instructions (`$W/cloud_prompt.txt`, written by the fake for
+every chat question), Hindi answered, `gemini=chatbusy` (503 for chat, hearing works) → hearing stays online, Gemini down
+→ whisper, a lone "Rover" in wake-word mode, the same sentence from two microphones answered once, the console's online
+hearing card. Prints `FAILED: none`. Run it on a fresh fake robot (it switches `tablet_answer_all` off and on again).
 
 ## Look-around without a robot
 

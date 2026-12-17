@@ -838,7 +838,11 @@ class Portal:
             mics = brightly_ears.capture_cards()
         except Exception:
             mics = []
-        return {'whisper': whisper, 'last_stt': last_stt,
+        try:
+            online = brightly_ears.HEAR_STATUS() if brightly_ears.HEAR_STATUS else None
+        except Exception:
+            online = None
+        return {'whisper': whisper, 'last_stt': last_stt, 'online': online,
                 'robot_mic': (f"{e.source}" + (f" (error: {e.error})" if e.error else '')) if e else 'off',
                 'last_heard': e.last_heard if e else None,
                 'mic': e.status() if e is not None and hasattr(e, 'status') else None,
@@ -887,12 +891,22 @@ class Portal:
             if not text:
                 return {'ok': True, 'ignored': 'nothing clear', 'stt_s': r.get('took_s')}
             import brightly_ears
-            if re.sub(r'[^a-z ]', '', text.lower()).strip() in PHANTOM_PHRASES:
+            if brightly_ears.is_phantom(text):      # (any script: Hindi / Tamil were dropped here before)
                 return {'ok': True, 'heard': text, 'ignored': 'only noise'}
-            command = brightly_ears.strip_wake_word(text)
+            found, rest = brightly_ears.split_wake(text)
             st = _state()
-            if command is None and (st is None or st.s.get('tablet_answer_all', True)):
-                command = text.strip()              # answer everything mode: no wake word needed
+            answer_all = st is None or st.s.get('tablet_answer_all', True)
+            if found and not rest and not answer_all:
+                # only "Rover": the next sentence (within 8 s) is for the robot, no wake word needed
+                self._tablet_armed = time.time() + brightly_ears.WAKE_WAIT_S
+                self.tablet_last = {'t': time.time(), 'text': text, 'command': None}
+                return {'ok': True, 'heard': text, 'ignored': 'only the name: say the question now',
+                        'took_s': r.get('took_s')}
+            command = (rest or text.strip()) if found else None
+            if command is None and (answer_all or time.time() < getattr(self, '_tablet_armed', 0)):
+                command = text.strip()              # answer everything mode (or right after "Rover")
+            if command is not None:
+                self._tablet_armed = 0
             self.tablet_last = {'t': time.time(), 'text': text, 'command': command}
             if command is None:
                 blog('heard', f'[tablet] heard (ignored, no wake word): {text}')
@@ -1727,7 +1741,7 @@ def _api_language(p, q):
         out['ears'] = {'status': brightly_ears.whisper_status(), 'model': os.path.basename(model) if model else None,
                        'multi_model': os.path.basename(brightly_ears.WHISPER_MODEL_MULTI or '') or None,
                        'lang': lang, 'note': note, 'last': {k: brightly_ears.LAST_STT.get(k)
-                                                           for k in ('lang', 'lang_p', 'text', 't', 'model', 'took_s', 'backup')}}
+                                                           for k in ('lang', 'lang_p', 'lang_sure', 'text', 't', 'model', 'took_s', 'backup', 'engine')}}
     except Exception as e:
         out['ears'] = {'status': f'ears not available: {e}'}
     return out

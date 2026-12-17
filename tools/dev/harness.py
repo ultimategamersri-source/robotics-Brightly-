@@ -1,4 +1,5 @@
 # Runs the real rover_brain.py --portal against the fakes (started by run_fake_robot.sh).
+# FAKE_CLOUD=1: $W/cloud.txt "gemini=ok|busy|chatbusy|down|404 nvidia=ok|down" (chatbusy: 503 for chat, hearing works)
 import sys, os, importlib.util
 REPO = os.environ['REPO']; W = os.environ['W']
 sys.path.insert(0, REPO)
@@ -24,6 +25,9 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
             m = mode.get(who, 'ok')
             with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
                 f.write(f"{who} {m}\n")
+            hearing = who == 'gemini' and 'audio/wav' in str(body)[:4000]
+            if m == 'chatbusy':                           # busy for chat questions, hearing still works
+                m = 'ok' if hearing else 'busy'
             if m == 'busy':
                 return P.HttpResponse(503, {}, {"error": {"code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE"}})
             if m == '404':
@@ -31,6 +35,19 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
             if m == 'down':
                 _t.sleep(min(timeout, 2))
                 raise P.ProviderError(P.NETWORK, 'network error: timed out')
+            if hearing:                                   # hearing: what $W/say.txt says, in $W/say_lang.txt
+                try:
+                    said = open(os.environ.get('FAKE_SAY_FILE') or os.path.join(W, 'say.txt')).read().strip()
+                except Exception:
+                    said = 'what is your name'
+                try:
+                    lang = open(os.path.join(W, 'say_lang.txt')).read().strip() or 'en'
+                except Exception:
+                    lang = 'en'
+                with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
+                    f.write(f"  heard: {said!r} ({lang})\n")
+                return P.HttpResponse(200, {}, {"candidates": [{"content": {"parts": [
+                    {"text": f"LANG: {lang}\nTEXT: {said}"}]}}]})
             text = f"Certainly, this is {who} speaking. [CMD:NORMAL:S:0]"
             import json as _j, re as _re                  # session 12: a school fact it can't know -> [SCHOOL]
             last = ''
@@ -42,6 +59,12 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
                 text = "[SCHOOL]"
             with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
                 f.write(f"  asked: {last[-80:]!r} -> {text[:30]!r}\n")
+            try:                                          # the last instructions it got (session 14 checks)
+                system = (body['systemInstruction']['parts'][0]['text'] if who == 'gemini'
+                          else body['messages'][0]['content'])
+                open(os.path.join(W, 'cloud_prompt.txt'), 'w').write(system)
+            except Exception:
+                pass
             if who == 'gemini':
                 return P.HttpResponse(200, {}, {"candidates": [{"content": {"parts": [{"text": text}]}}]})
             return P.HttpResponse(200, {}, {"choices": [{"message": {"content": text}}]})

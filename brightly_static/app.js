@@ -1144,10 +1144,15 @@ function renderHealth(s) {
       card(`AI: ${esc(NAME[x.provider] || x.provider)}`, val, bits.join(' · '), st === 'ok' ? 'ok' : st === 'down' ? 'bad' : st === 'unused' ? '' : 'warn');
     }
   }
-  if (s.ears) { const ls = s.ears.last_stt;
-    card('Speech-to-text', !s.ears.whisper.startsWith('ok') ? 'Problem' : ls ? `${ls.took_s} s` : 'Ready',
-      esc(s.ears.whisper) + (ls ? ` · last: ${ls.audio_s} s of sound turned into text in ${ls.took_s} s (${ls.fast === 'off' ? 'slow mode' : 'fast mode'})` : ''),
-      !s.ears.whisper.startsWith('ok') ? 'warn' : ls && ls.took_s > 3 ? 'warn' : 'ok'); }
+  if (s.ears) { const ls = s.ears.last_stt, on = s.ears.online, wok = s.ears.whisper.startsWith('ok');
+    const eng = ls ? (ls.engine === 'online' ? 'online AI' : ls.engine === 'whisper' ? 'whisper (Pi)' : esc(ls.model || '')) : '';
+    const bits = [];
+    if (on) bits.push(on.ok_t && (!on.fail_t || on.ok_t > on.fail_t) ? `online AI hears (${esc(on.model)}${on.latency_s != null ? `, ${on.latency_s} s` : ''})`
+      : on.fail_t ? `<span class="warn">online AI hearing failed: ${esc(on.detail || '?')}${on.resting_for_s ? `, tries again in ${Math.round(on.resting_for_s)} s` : ''}</span>` : 'online AI: ready');
+    bits.push('whisper: ' + esc(s.ears.whisper));
+    if (ls) bits.push(`last: ${ls.audio_s} s of sound → text in ${ls.took_s} s by ${eng}${ls.lang ? `, language ${esc(ls.lang)}${ls.lang_sure ? ' (heard)' : ''}` : ''}${ls.backup ? ` <span class="warn">(online: ${esc(ls.backup)})</span>` : ''}${ls.clip_pct >= 0.5 ? ` <span class="warn">· mic overloaded ${ls.clip_pct}%</span>` : ''}`);
+    card('Speech-to-text', !wok && !on ? 'Problem' : ls ? `${ls.took_s} s` : 'Ready', bits.join(' · '),
+      !wok && !on ? 'warn' : (ls && ls.took_s > 3) || (on && on.fail_t && (!on.ok_t || on.fail_t > on.ok_t)) ? 'warn' : 'ok'); }
   if (s.state) card('Memory', `${s.state.memory_count} facts`, 'Teach page', 'ok', '#teach');
   card('Load / RAM', `${p.load_1m ?? '–'} / ${p.mem_used_pct ?? '–'}%`, 'load above 4 = very busy', p.load_1m > 4 ? 'warn' : 'ok');
   card('Running for', dur(p.uptime_s), 'since the Pi started', '');
@@ -1352,7 +1357,10 @@ function renderMic(e) {
     `<div class="micbar" title="loudness now"><i style="width:${pct}%"></i><s style="left:50%"></s></div>` +
     `<small>Loudness now ${m.level ?? 0} · speech counts from ${m.threshold}${m.auto ? ' (automatic' + (m.noise != null ? `, room background ${m.noise}` : '') + ')' : ''}` +
     `${m.peak_speech ? ` · last sentence peaked at ${m.peak_speech}` : ''} · ${m.answer_all ? 'answers everything' : 'only "Rover, …"'}</small>` +
-    (h ? `<br>Last heard (${ago < 90 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago): “${esc(h.text)}” ${h.ignored ? `<span class="warn">→ ignored: ${esc(h.ignored)}</span>` : '<span class="ok">→ answered</span>'}`
+    (m.volume ? `<br><small>Mic volume ${m.volume.pct}%${m.volume.db != null ? ` (${m.volume.db > 0 ? '+' : ''}${m.volume.db} dB)` : ''}${m.volume.agc != null ? ` · its automatic gain ${m.volume.agc ? 'on' : 'off'}` : ''}${m.volume.auto ? ' · turned down by itself when it overloads' : ''}${m.volume.last_change ? ` · <span class="warn">${esc(m.volume.last_change.text)}</span>` : ''}</small>` : '') +
+    (m.last_sound && m.last_sound.clip_pct >= 0.5 ? `<br><span class="warn">The last sentence overloaded the mic (${m.last_sound.clip_pct}% clipped): distorted sound is hard to understand. Talk a bit further away or lower the mic volume.</span>` : '') +
+    (m.waiting_for_question ? '<br><b class="ok">Heard "Rover": waiting for the question…</b>' : '') +
+    (h ? `<br>Last heard (${ago < 90 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago${h.engine ? ', ' + (h.engine === 'online' ? 'online AI' : 'whisper') : ''}${h.lang && h.lang !== 'en' ? ', ' + esc(h.lang) : ''}): “${esc(h.text)}” ${h.wake_only ? '<span class="ok">→ only the name: it said "Yes?"</span>' : h.ignored ? `<span class="warn">→ ignored: ${esc(h.ignored)}</span>` : '<span class="ok">→ answered</span>'}`
        : `<br><span class="muted">Nothing heard yet: talk from about 1 m. The bar should pass the line while you talk.</span>`) +
     `<br><small>${found}</small>`;
 }
@@ -1620,8 +1628,8 @@ async function loadSettings11(s) {
   $('langstatus').className = 'statusbox ' + (multi ? 'ok' : 'warn');
   $('langstatus').innerHTML = `<b class="${multi ? 'ok' : 'warn'}">${multi ? 'Hears other languages' : 'Hears English only'}</b> · ${esc(ears.status || '')}` +
     `<br>Natural voices: ${Object.keys(pv).length ? Object.entries(pv).map(([k, f]) => `${esc(names[k]?.[0] || k)} (${esc(f)})`).join(', ') : 'English only'} · other languages use the eSpeak robot voice` +
-    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '') +
-    (ears.last?.model ? ` · by ${esc(ears.last.model)} in ${ears.last.took_s} s${ears.last.backup ? ` (online AI failed: ${esc(ears.last.backup)})` : ''}` : '');
+    (ears.last?.lang ? `<br>Last heard: ${esc(names[ears.last.lang]?.[0] || ears.last.lang)}${ears.last.lang_sure ? ' (heard from the voice by the online AI)' : ears.last.lang_p ? ` (${Math.round(ears.last.lang_p * 100)} % sure)` : ''}` : '') +
+    (ears.last?.model ? ` · by ${esc(ears.last.model)} in ${ears.last.took_s} s${ears.last.backup ? ` (online AI: ${esc(ears.last.backup)})` : ''}` : '');
   const sug = lg.suggest || {};
   $('langhelp').innerHTML = `<p class="hint">1) Hearing other languages: the multilingual whisper model (about 140 MB, once):</p><pre>cd ~/whisper.cpp && sh ./models/download-ggml-model.sh base</pre>` +
     `<p class="hint">2) A natural voice for a language (example: Hindi). It first checks the file exists:</p><pre>${esc(voiceBlock(sug.hi || 'hi_IN-pratham-medium'))}</pre>` +
