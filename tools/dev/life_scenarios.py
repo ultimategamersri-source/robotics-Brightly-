@@ -154,7 +154,9 @@ def run():
     api('scan', {'action': 'test', 'test': 'done'})
     # ---------- 2. someone appears: turns to them, says hello, offers help ----------
     t0 = time.time()
-    person(20, 2.0)
+    # 2.3 m: the fake camera's faces read ~20 % too close (2.0 m -> 1.54 m after the Camera check's 69° view), right at
+    # the 1.5 m "came close" line, so 2.0 m failed "no interest" on a few cm of noise once the head centred faces better
+    person(20, 2.3)
     g = wait_for(lambda: life()['state'] in ('greet', 'offer') and life(), 25)   # walking there + confirming takes a while
     check('person at +20°: greet', bool(g), (g or life())['state'])
     ok = wait_for(lambda: any(said_since(t0, w) for w in ('help', 'assist', 'do for you')), 8)   # session 11: the hello can mention the day

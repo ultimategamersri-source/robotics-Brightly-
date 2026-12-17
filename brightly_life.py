@@ -66,6 +66,12 @@ HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
 # loses them (a turned head, blur, 2 missed pictures) it keeps looking at the spot where they were, with small
 # searching moves around it, for WATCH_LOST_S before it looks around the room again.
 WATCH_S, WATCH_BREAK_S, WATCH_LOST_S = 60.0, 8.0, 30.0      # KK: hold them for 30 s when lost
+# Something that MAY be a person (a body without a face yet, a face seen once): the look-around stops and the head
+# holds on it, with more pictures and the face search in every picture, for up to CHECK_S. No face by then: that
+# direction is left alone for CHECK_SKIP_S (a poster, a coat). KK: it saw someone, looked away for 10 s, came back
+# and turned too far: a person needs 3 pictures (and 2 with their face) before it reacts, and at 2 pictures a second
+# with the head still moving they slid out of the picture first.
+CHECK_S, CHECK_SKIP_S, CHECK_MAX_M = 4.0, 20.0, 5.0
 # Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
 # this much above the middle of the picture (0.08 x the picture height).
 HEAD_GAIN, FACE_HIGH = 0.6, 0.08
@@ -252,6 +258,8 @@ class Life:
         self.log = deque(maxlen=25)            # what it did (console)
         self._idle = {'next': 0.0, 'pan': 0.0, 'tilt': None, 'speed': 60}
         self._watch = None                     # the person it is watching while idle (see WATCH_S)
+        self._check = None                     # {'id', 'angle', 'since'}: a closer look at maybe-a-person (CHECK_S)
+        self._check_skip = []                  # [(until, room angle)]: had a look there, no face
         self.track = None                      # track mode ("track faces / the ball"): see track_start()
         self.last_hello_t = 0.0                # when it last said hello to someone (SAME_PERSON_S)
         self._head_goal = None
@@ -353,8 +361,16 @@ class Life:
             return 0.0
         return math.hypot(p['x'] - self.station['x'], p['y'] - self.station['y'])
 
-    def forget_recent(self):
-        """Forget who it greeted lately (they may be greeted again at once). For tests and the console."""
+    def forget_recent(self, where=False):
+        """Forget who it greeted lately (they may be greeted again at once). For tests and the console.
+        where=True: also where it last saw someone (no searching there) and the spots it already had a look at."""
+        if where:
+            if self.state in ('greet', 'offer', 'engaged', 'follow'):
+                self.target = None
+                self._set('idle', 'forgot who I was with (test)')
+            self.target_last, self._watch = None, None
+            self._check_skip = []
+            self._end_check()
         self.recent.clear()
         self.greeted_names.clear()
         self.cooldown_until = 0.0
@@ -605,7 +621,10 @@ class Life:
             self.last_person_t = now
         crisis = st is not None and st.mode == 'crisis'
         if p is not None:
-            busy = self.state in ('greet', 'offer', 'engaged') or bool(people) or self._watch is not None
+            if self._check is not None and self.state != 'idle':
+                self._end_check()
+            busy = (self.state in ('greet', 'offer', 'engaged') or bool(people) or self._watch is not None
+                    or self._check is not None)
             # pictures per second: the Coral does its work on its own chip (cheap), the face search runs on
             # the Pi's processor (heavy, and only when the Coral saw someone): more pictures with a Coral.
             coral = bool((p.hello or {}).get('coral'))
@@ -774,7 +793,18 @@ class Life:
             w.update(angle=tr.angle, elev=tr.elev, t=now, sway=0)
             if now - w['since'] > WATCH_S:                # a minute of watching: a short look around, then back
                 w['break_until'], w['since'] = now + WATCH_BREAK_S, now + WATCH_BREAK_S
+            self._end_check()
+            self._stop_looking_around()
+            if self.msg.startswith('is that someone'):
+                self.msg = f"watching {tr.name or 'someone'}"
             return self._look_at(tr, speed=120)
+        maybe = self._maybe_person(c, now)
+        if maybe == 'hold':
+            return None
+        if maybe is not None:
+            self.gaze = None
+            self._stop_looking_around()
+            return self._look_at(maybe, speed=120, nod=False)
         last = self.target_last
         if not w and last and now - last['t'] < WATCH_LOST_S:   # just talked to them / offered help: keep watching
             w = self._watch = {'id': last.get('id'), 'since': now, 'angle': last['angle'], 'elev': last.get('elev', 0.0),
@@ -784,6 +814,49 @@ class Life:
         self._watch = None
         self.gaze = None
         self._idle_head(c)
+
+    def _maybe_person(self, c, now):
+        """Something in the picture that may be a person but doesn't count yet (seen in fewer than 3 pictures, or
+        no face seen yet with 'only real faces'): have a closer look (see CHECK_S). Returns its track, or None."""
+        p = self.perception
+        if p is None or not c.get('look_at_people'):
+            self._end_check()
+            return None
+        self._check_skip = [s for s in self._check_skip if s[0] > now]
+        face_only = c.get('face_only', True)
+        pool = [t for t in p.people(max_age=1.0, confirmed=False)
+                if not (t.confirmed and (not face_only or getattr(t, 'has_face', True)))
+                and not (t.dist and t.dist > CHECK_MAX_M)
+                and not any(abs(_norm(t.angle - a)) < 15 for _, a in self._check_skip)]
+        ck = self._check
+        if ck is not None:
+            tr = next((t for t in pool if t.id == ck['id']), None) or \
+                min((t for t in pool if abs(_norm(t.angle - ck['angle'])) < 15),
+                    key=lambda t: abs(_norm(t.angle - ck['angle'])), default=None)
+            if tr is not None and now - ck['since'] < CHECK_S:
+                ck.update(id=tr.id, angle=tr.angle, seen=now)
+                return tr
+            if tr is not None or now - ck.get('seen', ck['since']) > 1.5:
+                if tr is not None:                     # looked long enough: no face
+                    self._check_skip.append((now + CHECK_SKIP_S, ck['angle']))
+                self._end_check()
+                return None
+            return 'hold'                              # gone for a moment: the head stays where it is
+        if not pool:
+            return None
+        tr = min(pool, key=lambda t: abs(self._bearing(t) - self._head_pan()))
+        self._check = {'id': tr.id, 'angle': tr.angle, 'since': now, 'seen': now}
+        p.set_faces_always(True, 'check')
+        self.msg = 'is that someone? having a closer look'
+        return tr
+
+    def _end_check(self):
+        if self._check is not None:
+            self._check = None
+            if self.msg.startswith('is that someone'):
+                self.msg = 'watching for people'
+            if self.perception is not None:
+                self.perception.set_faces_always(False, 'check')
 
     def _hold_gaze(self, w, now):
         """Lost them for a moment: keep looking where they were; after 3 s small searching moves around that spot."""
@@ -856,7 +929,7 @@ class Life:
         tr = self._track() or self._reacquire()
         if tr is None:
             self.stop_moving()
-            if now - (self.target_last or {}).get('t', now) > 2.5:
+            if now - (self.target_last or {}).get('t', self.since) > 2.5:
                 self._not_interested(speak=False, why='they went away')
             return
         self._look_at(tr, speed=200)
@@ -879,7 +952,7 @@ class Life:
         tr = self._track() or self._reacquire()
         if tr is None:
             self.stop_moving()
-            lost_for = now - (self.target_last or {}).get('t', now)
+            lost_for = now - (self.target_last or {}).get('t', self.since)   # (no last sighting: never stuck here)
             self._search(c)
             if lost_for > 8:
                 self._end_conversation('they left')
@@ -901,7 +974,7 @@ class Life:
         if tr is None:
             self.stop_moving()
             self._search(c)
-            if now - (self.target_last or {}).get('t', now) > 10:
+            if now - (self.target_last or {}).get('t', self.since) > 10:
                 self._set('idle', 'lost the person I was following')
                 self.target = None
                 if not self._busy_talking():
@@ -1302,8 +1375,11 @@ class Life:
         # Each servo on its own (up/down too); a nod always goes; never wait more than 1 s, so it can't freeze.
         now = time.time()
         try:
-            pan_ok = now - self._steer_t[0] >= 1.0 or tr.last >= rig.busy_until(('pan',)) + HEAD_SETTLE_S
-            tilt_ok = nodding or now - self._steer_t[1] >= 1.0 or tr.last >= rig.busy_until(('tilt',)) + HEAD_SETTLE_S
+            # (the 1 s fallback only once that servo stopped: a slow head (KK: 20°/s) takes longer than 1 s for a
+            # big turn, and steering from a picture taken during it made the head turn too far)
+            bp, bt = rig.busy_until(('pan',)), rig.busy_until(('tilt',))
+            pan_ok = (now - self._steer_t[0] >= 1.0 and now >= bp) or tr.last >= bp + HEAD_SETTLE_S
+            tilt_ok = nodding or (now - self._steer_t[1] >= 1.0 and now >= bt) or tr.last >= bt + HEAD_SETTLE_S
         except Exception:
             pan_ok = tilt_ok = True
         if not (pan_ok or tilt_ok):
@@ -1411,6 +1487,7 @@ class Life:
             idle['motion_t'] = now
             self._feel('curious', 2)
             rig.look(pan=_clamp(mot[1], -pl, pl), tilt=_clamp(lvl + mot[2], 0, tr), speed=150)
+            self._idle_moved(rig)
             idle['next'] = now + 2.5
             return
         if now < idle['next']:
@@ -1421,6 +1498,7 @@ class Life:
         if c.get('lively') and random.random() < 0.25:
             pan = _clamp(rig.angle('pan') + random.choice([-1, 1]) * random.uniform(15, 30), -pl, pl)
             rig.look(pan=pan, speed=160)
+            self._idle_moved(rig)
             idle['next'] = now + random.uniform(0.8, 1.5)
             return
         # calm looks over the WHOLE allowed range (it used only 3/4 of it), and up and down too: mostly up where
@@ -1434,7 +1512,32 @@ class Life:
         else:
             tilt = random.uniform(0, max(0.0, lvl - 3)) if lvl > 5 else 0
         rig.look(pan=pan, tilt=_clamp(tilt, 0, tr), speed=random.uniform(40, 70))
-        idle['next'] = now + random.uniform(2.5, 6.0)
+        self._idle_moved(rig)
+        # the pause counts from when the head STOPS (a slow head, e.g. 20°/s, was moving nearly all the time, and
+        # pictures taken while it moves are blurred: people slid through the picture unseen)
+        idle['next'] = max(now, rig.busy_until() if hasattr(rig, 'busy_until') else now) + random.uniform(2.0, 4.5)
+
+    def _idle_moved(self, rig):
+        try:
+            self._idle['move_until'] = rig.busy_until()
+        except Exception:
+            self._idle['move_until'] = 0.0
+
+    def _stop_looking_around(self):
+        """Someone (or maybe someone) came into the picture while the head was turning to look somewhere else: stop
+        that turn at once (KK: it went on turning away from the person for 10 s, then came back for them). Face contact
+        (_look_at) then turns to them from a still picture. (Turning straight to the direction seen in the picture
+        taken DURING the turn was tried: 28-33° overshoot at 90 °/s, that direction is not sure enough.)"""
+        if time.time() >= self._idle.get('move_until', 0.0):
+            return
+        self._idle['move_until'] = 0.0
+        rig = self.rig()
+        if rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None:
+            return
+        try:
+            rig.look(pan=rig.angle('pan'), tilt=rig.angle('tilt'))
+        except Exception:
+            pass
 
     def _search(self, c):
         """Lost the person: look where they were going; turn the body if beyond the head's reach."""

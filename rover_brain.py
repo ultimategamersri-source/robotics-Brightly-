@@ -3126,6 +3126,9 @@ def _life_action(action, data=None):
     if action == 'forget_recent':
         _LIFE.forget_recent()
         return True, 'It may greet everyone again now.'
+    if action == 'forget_where':                       # tests: also forget where it last saw someone
+        _LIFE.forget_recent(where=True)
+        return True, 'It forgot where it last saw someone.'
     if action == 'stop':
         _LIFE.stop_moving()
         _LIFE.operator_took_over('console stop')

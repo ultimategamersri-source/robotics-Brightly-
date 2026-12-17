@@ -295,6 +295,11 @@ emoji, markdown or links are ever spoken).
 * **Only real faces** (Settings → Behaviour, on): it starts looking at / greeting someone only after their face was
   found in 2 pictures (not a body, a poster or movement); then it stays with them also from behind. It keeps looking at
   a person for **15 s** after the hello (was 5 s).
+* **A closer look** (session 13): when something that may be a person comes into the picture (not yet in 3 pictures,
+  or no face yet), the look-around stops at once and the head holds on it for up to 4 s with more pictures and the face
+  search in every picture ("is that someone? having a closer look"). A face → it watches / greets them; none → that
+  spot is left alone for 20 s. The head steers only from pictures taken after it stopped (counting the camera's ~0.12 s
+  delay), so it doesn't turn past people.
 
 ### The robot's own USB microphone (session 12, `brightly_ears.py`)
 It finds the USB mic itself (`/proc/asound`: the first USB card that can record) and learns the room's background

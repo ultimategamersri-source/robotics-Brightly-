@@ -110,7 +110,7 @@ answers with an emoji title line like the real one.
 ```bash
 cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/life_scenarios.py /path/face.jpg
 ```
-53 checks (incl. the Head position card and, since session 11, the crisis plan: asks the operator, countdown, decides,
+56 checks (incl. the Head position card and, since session 11, the crisis plan: asks the operator, countdown, decides,
 "no need, I know the way" → left, timeout → search, "I'm hurt" → alert), prints `FAILED: none`. **The photo must be laid out like Lena's**: `fake_world.py` cuts x 35-74 %, y 31-80 %
 of it as "the face". Session 10 used scikit-image's astronaut photo with the face moved there (any face photo: find the
 face with YuNet, paste it at that spot on a grey canvas). The greet / follow checks depend on timing: run 2-3 times
@@ -119,6 +119,25 @@ before trusting a FAIL (old and new code both missed one now and then). Checks: 
 moving by itself is off), catches up to ~1 m, turns the body when they go behind, "stop following",
 "go back to your spot" (back within 0.5 m), crisis plan, power off/on, heat guard (75 / 79 / 72 °C).
 `fake_world.py` writes `$W/world_state.json` (robot pose, person, where the camera points) for debugging.
+The greet / "no interest" person stands at 2.3 m (session 13): the fake camera's faces read ~20 % too close after the
+Camera check (2.0 m → 1.54 m), right on the 1.5 m "came close" line. Start the fake robot fresh for each run (the
+suite leaves Brightly talking to the person), and stop a fake robot started from another checkout first
+(`pkill -f <that checkout>/tools/dev/harness.py`): two hold the same port.
+
+## Head turning to a person (session 13): no overshoot, no 10 s wander
+
+```bash
+cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/head_track.py /path/face.jpg 20 90
+```
+Same fake world as `life_scenarios.py` (not at the same time). For each head speed (here 20 and 90 °/s, KK uses 20) a
+person appears at +35°, -28° and +60°; it measures, from the first picture with them well inside it: how long until the
+head is on them, how far it turned past them, and how often it turned back. Prints `FAILED: none`. Finding someone who
+is outside the picture depends on where the look-around happens to point (random), so that time is printed, not checked.
+Before session 13 a person at +60° with head speed 20 got 21.6° of overshoot; after it 0-4° in every run. At 90 °/s
+the overshoot / turning back is printed but not checked: a fast look-around stops 0-12° past someone who came in from
+the side. The test uses the `forget_where` life action (forget where it last saw someone; also ends a conversation)
+between runs. Best on a freshly started fake robot (after `life_scenarios.py` it works since session 13, but a fresh
+start gives clean numbers).
 
 ## Look-around without a robot
 
