@@ -1,10 +1,15 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-17, end of **session 12** (§7j: USB mic finds itself + automatic loudness, the school chatbot only when
-Brightly doesn't know + no emojis spoken, 15 s face watching + only real faces, "track faces or balls", "report me if you
-see a blue thing" until "stop reporting", "take a photo" → the new **Gallery** tab, sketch v4.4 DHT11 or DHT22, a parts
-guide for KK's new parts). Session 11b is in `main` (PR #12, merged 2026-12-17). Session 12 is on branch
-`claude/amazing-hamilton-bs3a8j` = PR #13, NOT merged into `main` yet: see §9 step 0.
+Updated 2026-12-17, **session 14** (§7l: hearing: the language comes from the voice (German!), online hearing no
+longer silently skipped, whisper races it after 2 s, the USB mic turns itself down when it clips, a lone "Rover" →
+"Yes?", Hindi / Tamil no longer dropped as noise, the tablet + robot mic answer a sentence once; new
+`python3 ~/brightly_ears.py test`). Session 13 (§7k: the head turning to people: no overshoot, no 10 s wander) is on the
+same branch. Session 12 (§7j: USB mic finds itself + automatic
+loudness, the school chatbot only when Brightly doesn't know + no emojis spoken, 15 s face watching + only real faces,
+"track faces or balls", "report me if you see a blue thing" until "stop reporting", "take a photo" → the new **Gallery**
+tab, sketch v4.4 DHT11 or DHT22, a parts guide for KK's new parts) is in `main` (PR #13, merged 2026-12-17); session
+11b too (PR #12). Sessions 13 + 14 are on branch `claude/amazing-hamilton-bs3a8j` (restarted from `main`), not merged
+yet: see §9 step 0.
 
 Before that: session 11b (after PR #10: watching people, no repeat hello, steady head aim, object
 boxes, Tanglish, online hearing, Camera check, sketch v4.3 quicker + filtered obstacle sensors with a raw test; all on
@@ -20,9 +25,9 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`).
-> `main` has sessions 11 + 11b (PRs #10, #12); session 12 is on branch `claude/amazing-hamilton-bs3a8j`
-> (not merged yet: start from that branch unless it was merged). First read `docs/HANDOFF.md` completely
-> (section 7j is the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> `main` has sessions 11, 11b and 12 (PRs #10, #12, #13); sessions 13 + 14 are on branch
+> `claude/amazing-hamilton-bs3a8j` (not merged yet: start from that branch unless it was merged). First read
+> `docs/HANDOFF.md` completely (sections 7k and 7l are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given. Then do the "Next session: to-do list" in section 9,
 > in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
@@ -792,9 +797,112 @@ KK's asks, in order. Everything on the fake robot only; **nothing of session 12 
   The session-11b code missed 2 other checks in 1 of 2 runs, so the suite is timing-flaky; nothing of session 12 is on
   the go-back path, but watch "back at its spot" if it keeps failing.
 
+## 7k. Session 13 (2026-12-17, branch `claude/amazing-hamilton-bs3a8j` restarted from `main` after PR #13)
+
+KK on the real robot (session 12 installed, head speed 20): "tracking is very failure … if it finds a person it goes for
+like 10 secs and then comes back … then it turns left too much then adjust … sometimes it makes it sometimes it loses
+it". Also: "mic not working" (no details yet: §9 step 0-mic).
+
+Measured first on the fake robot (`tools/dev/head_track.py`, closed loop): with the old code a person at +60° and head
+speed 20 got **21.6° overshoot** and a turn back; twice in 25 s the person was never found. Causes and fixes:
+* **The 10 s wander:** while nobody counts yet, only 2-3 pictures a second are analysed; a person needs 3 pictures (and
+  with "only real faces" 2 with their face) before anything reacts, and the calm look-around kept turning the head (at
+  20 °/s nearly all the time), so they slid out of the picture first. Now: something that MAY be a person (fewer than 3
+  pictures, or no face yet) → `_maybe_person`: the look-around stops at once (`_stop_looking_around`), the head holds on
+  them with more pictures (rate 6) and face search in every picture (`set_faces_always(True, 'check')`; the perception
+  now keeps reasons, so watch rules / track mode don't switch it off) for up to `CHECK_S` 4 s; no face by then = that
+  direction is left alone for 20 s (`CHECK_SKIP_S`; a poster, a coat). Console: "is that someone? having a closer look".
+* **A look-around turn is cut short** when someone appears (it used to finish the turn away from them, then come back).
+  The calm look-around's pause now counts from when the head STOPS (2-4.5 s), so slow heads also get still pictures.
+* **Overshoot:** (1) the picture file is written ~0.12 s after the camera took it (`CAM_LAG_S`, env
+  `PERCEPTION_CAM_LAG`): the head angle of THEN is used; (2) a picture taken while the head turned (or just stopped,
+  `MOVING_WIN_S` 0.3 s) moves a person's direction only a little (0.3 instead of 0.65) and never counts as them walking
+  (fake "walking" speed made the prediction run ahead up to 27°); (3) `_look_at`'s 1 s fallback steers only once the
+  servo stopped (a 20 °/s turn takes longer than 1 s).
+* After, at KK's head speed 20 (6 runs × 3 places): on them within 1-2 s of appearing, 0-4° past them, at most one
+  turn back. At 90 °/s a fast look-around (up to 70 °/s) still stops 0-12° past someone who came in from the side and
+  now and then turns back twice (printed by the test, not checked). Tried and dropped: turning straight to the
+  direction seen in a picture taken during the turn (28-33° overshoot).
+* A test-only `forget_where` life action exposed that engaged / follow / offer waited forever when the last sighting
+  was missing (`lost_for` counted from "now"): they now count from when the state began.
+* **Tests (fakes):** life_scenarios from a fresh start 56, 55, 56 (the miss = the known flaky head-card jog), after
+  moving its greet person from 2.0 to 2.3 m: the fake camera reads that face at 1.54 m, on the 1.5 m "came close"
+  line, and with faces centred better "no interest" failed 3 of 5 runs (old code 0 of 2; old code itself had 51/56 and
+  56/56 in 2 clean runs). session12.py 36/36, session12.js, smoke.js, scenarios.js 81/81, session11.js all pass;
+  test_scan ALL OK.
+
+## 7l. Session 14 (2026-12-17, same branch): hearing and understanding
+
+KK: "it doesn't understand voice clearly even through being online … even though it might take 3 s to answer and not
+more than that … i may talk in german it should detect first of all … u find every mistake that could occur in every
+scenario and fix em". KK's mic: `mics` → USB PnP Sound Device (`plughw:CARD=Device,DEV=0`); `level` → loudest talking
+**9075** (RMS of 32 ms: very loud, the peaks almost certainly clip); whisper = `ggml-tiny.en.bin` only (English only).
+
+What was wrong (found in the code; none of it measured on the robot):
+* **Online hearing was silently skipped** whenever Gemini had failed ONE chat question (429 / 503 / slow): `hear()` used
+  the chat's provider order, which leaves out a resting Gemini, so every sentence then went to the Pi's tiny English-only
+  whisper. Now hearing has its **own** rest (`_Slot.hear_*`, client `_hear_failed`): only a rejected key or hearing's own
+  failures (10 → 20 → 40 → 60 s; 429: Retry-After) skip it, and while it rests whisper starts at once. Console Health
+  "Speech-to-text" shows the online hearing state (`hear_status()`).
+* **The language was guessed from the words only** (`brightly_lang.detect` word lists: "Kannst du mir helfen?" = English).
+  Now Gemini answers `LANG: de` + `TEXT: …` (`CLOUD_HEAR_PROMPT`, `parse_heard`, tolerant of markdown / code fences /
+  plain text); `LAST_STT.lang_sure`; `_language_of` trusts it for that sentence (`detect(…, sure=True)`: Hindi / Tamil in
+  English letters stay hi-en / ta-en, plainly English words stay English, another script follows its script). The word
+  lists know more German (du, mir, kannst, ß, umlauts…) for typed text and whisper. 15 more languages have names / eSpeak
+  voices (sv, da, no, fi, cs, ro, hu, he, sk, bg, hr, sr, tl, si, as). A short German answer ("Gern geschehen!") is spoken
+  with the German voice (speak() uses the turn's language as the hint for 60 s).
+* **Hindi / Tamil from the mics were dropped as "noise"**: the phantom check kept only a-z, so a Devanagari / Tamil
+  sentence became '' (= noise), on the robot mic AND the tablet. `is_phantom()` works for every script; with the online
+  AI only real noise words count ("Thank you" is answered); whisper's German TV lines ("Untertitel im Auftrag des ZDF")
+  are noise.
+* **Slow:** HEAR_TIMEOUT 6 s, then whisper from zero. Now `transcribe()` races: online first; whisper also starts after
+  `EARS_WHISPER_AFTER_S` 2 s; online is preferred until `EARS_ONLINE_WAIT_S` 4 s; an online failure starts whisper at
+  once; `HEAR_TIMEOUT_S` 5. Gemini hears with the least thinking the model takes (`minimal`, then `low`, then off: a
+  400 about thinking moves to the next and it is remembered), maxOutputTokens 1024, optional `GEMINI_HEAR_MODEL` /
+  `GEMINI_HEAR_THINKING` (a wrong hear model falls back to the main one).
+* **USB mic overloaded:** clipping (samples ≥ 32000) is measured per sentence; `MicGain` finds the card's capture control
+  with `amixer -c CARD scontents` (`parse_mixer`; the USB PnP mic = 'Mic' 0-16 + 'Auto Gain Control') and turns it down
+  12 % of its range (24 % when ≥ 2 % clipped) after a sentence with ≥ 0.5 % clipped (or two with ≥ 0.05 %), never below
+  30 %; up one step after 3 very quiet sentences. `EARS_AUTO_VOLUME=0` = never. Quiet sentences are made louder (≤ 6x)
+  before hearing. The mic card shows the volume, its auto gain and the last change.
+* **Stale sound / hearing itself:** the listener read the mic only between sentences, so while the brain thought (2-6 s)
+  sound piled up and "is the robot talking?" was asked when it was READ. Now a reader thread reads all the time and tags
+  each piece with "robot talking" when it was recorded; sentences are cut by sound time (not the clock); the end pause is
+  cut to 0.35 s; 0.5 s is kept before the start (soft "R" of Rover).
+* **A lone "Rover"** (then a pause, then the question) was answered as "Rover" (answer-all) or the question was ignored
+  (wake-word mode). Now: name only (also "Hey Rover", "Okay Rover") → it says "Yes?" (in the heard language; `_ears_wake`)
+  and the next sentence within 8 s needs no name (robot mic + tablet in wake-word mode). Wake words also match the usual
+  misspellings (grover, rova, brightley…) and Hindi / Tamil / Telugu / Kannada / Malayalam / Bengali script; Gemini is
+  told to write the name as "Rover"; "Okay Rover, stop!" → "stop!".
+* **The tablet and the robot mic both heard one sentence** → two answers. `_same_sentence_twice` (60 % same words within
+  6 s from the other microphone) answers once.
+* **Understanding:** a spoken message adds `HEARD_RULES` to the AI's instructions (not the small offline model): words can
+  be misheard ("principle" = principal, "rower" = Rover…), guess the meaning, ask again only if it makes no sense.
+* Start line: `Hearing: online AI first (Gemini: any language, it says which), whisper as the backup (ok (…))`. A USB mic
+  plugged in while Settings → Robot's own microphone is Off now prints a hint (KK's "mic not working" may be that).
+* New for KK (robot program stopped): `python3 ~/brightly_ears.py test` (one sentence: loudness, clipping, what the
+  online AI and whisper heard, language, times), `… volume` / `… volume 60%`, `level` now says CLIPPING.
+* **Tests (fakes only):** `tools/dev/hearing.py` 73/73 (parsing, wake word, noise in every script, cutting by sound time,
+  robot-voice drop, clipping, fake amixer, the online/whisper race with a fake whisper program, the listener end to
+  end, languages); `tools/dev/session14.py` 21/21 on the fake robot with `FAKE_CLOUD=1` (German heard + German answer
+  rule, Hindi answered, chat busy → hearing still online, Gemini down → whisper in 2.4 s then 0.3 s, lone "Rover",
+  two mics once, console); brightly_llm unit tests 29/29; session12.py, session12.js, smoke.js, scenarios.js 81/81,
+  session11.js pass; life_scenarios: see §10. The fake Gemini now answers hearing requests (`$W/say.txt`,
+  `$W/say_lang.txt`) and has `gemini=chatbusy`; the last AI instructions are in `$W/cloud_prompt.txt`.
+
 ---
 
 ## 8. Known problems / honest limits
+
+* **Session 14, fakes only.** Gemini's real answer to the new two-line prompt (LANG / TEXT), the "minimal" thinking level
+  for the real model, the real time per sentence and `amixer sset Mic capture N` on KK's mic were never run here (no
+  keys, no mic). If the Gemini answer comes without the two lines, the words are still used (language from the words).
+  The auto volume only reacts AFTER a clipped sentence (the first one or two may still be distorted): KK can set it once
+  with `volume 60%`. Whisper is still tiny.en on KK's Pi: without internet German is not understood (§9 0-mic).
+
+* **Session 13, fakes only.** The head fixes were measured in the fake world (perfect servo, no motion blur, a pasted
+  face). The real SG90 lags more; if it still overshoots a little, `PERCEPTION_CAM_LAG=0.2` in ~/.bashrc is the first
+  knob. A person standing still with their back turned is looked at for 4 s, then ignored there for 20 s.
 
 * **Session 12, all on fakes only.** The USB mic fix is a diagnosis from the code + a synthetic test, not KK's mic. The
   Coral object classes (ball, cup…) were never tested (no Coral here): with the Coral off only faces, people and colours
@@ -892,12 +1000,20 @@ KK's asks, in order. Everything on the fake robot only; **nothing of session 12 
 
 ## 9. Next session: to-do list (in this order)
 
-0. **Merged yet?** Branch `claude/amazing-hamilton-bs3a8j` (session 12) is PR #13 (opened 2026-12-17 at KK's ask).
-   If it is merged, use `main` again. Until then, the update block must use the branch, not `main`:
+0. **Merged yet?** Session 12 is in `main` (PR #13). Sessions 13 + 14 (§7k, §7l) are on branch
+   `claude/amazing-hamilton-bs3a8j` (no PR yet; KK decides). Until it is merged, the update block must use the branch, not `main`:
    `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz …`
    (STARTUP_PROCEDURE §2 has the full block).
-0-mic. **USB mic:** after the update, Settings → Robot's own microphone → USB (device auto). Does it answer? If not, get
-   `python3 ~/brightly_ears.py mics` and `python3 ~/brightly_ears.py level` (talk at 1 m) and the "why ignored" line.
+0-head. **Session 13 head on the real robot:** stand at the side (out of view), step in: does the head stop and turn to
+   you within ~2 s, without going past you? Console line "is that someone? having a closer look". If it still turns
+   a bit too far: `PERCEPTION_CAM_LAG=0.2` in ~/.bashrc.
+0-mic. **Session 14 hearing on the real robot** (KK: "doesn't understand voice clearly", German): Settings → Robot's own
+   microphone = USB (the start lines say if a USB mic is plugged in but Off). With the robot stopped:
+   `python3 ~/brightly_ears.py test` → is it "OVERLOADED"? (then `… volume 60%`, test again, and
+   `sudo alsactl store` keeps it after a reboot); what did the online AI hear, which language, how many seconds? Then
+   with the robot running: German "Rover, kannst du mir helfen?" → German answer + voice? A lone "Rover" → "Yes?".
+   Health → Speech-to-text: "online AI hears (…, X s)". Without internet German needs a multilingual whisper model
+   (`ggml-base.bin`, §4) and a German voice (`de_DE-thorsten-medium`, Settings → Languages).
 0-s12. **Session 12 on the real robot:** "take a photo" (Gallery), "report me if you see a blue thing" (hold up something
    blue; false reports from clothes / posters?), "stop reporting", "track faces" (Alive off), the 15 s face watching
    (does it look away too late now?), a school question on the tablet (Logs: `[SCHOOL]` → chatbot; small talk without
@@ -943,7 +1059,16 @@ KK's asks, in order. Everything on the fake robot only; **nothing of session 12 
 
 ## 10. History (short)
 
-* Session 12 (2026-12-17, branch `claude/amazing-hamilton-bs3a8j`; 11b went into main as PR #12): USB mic auto device + automatic
+* Session 14 (2026-12-17, same branch): hearing (§7l): language from the voice (Gemini LANG/TEXT), online hearing with its
+  own rest (no silent whisper), online/whisper race, Hindi/Tamil not "noise", clipping + auto mic volume, reader thread
+  (no stale sound), lone "Rover" → "Yes?", one answer for two mics, misheard-words rule, `ears test` / `volume`.
+  Fakes only.
+
+* Session 13 (2026-12-17, branch `claude/amazing-hamilton-bs3a8j` from main): head tracking (closer look at a maybe-person,
+  look-around stops for people, camera lag + moving pictures, no 1 s re-steer mid-turn), engaged / follow never stuck
+  without a last sighting, `tools/dev/head_track.py`. Fakes only. KK's USB mic still silent (diagnosis asked).
+
+* Session 12 (2026-12-17, branch `claude/amazing-hamilton-bs3a8j`, merged as PR #13; 11b went into main as PR #12): USB mic auto device + automatic
   loudness + answer everything + live mic card; school chatbot only on [SCHOOL]; no emojis spoken; 15 s face watching,
   only real faces; track mode; watch rules with reports + photos; "take a photo" + Gallery tab; sketch v4.4 (DHT11);
   parts guide §13. Fakes only.

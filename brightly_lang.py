@@ -31,6 +31,11 @@ NAMES = {   # code: (English name, own name, eSpeak voice)
     'ko': ('Korean', '한국어', 'ko'), 'th': ('Thai', 'ไทย', 'th'), 'vi': ('Vietnamese', 'Tiếng Việt', 'vi'),
     'id': ('Indonesian', 'Bahasa Indonesia', 'id'), 'ms': ('Malay', 'Bahasa Melayu', 'ms'),
     'sw': ('Swahili', 'Kiswahili', 'sw'), 'pl': ('Polish', 'Polski', 'pl'),
+    'sv': ('Swedish', 'Svenska', 'sv'), 'da': ('Danish', 'Dansk', 'da'), 'no': ('Norwegian', 'Norsk', 'nb'),
+    'fi': ('Finnish', 'Suomi', 'fi'), 'cs': ('Czech', 'Čeština', 'cs'), 'ro': ('Romanian', 'Română', 'ro'),
+    'hu': ('Hungarian', 'Magyar', 'hu'), 'he': ('Hebrew', 'עברית', 'he'), 'sk': ('Slovak', 'Slovenčina', 'sk'),
+    'bg': ('Bulgarian', 'Български', 'bg'), 'hr': ('Croatian', 'Hrvatski', 'hr'), 'sr': ('Serbian', 'Српски', 'sr'),
+    'tl': ('Filipino', 'Filipino', 'fil'), 'si': ('Sinhala', 'සිංහල', 'si'), 'as': ('Assamese', 'অসমীয়া', 'as'),
 }
 # 'hi-en' = Hindi written in English letters ("Hinglish"): answered the same way, spoken with the English voice
 NAMES['hi-en'] = ('Hinglish (Hindi in English letters)', 'Hinglish', 'en-us')
@@ -66,7 +71,12 @@ _WORDS = {   # very common words written in Latin letters
     'fr': {'le', 'les', 'des', 'est', 'je', 'vous', 'nous', 'où', 'bonjour', 'merci', 'comment', 'pourquoi',
            'suis', 'avez', 'êtes', 'une', 'un', 'pas', 'cest', "c'est", 'oui', 'toilettes', 'moi'},
     'de': {'der', 'die', 'das', 'und', 'ist', 'ich', 'sie', 'wo', 'wie', 'hallo', 'danke', 'bitte', 'nicht', 'ein',
-           'eine', 'ja', 'nein', 'mein', 'haben', 'bin', 'toilette'},
+           'eine', 'ja', 'nein', 'mein', 'haben', 'bin', 'toilette', 'du', 'dich', 'dir', 'mir', 'mich', 'kannst',
+           'kann', 'können', 'konnen', 'möchte', 'mochte', 'gibt', 'es', 'wir', 'ihr', 'sind', 'auf', 'zu', 'zum',
+           'zur', 'mit', 'für', 'fur', 'von', 'nach', 'auch', 'noch', 'schon', 'heute', 'morgen', 'gut', 'guten',
+           'tag', 'tschüss', 'tschuss', 'entschuldigung', 'warum', 'wann', 'wer', 'welche', 'helfen', 'hilfe',
+           'bibliothek', 'schule', 'lehrer', 'zimmer', 'geht', 'gehen', 'zeig', 'zeigen', 'sehr', 'aber', 'oder',
+           'jetzt', 'hier', 'dort', 'dem', 'den', 'des', 'einen', 'einem', 'kein', 'keine', 'viel', 'vielen'},
     'it': {'il', 'gli', 'che', 'dove', 'come', 'ciao', 'grazie', 'sono', 'voglio', 'perché', 'questo', 'bagno'},
     'pt': {'onde', 'obrigado', 'obrigada', 'você', 'não', 'olá', 'quero', 'estou', 'banheiro', 'uma', 'um'},
     'id': {'apa', 'saya', 'anda', 'dimana', 'terima', 'kasih', 'tidak', 'ini', 'itu', 'mau', 'bisa', 'selamat'},
@@ -78,9 +88,39 @@ _EN = {'the', 'is', 'are', 'you', 'what', 'where', 'how', 'can', 'please', 'than
 _URDU_HINT = re.compile('[ٹڈڑںھےۓ]')
 
 
-def detect(text, hint=None):
-    """Language code of a sentence. hint = what whisper said it heard (trusted for Latin-letter text)."""
+# letters that only some Latin-letter languages use: a strong sign even in a short sentence
+_LETTERS = [('ß', 'de'), ('ñ', 'es'), ('¿', 'es'), ('¡', 'es'), ('ã', 'pt'), ('õ', 'pt'), ('ç', None), ('œ', 'fr'),
+            ('ş', 'tr'), ('ğ', 'tr'), ('ı', 'tr'), ('ł', 'pl'), ('ą', 'pl'), ('ę', 'pl'), ('ő', 'hu'), ('ű', 'hu'),
+            ('ř', 'cs'), ('ů', 'cs'), ('å', None), ('ø', None), ('ä', None), ('ö', None), ('ü', None)]
+_SCRIPT_OF = {'hi': 'hi', 'mr': 'hi', 'ne': 'hi', 'ta': 'ta', 'te': 'te', 'kn': 'kn', 'ml': 'ml', 'bn': 'bn',
+              'as': 'bn', 'pa': 'pa', 'gu': 'gu', 'or': 'or', 'ar': 'ar', 'ur': 'ar', 'fa': 'ar', 'ru': 'ru',
+              'uk': 'ru', 'bg': 'ru', 'sr': 'ru', 'el': 'el', 'th': 'th', 'ko': 'ko', 'ja': 'ja', 'zh': 'zh',
+              'he': 'he', 'si': 'si'}
+
+
+def detect(text, hint=None, sure=False):
+    """Language code of a sentence. hint = what the ears heard it as (whisper, or the online AI). sure=True: the
+    online AI heard the language from the voice itself and this is that sentence: it is trusted, except that
+    Hindi / Tamil written in English letters stays 'hi-en' / 'ta-en' (answered the same way), and a sentence
+    clearly in another script follows its script."""
     t = str(text or '')
+    if sure and hint and re.fullmatch(r'[a-z]{2,3}(?:-en)?', str(hint)):
+        script = detect(t)                         # what the letters alone say
+        latin = not any(ord(ch) > 0x24F and ch.isalpha() for ch in t)
+        if hint in MIXED or (hint in ('hi', 'ta') and latin and script in MIXED):
+            return script if script in MIXED else hint
+        en_words = sum(1 for w in re.findall(r"[a-z']+", t.lower()) if w in _EN)
+        if latin and hint != 'en' and script == 'en' and en_words >= 2:
+            return 'en'                            # plainly English words (an accent made the AI guess another)
+        if hint in ('hi', 'ta') and latin:
+            return hint + '-en'                    # Hindi / Tamil heard, written in English letters
+        if not latin and script != 'en' and _SCRIPT_OF.get(hint) != _SCRIPT_OF.get(script, script):
+            return script                          # the letters are clearly another language's script
+        return hint
+    return _detect(t, hint)
+
+
+def _detect(t, hint=None):
     counts = {}
     for ch in t:
         o = ord(ch)
@@ -99,10 +139,16 @@ def detect(text, hint=None):
             if code == 'ja' or (code == 'zh' and counts.get('ja')):
                 return 'ja'
             return code
-    words = re.findall(r"[a-zà-ÿ'ıışğç]+", t.lower())
+    words = re.findall(r"[a-zà-ÿ'ıışğçłąęőűřůœ]+", t.lower())
     if not words:
         return hint if hint in NAMES else 'en'
     score = {code: sum(1 for w in words if w in vocab) for code, vocab in _WORDS.items()}
+    low = t.lower()
+    for ch, code in _LETTERS:                      # ß, ñ, ł...: worth a word each
+        if ch in low and code:
+            score[code] = score.get(code, 0) + 1
+    if re.search('[äöü]', low):                    # umlauts: German more likely than the others
+        score['de'] = score.get('de', 0) + 1
     en = sum(1 for w in words if w in _EN)
     best, n = max(score.items(), key=lambda kv: kv[1])
     if n >= 2 and n > en:

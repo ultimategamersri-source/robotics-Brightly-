@@ -41,6 +41,12 @@ TMP = '/dev/shm' if os.path.isdir('/dev/shm') else '/tmp'
 FACE_W_M, PERSON_H_M, SHOULDERS_M = 0.16, 1.6, 0.5
 CONFIRM_HITS = 3
 FORGET_S = 3.0
+# The picture file is written some time after the camera took it (rpicam-vid's MJPEG pipe, ~1 frame at 10 fps): the
+# head angle of THEN is what counts, else a picture during a turn is read as "they are further along" = overshoot.
+CAM_LAG_S = float(os.environ.get('PERCEPTION_CAM_LAG', '0.12'))
+# A picture taken while the head was turning (or had just stopped: a servo lags behind its estimate) gives a less
+# sure direction: it moves a person's direction only a little and doesn't count as them walking (KK: turned too far).
+MOVING_WIN_S, MOVING_DEG = 0.3, 1.5
 
 
 def norm(a):
@@ -74,9 +80,10 @@ class Track:
         dt = max(1e-3, t - self.last)
         self._steady_aim(det)
         if self.hits:
-            a = 0.65
+            moving = det.get('moving')
+            a = 0.3 if moving else 0.65
             diff = norm(det['angle'] - self.angle)
-            self.speed = 0.6 * self.speed + 0.4 * max(-90.0, min(90.0, diff / dt))
+            self.speed = 0.6 * self.speed + (0.0 if moving else 0.4 * max(-90.0, min(90.0, diff / dt)))
             self.angle = norm(self.angle + a * diff)
             self.elev = a * det['elev'] + (1 - a) * self.elev
             if det['dist'] and self.dist:
@@ -322,8 +329,12 @@ class Perception:
             self.want_colors = colors
             self._send({'cmd': 'colors', 'want': colors})
 
-    def set_faces_always(self, on):
-        on = bool(on)
+    def set_faces_always(self, on, why='main'):
+        """Face search in every picture while any reason wants it: 'main' (track faces, watch rules: rover_brain) or
+        'check' (the life engine has a closer look at something that may be a person)."""
+        self._face_whys = getattr(self, '_face_whys', set())
+        (self._face_whys.add if on else self._face_whys.discard)(why)
+        on = bool(self._face_whys)
         if on != self.faces_always:
             self.faces_always = on
             self._send({'cmd': 'faces', 'always': on})
@@ -420,10 +431,14 @@ class Perception:
         return out
 
     def _on_result(self, res):
-        t = float(res.get('t') or time.time())
+        t = float(res.get('t') or time.time()) - CAM_LAG_S
         head = self.head_at(t) if self.head_at else {'pan': 0.0, 'tilt': 0.0}
         head = head or {'pan': 0.0, 'tilt': 0.0}
+        before = (self.head_at(t - MOVING_WIN_S) if self.head_at else None) or head
+        moving = (abs(head['pan'] - before['pan']) > MOVING_DEG or abs(head['tilt'] - before['tilt']) > MOVING_DEG)
         dets = self._detections(res, head)
+        for d in dets:
+            d['moving'] = moving
         now = time.time()
         with self.lock:
             self.result_n += 1

@@ -206,6 +206,12 @@ if you know it. Never invent facts, prices, times or promises: if you don't know
 call a person. If they are upset, apologise once, stay calm and offer to call a person. Thank them
 when they say goodbye."""
 
+# The latest message was SPOKEN (session 14): speech-to-text makes mistakes
+HEARD_RULES = """The latest message was spoken and written down by speech recognition, so a word can be wrong
+("principle" for "principal", "rower" or "over" for your name Rover, "fees" for "keys", a German or Indian name
+spelled oddly). Understand what the person most likely meant from the whole conversation and answer that. Only if
+it still makes no sense, say you did not catch it and ask them to say it again (one short sentence)."""
+
 # Talking like a thoughtful person, not a machine (session 11)
 ADVICE_RULES = """Speak like a thoughtful, caring person at a front desk, not like a machine. When someone shares a
 worry or a problem (lost, late, stressed about an exam, had a fight, feels unwell), first acknowledge it in a
@@ -388,21 +394,34 @@ def _vision_ai(prompt, jpegs):
 
 def _cloud_hear(wav, hear):
     """brightly_ears.CLOUD_HEAR: write down a spoken sentence with the online AI (Gemini, much better than whisper on
-    the Pi, also for Tamil / Hindi). None = not used now (offline, no Gemini, switched off): whisper does it."""
+    the Pi, any language, and it says which language it heard). None = not used now (offline, no Gemini, switched
+    off): whisper does it. Gemini resting for CHAT (busy, 429) does not stop hearing: hearing has its own rest."""
     if CLOUD_LLM is None or not getattr(CLOUD_LLM, 'can_hear', lambda: False)() or (_net is not None and not _net.online):
         return None
     if _STATE is not None and (_STATE.s.get('language') or {}).get('online_hear') is False:
         return None
     import brightly_ears
-    prompt = brightly_ears.CLOUD_HEAR_PROMPT
-    if hear and hear != 'auto':
-        try:
-            import brightly_lang
-            prompt += f" The person speaks {brightly_lang.name(hear)}."
-        except Exception:
-            pass
-    r = CLOUD_LLM.hear(prompt, wav, timeout=float(os.environ.get('HEAR_TIMEOUT_S', '6')))
+    r = CLOUD_LLM.hear(brightly_ears.hear_prompt(hear), wav, timeout=brightly_ears.HEAR_TIMEOUT_S)
     return r.text
+
+
+_YES = {'en': 'Yes?', 'de': 'Ja?', 'hi': 'जी?', 'ta': 'சொல்லுங்க?', 'te': 'చెప్పండి?', 'es': '¿Sí?', 'fr': 'Oui ?',
+        'it': 'Sì?', 'hi-en': 'Haan ji?', 'ta-en': 'Sollunga?'}
+
+
+def _ears_wake():
+    """Someone said only "Rover": answer at once (no AI needed) and the ears take the next sentence."""
+    lang = 'en'
+    try:
+        import brightly_ears
+        st = brightly_ears.LAST_STT
+        if st.get('lang_sure') and time.time() - st.get('t', 0) < 10:
+            lang = st.get('lang') or 'en'
+    except Exception:
+        pass
+    if _STATE is not None and not _STATE.power:
+        return
+    speak(_YES.get(lang, 'Yes?'), lang=lang if lang in _YES and lang not in ('en', 'hi-en', 'ta-en') else None)
 
 
 def _front_distance():
@@ -1287,6 +1306,10 @@ def speak(text, force=False, lang=None):
     try:                                  # no emojis / markdown read out loud (KK: the chatbot's title emoji)
         import brightly_lang
         clean = brightly_lang.speakable(clean)
+        if lang is None and _turn_lang not in (None, 'en') and time.time() - _turn_lang_t < 60:
+            # an answer to a German question: "Gern geschehen!" has no word the detector knows, so the turn's
+            # language helps (an English sentence is still found as English)
+            lang = brightly_lang.detect(clean, brightly_lang.reply_language(_turn_lang))
     except Exception:
         pass
     if not clean:
@@ -1776,6 +1799,8 @@ def build_system_prompt(user_message='', local=False, mode=None, who='visitor'):
         parts.append(brightly_lang.prompt_rule(brightly_lang.reply_language(_turn_lang)))
     except Exception:
         pass
+    if _turn_source in _VOICE_SOURCES and not local:      # (the small offline model: short prompt)
+        parts.append(HEARD_RULES)
     if (mode or (_STATE.mode if _STATE is not None else 'standby')) != 'crisis':
         parts.append("Treat [Customer] people kindly: short helpful answers, offer to call a person if unsure."
                      if local else CUSTOMER_RULES)
@@ -2225,6 +2250,8 @@ _customer_since = 0.0         # the customer's own track starts here (a new pers
 _conv_id = None               # this conversation's name in ~/brightly_data/conversations
 _turn_help = False            # this turn asked for the supervisor
 _turn_lang = 'en'             # the language of this turn's message (brightly_lang): the answer is in it
+_turn_lang_t = 0.0            # when it was set
+_turn_source = 'console'      # who brought this turn's message (tablet / robot mic / console ...)
 _turn_via = None              # who answered this turn: None = Brightly itself, 'school chatbot'
 _HELP = {'open': False, 'state': None, 't': None, 'text': '', 'source': '', 'how': '', 'count': 0}
 
@@ -2402,29 +2429,57 @@ def _strip_wake(text):
 
 
 def _language_of(text, source):
-    """The language of a message: from the text itself, helped by what whisper heard (tablet / robot mic)."""
-    hint = None
+    """The language of a message: from the text itself, helped by what the ears heard (tablet / robot mic). When the
+    online AI heard the language from the voice itself (LAST_STT lang_sure) and this is that sentence, it is
+    trusted: "Kannst du mir helfen?" is German even though it has none of the usual German words."""
+    hint, sure = None, False
     try:
         import brightly_ears
         st = brightly_ears.LAST_STT
-        if source in ('tablet', 'robot mic', 'ears', 'portal voice') and time.time() - st.get('t', 0) < 15:
+        if source in _VOICE_SOURCES and time.time() - st.get('t', 0) < 15:
             hint = st.get('lang')
+            norm = lambda x: ' '.join(re.sub(r'[^\w ]+', ' ', str(x or '').lower()).split())
+            said = norm(_strip_wake(text))
+            sure = bool(st.get('lang_sure')) and bool(said) and said in norm(st.get('text'))
     except Exception:
         pass
     try:
         import brightly_lang
-        return brightly_lang.detect(text, hint)
+        return brightly_lang.detect(text, hint, sure=sure)
     except Exception:
         return 'en'
 
 
+_last_voice = {'t': 0.0, 'words': set(), 'source': None}
+_voice_lock = threading.Lock()
+
+
+def _same_sentence_twice(text, source):
+    """The tablet AND the robot's own mic both heard one sentence: answer it once. True = drop this one."""
+    if source not in _VOICE_SOURCES:
+        return False
+    words = set(re.findall(r'\w+', _strip_wake(text).lower()))
+    with _voice_lock:                    # checked when it ARRIVES (before waiting for the brain)
+        now, last = time.time(), _last_voice
+        twice = (last['source'] not in (None, source) and now - last['t'] < 6 and words and last['words']
+                 and len(words & last['words']) / float(len(words | last['words'])) >= 0.6)
+        if not twice:
+            _last_voice.update(t=now, words=words, source=source)
+    return bool(twice)
+
+
 def handle_instruction(ser, user_input, source='console'):
     """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
-    global _turn_help, _turn_lang, _turn_via
+    global _turn_help, _turn_lang, _turn_via, _turn_lang_t, _turn_source
+    if _same_sentence_twice(user_input, source):
+        print(f"  [ears] {source} heard the same sentence as the other microphone: answered once")
+        return ''
     with _brain_lock:
         _turn_help = False
         _turn_via = None
         _turn_lang = _language_of(user_input, source)
+        _turn_lang_t = time.time()
+        _turn_source = source
         if source != 'console':
             print(f"\nYou ({source}): {user_input}")
         else:
@@ -3020,13 +3075,21 @@ def apply_robot_mic():
     if _PORTAL is not None:
         _PORTAL.ears = None
     if want == 'off':
+        try:                             # KK: "mic not working" -- a USB mic is plugged in but switched off here
+            import brightly_ears
+            usb = [c for c in brightly_ears.capture_cards() if c['usb']]
+            if usb:
+                print(f"  [ears] a USB microphone is plugged in ({usb[0]['name']}) but the robot's own microphone is "
+                      "Off: Settings > Robot's own microphone > USB microphone to talk to it without the tablet")
+        except Exception:
+            pass
         return
     try:
         import brightly_ears
         src = 'udp' if want == 'esp32' else 'usb'
         device = _STATE.s.get('robot_mic_device', 'auto')
         _ears = brightly_ears.Ears(src, lambda text: handle_instruction(_SER, text, 'robot mic'),
-                                   is_busy=_robot_is_talking, device=device,
+                                   is_busy=_robot_is_talking, device=device, on_wake=_ears_wake,
                                    answer_all=lambda: bool(_STATE.s.get('robot_mic_answer_all', True)),
                                    threshold=int(_STATE.s.get('robot_mic_threshold', 0) or 0)).start()
         if _PORTAL is not None:
@@ -3126,6 +3189,9 @@ def _life_action(action, data=None):
     if action == 'forget_recent':
         _LIFE.forget_recent()
         return True, 'It may greet everyone again now.'
+    if action == 'forget_where':                       # tests: also forget where it last saw someone
+        _LIFE.forget_recent(where=True)
+        return True, 'It forgot where it last saw someone.'
     if action == 'stop':
         _LIFE.stop_moving()
         _LIFE.operator_took_over('console stop')
@@ -3477,8 +3543,12 @@ def main():
     try:
         import brightly_ears
         brightly_ears.CLOUD_HEAR = _cloud_hear
-        print("  Hearing: online AI first (Gemini) when the internet is up, whisper as the backup"
-              if CLOUD_LLM is not None and getattr(CLOUD_LLM, 'can_hear', lambda: False)() else "  Hearing: whisper (no Gemini key)")
+        if CLOUD_LLM is not None and hasattr(CLOUD_LLM, 'hear_status'):
+            brightly_ears.HEAR_STATUS = CLOUD_LLM.hear_status
+        print("  Hearing: online AI first (Gemini: any language, it says which), whisper as the backup"
+              f" ({brightly_ears.whisper_status()})"
+              if CLOUD_LLM is not None and getattr(CLOUD_LLM, 'can_hear', lambda: False)()
+              else f"  Hearing: whisper only (no Gemini key): {brightly_ears.whisper_status()}")
     except Exception as e:
         print(f"  Hearing: whisper ({e})")
     local_ok = check_server()
@@ -3568,7 +3638,7 @@ def main():
         try:
             import brightly_ears
             _ears = brightly_ears.start(src, lambda text: handle_instruction(ser, text, 'ears'),
-                                        is_busy=_robot_is_talking)
+                                        is_busy=_robot_is_talking, on_wake=_ears_wake)
             if _portal is not None:
                 _portal.ears = _ears
         except Exception as e:

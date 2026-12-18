@@ -77,6 +77,12 @@ class _Slot:
     down_since_t: Optional[float] = None
     detail: Optional[str] = None       # the last problem in plain words
     latency_s: Optional[float] = None  # how long the last answer took
+    hear_rest_until: float = 0.0       # hearing (speech -> text) rests on its own, apart from chat
+    hear_fails: int = 0
+    hear_ok_t: Optional[float] = None
+    hear_fail_t: Optional[float] = None
+    hear_detail: Optional[str] = None
+    hear_latency_s: Optional[float] = None
 
 
 def plain_reason(e: "P.ProviderError") -> str:
@@ -159,21 +165,73 @@ class FailoverLLM:
         return any(getattr(s.provider, "supports_hearing", False) for s in self._slots)
 
     def hear(self, prompt: str, wav: bytes, timeout: float = 8.0) -> LLMResult:
-        """Write down speech (WAV bytes) with the first provider that can hear (Gemini). A failure here does NOT
-        count against the provider for chat (the robot then just uses its own whisper)."""
+        """Write down speech (WAV bytes) with the first provider that can hear (Gemini).
+
+        Hearing has its OWN rest, separate from chat: when Gemini failed a chat question (busy, 429) and chat
+        moved to NVIDIA, hearing still asks Gemini (before session 14 it then silently used the Pi's English-only
+        whisper, which is why the robot "did not understand" while online). Only a rejected key, or hearing's own
+        recent failures, skip it. A failure here does not count against the provider for chat."""
         errors = []
-        for slot in [s for s in self._attempt_order() if getattr(s.provider, "supports_hearing", False)]:
+        now = self._clock()
+        with self._lock:
+            slots = [s for s in self._slots if getattr(s.provider, "supports_hearing", False)
+                     and not (s.last_error == P.AUTH and now < s.rest_until)]
+            ready = [s for s in slots if now >= s.hear_rest_until]
+        if slots and not ready:                    # resting after failures: whisper at once, no waiting
+            soon = min(s.hear_rest_until for s in slots) - now
+            raise AllProvidersFailed([(slots[0].provider.name, P.ProviderError(
+                P.NETWORK, f"online hearing rests {soon:.0f} s more after: {slots[0].hear_detail or 'a failure'}"))])
+        for slot in ready:
             start = time.monotonic()
             try:
                 text = slot.provider.hear(prompt, wav, timeout, self._transport)
             except P.ProviderError as e:
                 errors.append((slot.provider.name, e))
+                self._hear_failed(slot, e)
                 continue
-            return LLMResult(text, slot.provider.name, slot.provider.model,
-                             time.monotonic() - start, [n for n, _ in errors])
+            latency = time.monotonic() - start
+            with self._lock:
+                slot.hear_fails = 0
+                slot.hear_rest_until = 0.0
+                slot.hear_detail = None
+                slot.hear_ok_t = time.time()
+                slot.hear_latency_s = latency
+            return LLMResult(text, slot.provider.name, getattr(slot.provider, "hear_model", None) or slot.provider.model,
+                             latency, [n for n, _ in errors])
         if not errors:
-            errors.append(("none", P.ProviderError(P.BAD_REQUEST, "no provider that can hear (needs a Gemini key)")))
+            why = "the Gemini key was rejected" if slots else "no provider that can hear (needs a Gemini key)"
+            errors.append(("none", P.ProviderError(P.AUTH if slots else P.BAD_REQUEST, why)))
         raise AllProvidersFailed(errors)
+
+    def hear_status(self) -> Optional[dict]:
+        """Online hearing's health for the console (no keys)."""
+        now = self._clock()
+        with self._lock:
+            for s in self._slots:
+                if getattr(s.provider, "supports_hearing", False):
+                    return {"provider": s.provider.name,
+                            "model": getattr(s.provider, "hear_model", None) or s.provider.model,
+                            "ok_t": s.hear_ok_t, "fail_t": s.hear_fail_t, "fails": s.hear_fails,
+                            "detail": s.hear_detail, "resting_for_s": max(0.0, round(s.hear_rest_until - now, 1)),
+                            "latency_s": None if s.hear_latency_s is None else round(s.hear_latency_s, 2)}
+        return None
+
+    def _hear_failed(self, s: "_Slot", e: "P.ProviderError") -> None:
+        """Hearing failed: rest hearing a little (a dead network should not cost every sentence a long wait)."""
+        if e.kind == P.RATE_LIMIT:
+            rest = min(max(e.retry_after or 20.0, 5.0), 120.0)
+        elif e.kind in (P.NETWORK, P.SERVER):
+            rest = min(10.0 * 2 ** min(s.hear_fails, 3), 60.0)        # 10, 20, 40, 60 s
+        elif e.kind == P.AUTH:
+            rest = 3600.0
+        else:
+            rest = 0.0                                                 # empty / odd answer: next sentence tries again
+        with self._lock:
+            s.hear_fails += 1
+            s.hear_fail_t = time.time()
+            s.hear_detail = plain_reason(e)
+            s.hear_rest_until = self._clock() + rest
+        log.warning("LLM %s hearing failed (%s); hearing rests %.0fs", s.provider.name, e.kind, rest)
 
     def ask(self, prompt: str, system: Optional[str] = None, **kw) -> LLMResult:
         msgs = ([{"role": "system", "content": system}] if system else [])
@@ -388,7 +446,9 @@ def from_env(env: Optional[dict] = None, **kw) -> FailoverLLM:
         built["gemini"] = P.GeminiProvider(
             env["GEMINI_API_KEY"], env.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             int(budget) if budget else None,
-            env.get("GEMINI_THINKING_LEVEL", "").strip() or None)
+            env.get("GEMINI_THINKING_LEVEL", "").strip() or None,
+            hear_model=env.get("GEMINI_HEAR_MODEL", "").strip() or None,
+            hear_thinking=env.get("GEMINI_HEAR_THINKING", "").strip() or None)
     if env.get("LOCAL_LLM_BASE_URL"):
         built["local"] = P.OpenAICompatibleProvider(
             "local", env["LOCAL_LLM_BASE_URL"], env.get("LOCAL_LLM_MODEL", "local"))

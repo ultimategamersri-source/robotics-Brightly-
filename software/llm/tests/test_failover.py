@@ -51,14 +51,84 @@ def make(transport, clock=None, **kw):
 class FailoverTests(unittest.TestCase):
     def test_hear_sends_audio_to_gemini_and_does_not_rest_chat(self):
         t = FakeTransport([P.HttpResponse(500, {}, {}), gemini_ok("principal office enga")], [nvidia_ok()])
-        llm = make(t)
+        llm = make(t, FakeClock())
         self.assertTrue(llm.can_hear())
         with self.assertRaises(AllProvidersFailed):            # nvidia can't hear: no fallback to it
             llm.hear("write it down", b"RIFF....WAVE")
+        n = len(t.calls)
+        with self.assertRaises(AllProvidersFailed):            # hearing rests a little: not asked (whisper at once)
+            llm.hear("write it down", b"RIFF....WAVE")
+        self.assertEqual(len(t.calls), n)
+        llm._clock.t += 11
         self.assertEqual(llm.hear("write it down", b"RIFF....WAVE").text, "principal office enga")
         part = t.calls[-1][3]["contents"][0]["parts"][1]["inline_data"]
         self.assertEqual(part["mime_type"], "audio/wav")
         self.assertEqual(llm.ask("hello").provider, "gemini")   # a hearing failure didn't rest gemini for chat
+
+    def test_hear_still_asks_gemini_when_chat_rested_it(self):
+        # session 14: chat got a 429 from Gemini and moved to NVIDIA; hearing must still use Gemini (before,
+        # it silently fell back to the Pi's English-only whisper)
+        clock = FakeClock()
+        t = FakeTransport([P.HttpResponse(429, {}, {}), gemini_ok("LANG: de\nTEXT: Wo ist die Bibliothek?")],
+                          [nvidia_ok()])
+        llm = make(t, clock)
+        self.assertEqual(llm.ask("hello").provider, "nvidia")          # gemini rests for chat
+        r = llm.hear("write it down", b"RIFF....WAVE")
+        self.assertEqual((r.provider, r.text), ("gemini", "LANG: de\nTEXT: Wo ist die Bibliothek?"))
+        self.assertEqual(llm.ask("hello").provider, "nvidia")          # chat's rest is unchanged
+        self.assertIsNotNone(llm.hear_status()["ok_t"])
+
+    def test_hear_skips_a_rejected_key_but_not_a_busy_one(self):
+        clock = FakeClock()
+        t = FakeTransport([P.HttpResponse(403, {}, {})], [nvidia_ok()])
+        llm = make(t, clock)
+        llm.ask("hello")                                               # gemini key rejected
+        n = len(t.calls)
+        with self.assertRaises(AllProvidersFailed):
+            llm.hear("write it down", b"RIFF....WAVE")
+        self.assertEqual(len(t.calls), n)                              # not even asked
+
+    def test_hear_rests_on_its_own_after_a_network_failure(self):
+        clock = FakeClock()
+        t = FakeTransport([P.ProviderError(P.NETWORK, "timed out"), gemini_ok("LANG: en\nTEXT: hello")],
+                          [nvidia_ok()])
+        llm = make(t, clock)
+        with self.assertRaises(AllProvidersFailed):
+            llm.hear("w", b"RIFF")
+        st = llm.hear_status()
+        self.assertEqual(st["fails"], 1)
+        self.assertGreater(st["resting_for_s"], 0)
+        self.assertEqual(llm.ask("hello").provider, "gemini")          # chat is not rested by hearing
+        clock.t += 60
+        self.assertEqual(llm.hear("w", b"RIFF").text, "LANG: en\nTEXT: hello")
+        self.assertEqual(llm.hear_status()["fails"], 0)
+
+    def test_hear_uses_little_thinking_and_falls_back_when_refused(self):
+        t = FakeTransport([P.HttpResponse(400, {}, {"error": {"message": "Thinking level MINIMAL is not supported"}}),
+                           gemini_ok("LANG: en\nTEXT: hi")], [nvidia_ok()])
+        llm = FailoverLLM([P.GeminiProvider("G", "gemini-test", thinking_level="low")], transport=t,
+                          clock=FakeClock())
+        self.assertEqual(llm.hear("w", b"RIFF").text, "LANG: en\nTEXT: hi")
+        cfgs = [c[3]["generationConfig"].get("thinkingConfig") for c in t.calls]
+        self.assertEqual(cfgs, [{"thinkingLevel": "minimal"}, {"thinkingLevel": "low"}])
+        llm.hear("w", b"RIFF")                                         # remembered: low straight away
+        self.assertEqual(t.calls[-1][3]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertGreaterEqual(t.calls[-1][3]["generationConfig"]["maxOutputTokens"], 600)
+
+    def test_hear_model_falls_back_to_the_main_model(self):
+        t = FakeTransport([P.HttpResponse(404, {}, {"error": {"message": "models/x is not found"}}),
+                           gemini_ok("LANG: en\nTEXT: hi")], [nvidia_ok()])
+        prov = P.GeminiProvider("G", "gemini-main", hear_model="gemini-wrong", hear_thinking="off")
+        llm = FailoverLLM([prov], transport=t, clock=FakeClock())
+        self.assertEqual(llm.hear("w", b"RIFF").model, "gemini-main")
+        self.assertIn("gemini-wrong:generateContent", t.calls[0][1])
+        self.assertIn("gemini-main:generateContent", t.calls[1][1])
+        self.assertNotIn("thinkingConfig", t.calls[1][3]["generationConfig"])
+
+    def test_from_env_hear_settings(self):
+        llm = from_env({"GEMINI_API_KEY": "x", "GEMINI_HEAR_MODEL": "gemini-hear", "GEMINI_HEAR_THINKING": "low"})
+        g = llm._slots[0].provider
+        self.assertEqual((g.hear_model, g._hear_configs[0]), ("gemini-hear", {"thinkingLevel": "low"}))
 
     def test_uses_first_provider_when_healthy(self):
         t = FakeTransport([gemini_ok()], [nvidia_ok()])

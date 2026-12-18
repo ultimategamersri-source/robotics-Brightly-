@@ -295,16 +295,36 @@ emoji, markdown or links are ever spoken).
 * **Only real faces** (Settings → Behaviour, on): it starts looking at / greeting someone only after their face was
   found in 2 pictures (not a body, a poster or movement); then it stays with them also from behind. It keeps looking at
   a person for **15 s** after the hello (was 5 s).
+* **A closer look** (session 13): when something that may be a person comes into the picture (not yet in 3 pictures,
+  or no face yet), the look-around stops at once and the head holds on it for up to 4 s with more pictures and the face
+  search in every picture ("is that someone? having a closer look"). A face → it watches / greets them; none → that
+  spot is left alone for 20 s. The head steers only from pictures taken after it stopped (counting the camera's ~0.12 s
+  delay), so it doesn't turn past people.
 
 ### The robot's own USB microphone (session 12, `brightly_ears.py`)
 It finds the USB mic itself (`/proc/asound`: the first USB card that can record) and learns the room's background
 noise: speech starts at 3.5 × the quiet level (180-4000), so a quiet mini mic works. By default it answers everything it
 hears (like the tablet). Settings → Robot's own microphone shows the live loudness and why a sentence was ignored.
 
+### Hearing clearly (session 14)
+* **Online first, whisper as the race partner:** each sentence goes to Gemini, which writes it down AND says which
+  language it heard (`LANG: de` / `TEXT: …`). If Gemini has not answered after 2 s, whisper on the Pi starts too; Gemini
+  is still preferred until 4 s; if Gemini fails, whisper's answer is used at once. Hearing keeps working when Gemini is
+  busy for chat questions (it has its own short rest), and a dead connection is skipped for 10-60 s instead of waited on.
+* **The language comes from the voice:** the answer and the voice follow it (German question → German answer, German
+  voice). Hindi / Tamil written in English letters stay Hinglish / Tanglish.
+* **The mic itself:** sound is read all the time and marked when the robot was talking (it never answers itself, even
+  after a long think); a sentence that overloads the USB mic (clipping) turns its volume down a step (never below 30 %),
+  very quiet ones turn it up; quiet sentences are made louder before hearing.
+* **"Rover." then a pause:** it says "Yes?" and takes the next sentence without the name. The tablet and the robot mic
+  hearing the same sentence → one answer. Spoken messages tell the AI that words can be misheard.
+* Test from PuTTY (robot stopped): `python3 ~/brightly_ears.py test`.
+
 ### Languages (`brightly_lang.py`)
-Hearing: with a multilingual whisper model (`ggml-base.bin`) whisper finds the language itself (`-l auto`). Answering:
-the AI is told to answer in the language of the message (script + common Hinglish words also count). Speaking: a Piper
-voice for that language if one is in `~/piper/piper`, otherwise eSpeak. Stop words work in any language ("ruko", "रुको").
+Hearing: the online AI says the language it heard (session 14); offline, a multilingual whisper model (`ggml-base.bin`)
+finds the language itself (`-l auto`). Answering: the AI is told to answer in the language of the message (script +
+common words also count). Speaking: a Piper voice for that language if one is in `~/piper/piper`, otherwise eSpeak.
+Stop words work in any language ("ruko", "रुको").
 
 ### Social sense (`brightly_social.py`)
 * **Greetings that fit the moment:** the date line (`today_text()`: day, part of day, special days in India and the
