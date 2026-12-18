@@ -279,6 +279,7 @@ asked. Commands ("turn left", "take a photo") never go to it. Without the cloud 
 offline brain can't say `[SCHOOL]`). Settings card: "only when Brightly doesn't know" (default) or "first, for every
 school question". Its answers lose their emoji title line before they are spoken (`brightly_lang.speakable`: no
 emoji, markdown or links are ever spoken).
+**Session 15 (KK: "I asked what is the fees, it says it doesn't know"):** the real AI sometimes said "I don't know" itself instead of `[SCHOOL]` (its customer rule "if you don't know, say so" won). Now the school rule says it wins, and the code checks too: a school-fact question (`school_question`: fees, admissions, timings, … in English, German, Hindi, Tamil) + a "don't know" answer (`says_unknown`) → the chatbot is asked all the same (once; not when it was already asked first). PuTTY shows why it wasn't asked (`[chatbot] not asked: switched off …` / `no internet` / `it had no answer (…)`). Ask the service directly: `python3 ~/brightly_chatbot.py what is the fees`.
 
 ### Watching for things, tracking, photos (session 12, `brightly_watch.py`)
 * **"Report me if you see a blue thing"** = a *watch rule* (kept in `~/brightly_data/watch.json` until "stop

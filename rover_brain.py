@@ -203,12 +203,12 @@ way a good front desk does: welcome them, listen to what they actually need, and
 two short spoken sentences (no lists, no long explanations). If the question is unclear, ask ONE short
 question back. Offer the next useful step (guide them to the place, or call a person). Use their name
 if you know it. Never invent facts, prices, times or promises: if you don't know, say so and offer to
-call a person. If they are upset, apologise once, stay calm and offer to call a person. Thank them
+call a person (a school fact goes to the information desk instead, when that rule is given below). If they are upset, apologise once, stay calm and offer to call a person. Thank them
 when they say goodbye."""
 
 # The latest message was SPOKEN (session 14): speech-to-text makes mistakes
 HEARD_RULES = """The latest message was spoken and written down by speech recognition, so a word can be wrong
-("principle" for "principal", "rower" or "over" for your name Rover, "fees" for "keys", a German or Indian name
+("principle" for "principal", "rower" or "over" for your name Rover, "feeds" for "fees", a German or Indian name
 spelled oddly). Understand what the person most likely meant from the whole conversation and answer that. Only if
 it still makes no sense, say you did not catch it and ask them to say it again (one short sentence)."""
 
@@ -2685,7 +2685,11 @@ def _run_instruction(ser, user_input, source):
         try:
             import brightly_chatbot
             bot = brightly_chatbot.get()
-            if bot.usable(_who(source)) and (_net is None or _net.online):
+            if not bot.usable(_who(source)):
+                print("  [chatbot] not asked: switched off on the Dashboard (or not for this person)")
+            elif _net is not None and not _net.online:
+                print("  [chatbot] not asked: no internet")
+            else:
                 print("ROVER-1: ... (Brightly doesn't know: asking the school chatbot)", end='\r', flush=True)
                 answer, _raw = bot.ask(text, _who(source))
         except ImportError:
@@ -2695,6 +2699,22 @@ def _run_instruction(ser, user_input, source):
             print(f"  ({time.time()-t0:.1f}s, school chatbot)")
             return _say(ser, user_input, answer)
         llm_reply = "I'm afraid I don't have that information. The school office will know. [CMD:NORMAL:S:0]"
+    else:
+        # Session 15 (KK: "I asked what is the fees, it says it doesn't know"): the AI said "I don't know" itself
+        # instead of [SCHOOL]. A school-fact question + a "don't know" answer -> the school chatbot all the same.
+        try:
+            import brightly_chatbot
+            bot = brightly_chatbot.get()
+            if (not beeped and bot.usable(_who(source)) and (_net is None or _net.online) and not bot.first()
+                    and brightly_chatbot.school_question(text) and brightly_chatbot.says_unknown(llm_reply)):
+                print("ROVER-1: ... (Brightly said it doesn't know: asking the school chatbot)", end='\r', flush=True)
+                answer, _raw = bot.ask(text, _who(source))
+                if answer:
+                    _turn_via = 'school chatbot'
+                    print(f"  ({time.time()-t0:.1f}s, school chatbot)")
+                    return _say(ser, user_input, answer)
+        except ImportError:
+            pass
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
         llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)

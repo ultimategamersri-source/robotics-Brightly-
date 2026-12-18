@@ -1,6 +1,6 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-17, **session 14** (§7l: hearing: the language comes from the voice (German!), online hearing no
+Updated 2026-12-18, **session 15**: wiring cards, and the school chatbot is asked when the AI says "I don't know" to a school fact (§10). Sessions 13 + 14 are merged (PR #14). Before that: **session 14** (§7l: hearing: the language comes from the voice (German!), online hearing no
 longer silently skipped, whisper races it after 2 s, the USB mic turns itself down when it clips, a lone "Rover" →
 "Yes?", Hindi / Tamil no longer dropped as noise, the tablet + robot mic answer a sentence once; new
 `python3 ~/brightly_ears.py test`). Session 13 (§7k: the head turning to people: no overshoot, no 10 s wander) is on the
@@ -1059,6 +1059,7 @@ What was wrong (found in the code; none of it measured on the robot):
 
 ## 10. History (short)
 
+* Session 15 (2026-12-18, branch `claude/amazing-hamilton-bs3a8j` after PR #14 merged): wiring cards (`docs/WIRING_CARDS.md`); the school chatbot is asked when the AI says "I don't know" to a school fact (KK: fees question not sent to the service URL), the rule wins over "say you don't know", reasons printed, `brightly_chatbot.py <question>` CLI. Fakes only (the real service answer to "what is the fees" not seen: the session's network can't reach it).
 * Session 14 (2026-12-17, same branch): hearing (§7l): language from the voice (Gemini LANG/TEXT), online hearing with its
   own rest (no silent whisper), online/whisper race, Hindi/Tamil not "noise", clipping + auto mic volume, reader thread
   (no stale sound), lone "Rover" → "Yes?", one answer for two mics, misheard-words rule, `ears test` / `volume`.

@@ -38,7 +38,46 @@ SCHOOL_RULE = ("The school's information desk (a separate chatbot) knows the sch
                "results, staff or teacher names, the principal, rules, uniform, transport, contact details) and the "
                "answer is NOT in 'Things you know', reply with only " + SCHOOL_TAG + " and nothing else (no other "
                "tag). For anything else (greetings, small talk, the robot, the room, requests, general knowledge) "
-               "answer yourself as usual.")
+               "answer yourself as usual. This rule wins over 'if you don't know, say so': never tell a person you don't "
+               "know a school fact, never send them to the office for it, and never guess it: reply " + SCHOOL_TAG + ".")
+# Session 15 (KK: "I asked what is the fees, it says it doesn't know"): the AI does not always answer [SCHOOL]; it
+# sometimes says "I don't know" itself. So the code also checks: a school-fact question + a "don't know" answer ->
+# ask the chatbot anyway. English, German, Hindi and Tamil (in their own letters and in Latin letters).
+_SCHOOL_Q = re.compile(
+    r"\b(?:fees?|fee structure|tuition|admissions?|admit|enrol+(?:ment)?|timings?|time ?table|schedule|holidays?|vacations?|"
+    r"exams?|examinations?|results?|marks|syllabus|curriculum|teachers?|staff|principal|principle|head ?master|"
+    r"head ?mistress|vice principal|uniforms?|transport|school bus|bus (?:route|timing|fees?)|contact (?:number|details)|"
+    r"phone number|e-?mail|address|canteen|hostel|sports day|annual day|events?|ptm|parent.?teacher|"
+    r"scholarships?|cbse|icse|board|classes|sections?|subjects?|clubs?|library|lab|office hours|reception|"
+    r"school (?:hours|time|starts?|ends?|opens?|closes?|reopens?)|when does (?:the )?school|"
+    r"geb(?:ü|ue)hr(?:en)?|schulgeld|kosten|anmeldung|aufnahme|stundenplan|ferien|pr(?:ü|ue)fung(?:en)?|lehrer(?:in|innen)?|"
+    r"schulleiter(?:in)?|direktor(?:in)?|schulbus|(?:ö|oe)ffnungszeiten|unterricht|zeugnis(?:se)?|"
+    r"shulk|dakhila|pravesh|chutti(?:yan)?|pariksha|adhyapak|shikshak|pradhanacharya|kattanam|serkkai|vidumurai|thervu|"
+    r"aasiriyar)\b"
+    r"|फीस|शुल्क|प्रवेश|दाखिला|छुट्टी|परीक्षा|शिक्षक|अध्यापक|प्रधानाचार्य|प्रिंसिपल|समय सारणी"
+    r"|கட்டணம்|சேர்க்கை|விடுமுறை|தேர்வு|ஆசிரியர்|தலைமை ஆசிரியர்", re.I)
+_SAYS_UNKNOWN = re.compile(
+    r"(?:don'?t|do not|doesn'?t|does not) (?:know|have)|not sure|no (?:information|details|data|idea)|"
+    r"(?:not|n't) (?:have|got) (?:that|this|the|any|those|these) (?:information|info|details|data|figures?)|"
+    r"(?:can'?t|cannot|couldn'?t|could not|unable to) (?:find|tell|say|give|share|confirm)|i'?m afraid|"
+    r"(?:school |front )?office (?:will|would|can|could) (?:know|help|tell)|(?:check|ask) (?:with |at )?(?:the )?(?:school )?"
+    r"(?:office|reception|front desk|administration)|"
+    r"wei(?:ß|ss)\b(?:\s+\w+){0,3}?\s+nicht|keine (?:informationen|ahnung|angaben|daten)|nicht sicher|"
+    r"पता नहीं|जानकारी नहीं|मालूम नहीं|नहीं पता|pata nahi|nahi pata|maloom nahi|jaankari nahi|"
+    r"தெரியாது|தகவல் இல்லை|theriyadhu|theriyathu", re.I)
+
+
+def school_question(text):
+    """A question about a school fact (fees, admissions, timings, ...), not a request to the robot."""
+    t = (text or '').strip()
+    return bool(t) and bool(_SCHOOL_Q.search(t)) and not _COMMAND.search(t)
+
+
+def says_unknown(reply):
+    """Brightly's AI answered "I don't know / ask the office" instead of [SCHOOL]."""
+    return bool(_SAYS_UNKNOWN.search(re.sub(r'\[[A-Z_]+:[^\]]*\]', ' ', reply or '')))
+
+
 # A request to the robot ("take a photo", "track faces", "tell me if you see...", "look left"): never the chatbot.
 _COMMAND = re.compile(
     r"^(?:(?:hey|ok(?:ay)?|please|rover|brightly|can you|could you|would you|will you|i want you to)[, ]+)*"
@@ -201,6 +240,7 @@ class Chatbot:
             self.stat.update(state='off_there', detail='switched off in the chatbot\'s own dashboard')
             return None, 'switched off in its own dashboard'
         if not answer or _NO_ANSWER.search(answer):
+            print(f"  [chatbot] it had no answer ({for_speech(answer, 100)!r})")
             return None, 'it had no answer'
         self.stat['answered'] += 1
         print(f"  [chatbot: {lat} s]")
@@ -280,6 +320,13 @@ if __name__ == '__main__':
     import sys
     bot = get()
     if len(sys.argv) > 1 and sys.argv[1] != 'test':
-        print(bot.ask(' '.join(sys.argv[1:]))[0])
+        # python3 ~/brightly_chatbot.py what is the fees: asks the school chatbot directly (robot program not needed)
+        c = bot.cfg()
+        print(f"chatbot: {'on' if c.get('enabled') else 'OFF (Dashboard switch)'} · {clean_url(c.get('url'))} · "
+              f"for {c.get('who')} · asked {'first for school questions' if c.get('when') == 'school' else 'when Brightly does not know'}")
+        q = ' '.join(sys.argv[1:])
+        print(f"school question: {'yes' if school_question(q) else 'no (Brightly answers it itself)'}")
+        spoken, raw = bot.ask(q)
+        print(f"answer for speaking: {spoken!r}" if spoken else f"no answer used: {raw}")
     else:
         print(bot.test())

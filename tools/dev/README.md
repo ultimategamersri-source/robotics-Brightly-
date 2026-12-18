@@ -95,6 +95,8 @@ python3 ~/robotics-Brightly-/tools/dev/session12.py FACE.jpg BLUE.jpg PLAIN.jpg
 ```bash
 cd /tmp/brightly_fake && node ~/robotics-Brightly-/tools/dev/session12.js
 ```
+`session15.py` (9 checks, needs `FAKE_CLOUD=1`; `touch $W/ai_unsure` makes the fake AI answer "I'm afraid I don't know" to school facts instead of `[SCHOOL]`, like the real one did): the chatbot is asked all the same (English and German), small talk / commands / the operator's question / chatbot off → not asked, `[SCHOOL]` → exactly one call, the prompt's rule wins over "say you don't know".
+
 `session12.py` (35 checks, needs `FAKE_CLOUD=1`: the fake Gemini answers `[SCHOOL]` for library / fee / admission
 questions when the prompt has the school rule): "take a photo" → Gallery, /photos/ serves only gallery files, a question
 about photos is no command, caption / delete, "report me if u see blue thing" → a report + photo once, again after it

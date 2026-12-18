@@ -55,8 +55,10 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
                 last = body['contents'][-1]['parts'][0]['text'] if who == 'gemini' else body['messages'][-1]['content']
             except Exception:
                 pass
-            if '[SCHOOL]' in _j.dumps(body) and _re.search(r'library|fees?\b|admission|timetable|uniform', last, _re.I):
+            if '[SCHOOL]' in _j.dumps(body) and _re.search(r'library|fees?\b|admission|timetable|uniform|geb', last, _re.I):
                 text = "[SCHOOL]"
+                if os.path.exists(os.path.join(W, 'ai_unsure')):  # session 15: like the real AI did for KK
+                    text = "I'm afraid I don't know about that. I can call a person for you. [CMD:NORMAL:S:0]"
             with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
                 f.write(f"  asked: {last[-80:]!r} -> {text[:30]!r}\n")
             try:                                          # the last instructions it got (session 14 checks)
