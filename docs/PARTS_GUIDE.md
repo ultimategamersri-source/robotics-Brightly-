@@ -1,5 +1,7 @@
 # Parts guide: where to plug what, when it arrives
 
+**Just want the pins? → [WIRING_CARDS.md](WIRING_CARDS.md): one short card per part, which wire goes to which pin.**
+
 **Session 12 (2026-12-17): KK's new parts (DHT22, DHT11, NEO-6M GPS + antenna, MPU-6050, BMP280, microSD module,
 header strip): see "§13 The parts in KK's photo" at the end. The USB microphone (§3) now finds itself.**
 
@@ -10,7 +12,7 @@ exists and was tested with fake hardware; **not yet** = needs code later.
 
 ## Pin maps (keep these free/used exactly like this)
 
-### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.2**)
+### Arduino Mega 2560 (KK's board, on `/dev/ttyUSB0`, sketch `firmware/rover_motor` **v4.4**)
 
 Sketch v4.x is for the Mega only (new sensor pins for tidier wiring, the camera servos, smooth wheel speeds).
 **v4.2 (session 11)** reads the new sensors on A0, A1, D18–D21, D24–D26; each one is optional (not plugged in = left out,
@@ -52,7 +54,7 @@ camera servos can't go on an Uno (its Servo library breaks PWM on D10 = ENB).
 
 | Where | Used for |
 |---|---|
-| USB (any) | Arduino Uno |
+| USB (any) | Arduino Mega |
 | USB 3 (blue) | Coral TPU |
 | USB (any free) | USB microphone (§3: found by itself since session 12) |
 | CSI camera slot | Pi camera |

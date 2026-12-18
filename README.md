@@ -159,7 +159,8 @@ Page tabs on the left (☰ on a phone), chat on the right, Power ON/OFF and Stan
 * **Health**, **Logs**, **Settings** (voice + Test the voice, tablet ears, people, camera servos, robot microphone,
   crisis plan, languages, smart behaviour, **Guides**: startup procedure, parts guide, test sheet).
 
-Guides: [docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
+Guides: [docs/WIRING_CARDS.md](docs/WIRING_CARDS.md) (one card per part: which wire to which pin) ·
+[docs/PARTS_GUIDE.md](docs/PARTS_GUIDE.md) (where to plug every part, pin maps) ·
 [docs/TEST_SHEET.md](docs/TEST_SHEET.md) (printable test list) · [docs/VOICE_INTEGRATION.md](docs/VOICE_INTEGRATION.md) (voice, microphones).
 
 ## First-time hardware setup
