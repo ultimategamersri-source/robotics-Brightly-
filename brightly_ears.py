@@ -11,7 +11,8 @@ Robot microphone sources:
        It streams raw 16 kHz, 16-bit, mono PCM over Wi-Fi as UDP packets to this Pi, port 5005.
   usb  a USB microphone plugged into the Pi (arecord).
 
-How listening works: a simple loudness detector finds where speech starts and ends, the clip is
+How listening works: a simple loudness detector finds where speech starts and ends, a voice check drops sounds
+with no voice in them (keyboard taps, clicks, knocks: a voice has a pitch, a tap has none), the clip is
 written down by the online AI (Gemini: any language, and it says WHICH language, so the answer and the voice
 follow it) with whisper.cpp on the Pi as the backup, and if it contains the wake word ("rover" or "brightly" by
 default) the rest of the sentence is handed to the brain as an instruction, exactly as if it was typed. A lone
@@ -37,10 +38,13 @@ Settings (environment variables, all optional):
   HEAR_TIMEOUT_S    longest wait for the online AI per sentence (default 5)
   EARS_WHISPER_AFTER_S  whisper also starts when the online AI has not answered after this long (default 2)
   EARS_END_SILENCE  seconds of quiet that end a sentence (default 0.8)
+  EARS_VOICE_CHECK  0 = no voice check: every loud sound is written down (default 1; also in Settings)
 """
 import array
 import glob
+import itertools
 import math
+import operator
 import os
 import queue
 import re
@@ -71,6 +75,18 @@ KEEP_AFTER_S = 0.35                # quiet kept after the last loud part (the re
 MAX_UTTERANCE_S = 12
 PRE_ROLL_S = 0.5                   # keep audio from before the start (soft first sounds like the "R" of Rover)
 CHUNK_SAMPLES = 512                # 32 ms
+# Voice check (KK: "it is thinking that my keyboard tap is actually a voice"): loudness alone lets taps, clicks and
+# knocks through. A voice has a pitch: its sound repeats itself every 2-15 ms and stays steady for a while; a tap
+# rings and dies away within a few milliseconds. A sound only counts as speech when it has VOICE_RUN voiced pieces in
+# a row (two loud 32 ms chunks each, so ~100 ms of a vowel). Tested on recordings: keyboard typing 0 of 19 clips
+# let through, sentences 12 of 12 kept, single short words 17 of 19 kept. Whispering has no pitch: it is ignored.
+VOICE_CHECK = os.environ.get('EARS_VOICE_CHECK', '1') != '0'   # Settings can switch it off too
+VOICE_MIN = 0.7                    # each piece repeats itself at least this well (0..1; a vowel ~0.8-0.99)
+VOICE_PEAK = 0.85                  # ... and one of them at least this well
+VOICE_STEADY = 0.25                # quietest / loudest quarter of a piece: a tap starts or dies away inside it
+VOICE_STEADY_PEAK = 0.4            # ... and one of them at least this steady
+VOICE_RUN = 2
+VOICE_LAGS = (8, 60)               # pitch periods at 4 kHz: 500 Hz (a child's voice) .. 67 Hz (a deep voice)
 CLIP_LEVEL = 32000                 # a sample this big = the mic is overloaded (distorted sound is hard to understand)
 # Online hearing gets this long before whisper also starts (both run; the first good answer wins, online preferred)
 WHISPER_AFTER_S = float(os.environ.get('EARS_WHISPER_AFTER_S', '2.0'))
@@ -591,6 +607,45 @@ def _rms(pcm):
     return int(math.sqrt(sum(x * x for x in a) / len(a)))
 
 
+def voice_facts(pcm):
+    """(repeats, steady) of a short piece of sound (two chunks, ~64 ms).
+
+    steady: the quietest quarter's energy / the loudest quarter's (a vowel ~0.3-1; a tap that starts or dies away
+    inside the piece ~0). repeats: how well the sound repeats itself at a voice's pitch, 0..1 (a vowel 0.8-0.99,
+    a tap, rustle or hiss much less). Pure Python: about 1-3 ms on a Pi 4, only for loud sound."""
+    a = array.array('h', pcm[:len(pcm) // 2 * 2])
+    n = len(a) // 4 * 4
+    if n < 4 * 2 * VOICE_LAGS[1]:
+        return 0.0, 0.0
+    add, mul = operator.add, operator.mul
+    d = list(map(add, map(add, a[0:n:4], a[1:n:4]), map(add, a[2:n:4], a[3:n:4])))   # 4 kHz (and a low-pass)
+    N = len(d)
+    mean = sum(d) // N
+    d = [x - mean for x in d]
+    sq = list(map(mul, d, d))
+    q = N // 4
+    quarters = [sum(sq[i * q:(i + 1) * q]) for i in range(4)]
+    top = max(quarters)
+    if top <= 0:
+        return 0.0, 0.0
+    steady = min(quarters) / top
+    if steady < VOICE_STEADY:
+        return 0.0, steady             # not steady: no need to look for a pitch
+    acc = [0]
+    acc.extend(itertools.accumulate(sq))
+    best = 0.0
+    for lag in range(VOICE_LAGS[0], VOICE_LAGS[1] + 1):
+        e = acc[N - lag] * (acc[N] - acc[lag])
+        if e <= 0:
+            continue
+        s = sum(map(mul, d[:N - lag], d[lag:]))
+        if s > 0:
+            r = s / math.sqrt(e)
+            if r > best:
+                best = r
+    return best, steady
+
+
 class Meter:
     """How loud the microphone is now, the room's background noise and the loudness that counts as speech."""
     def __init__(self, fixed=None):
@@ -600,6 +655,27 @@ class Meter:
         self.level = 0                 # loudest chunk in the last half second
         self._lvl_t = 0.0
         self.peak_speech = 0           # loudest chunk of the last sentence (to check the mic's volume)
+        self.voice_check = VOICE_CHECK  # True/False or fn() -> bool: only sounds with a voice in them are speech
+        self.last_voice = None         # the last sentence's voice check: {'voiced_s', 'best'}
+        self.last_reject = None        # the last sound that was ignored (no voice in it): for the console
+        self.rejected_n = 0
+        self._said_reject = 0.0
+
+    def voice_on(self):
+        v = self.voice_check
+        try:
+            return bool(v() if callable(v) else v)
+        except Exception:
+            return True
+
+    def reject(self, seconds, why):
+        """A loud sound with no voice in it (taps, clicks, knocks): it is not sent to be written down."""
+        now = time.time()
+        self.rejected_n += 1
+        self.last_reject = {'t': now, 'seconds': round(seconds, 1), 'why': why, 'n': self.rejected_n}
+        if now - self._said_reject > 30:
+            self._said_reject = now
+            print(f"  [ears] ignored a sound with no voice in it ({seconds:.1f} s: {why})", flush=True)
 
     def threshold(self):
         if self.fixed > 0:
@@ -608,12 +684,14 @@ class Meter:
             return 900
         return int(max(AUTO_MIN, min(AUTO_MAX, self.noise * AUTO_TIMES)))
 
-    def add(self, rms, speaking):
+    def add(self, rms, speaking, in_sentence=None):
+        """speaking: loud or inside a sentence (not the background); in_sentence: inside a sentence (its peak)."""
         now = time.time()
         if rms >= self.level or now - self._lvl_t > 0.5:
             self.level, self._lvl_t = rms, now
         if speaking:
-            self.peak_speech = max(self.peak_speech, rms)
+            if speaking if in_sentence is None else in_sentence:
+                self.peak_speech = max(self.peak_speech, rms)
             return
         self.recent.append(rms)
         if len(self.recent) > 320:
@@ -624,7 +702,8 @@ class Meter:
 
     def status(self):
         return {'level': self.level, 'noise': self.noise, 'threshold': self.threshold(),
-                'auto': self.fixed <= 0, 'peak_speech': self.peak_speech}
+                'auto': self.fixed <= 0, 'peak_speech': self.peak_speech, 'voice_check': self.voice_on(),
+                'last_reject': self.last_reject, 'rejected_n': self.rejected_n}
 
 
 def utterances(chunks, is_busy=lambda: False, meter=None):
@@ -646,11 +725,36 @@ def utterances(chunks, is_busy=lambda: False, meter=None):
     last_loud = 0.0
     end_of_loud = 0                   # where in buf the last loud chunk ends
     min_loud = int(MIN_LOUD_S * RATE / CHUNK_SAMPLES)
+    prev, prev_loud = None, False     # the chunk before (a voice piece = two loud chunks)
+    vrun = []                         # the voiced pieces in a row so far: (repeats, steady)
+    voiced = False                    # this clip has a voice in it (VOICE_RUN voiced pieces in a row)
+    voiced_n = 0                      # voiced pieces in this clip
+    peak_before = 0
 
     def done():
         if loud_total < min_loud:
             return None
+        if not voiced and meter.voice_on():
+            meter.peak_speech = peak_before        # not a sentence: keep the last sentence's loudness
+            meter.reject(loud_total * CHUNK_SAMPLES / float(RATE), 'taps, clicks or knocks: no voice in it')
+            return None
+        meter.last_voice = {'voiced_s': round(voiced_n * CHUNK_SAMPLES / float(RATE), 2), 'voice': voiced}
         return bytes(buf[:end_of_loud + keep_after])
+
+    def voice_piece(chunk, loud):
+        """Is this chunk (with the one before) a piece of a voice? Keeps count of voiced pieces in a row."""
+        nonlocal prev, prev_loud, vrun
+        piece = False
+        if loud and prev_loud and prev is not None and meter.voice_on():
+            rep, steady = voice_facts(prev + chunk)
+            piece = rep >= VOICE_MIN and steady >= VOICE_STEADY
+            vrun = vrun + [(rep, steady)] if piece else []
+        else:
+            vrun = []
+        prev, prev_loud = chunk, loud
+        last = vrun[-VOICE_RUN:]
+        return piece, (len(last) >= VOICE_RUN and max(r for r, _ in last) >= VOICE_PEAK
+                       and max(st for _, st in last) >= VOICE_STEADY_PEAK)
 
     for item in chunks:
         if isinstance(item, tuple):
@@ -659,9 +763,11 @@ def utterances(chunks, is_busy=lambda: False, meter=None):
             chunk, busy = item, is_busy()
         if busy:                       # robot is talking: drop what we hear
             buf.clear(); pre.clear(); loud_run = 0; speaking = False
+            prev, prev_loud, vrun = None, False, []
             audio_t += len(chunk or b'') / (2.0 * RATE)
             continue
         if not chunk:
+            prev, prev_loud, vrun = None, False, []
             audio_t += 1.0             # the UDP stream sends nothing for ~1 s: that is quiet
             if speaking and audio_t - last_loud > END_SILENCE_S:
                 speaking = False
@@ -673,7 +779,8 @@ def utterances(chunks, is_busy=lambda: False, meter=None):
         audio_t += len(chunk) / (2.0 * RATE)
         rms = _rms(chunk)
         loud = rms > meter.threshold()
-        meter.add(rms, speaking or loud)
+        meter.add(rms, speaking or loud, speaking)
+        piece, run_ok = voice_piece(chunk, loud)
         if not speaking:
             pre.append(chunk)
             while sum(map(len, pre)) > pre_max:
@@ -681,14 +788,18 @@ def utterances(chunks, is_busy=lambda: False, meter=None):
             loud_run = loud_run + 1 if loud else 0
             if loud_run >= START_CHUNKS:
                 speaking = True
+                peak_before = meter.peak_speech
                 meter.peak_speech = rms
                 loud_total = loud_run
                 last_loud = audio_t
                 buf = bytearray(b''.join(pre))
                 end_of_loud = len(buf)
                 pre.clear()
+                voiced, voiced_n = run_ok, len(vrun)
             continue
         buf += chunk
+        voiced = voiced or run_ok
+        voiced_n += piece
         if loud:
             last_loud = audio_t
             loud_total += 1
@@ -880,7 +991,7 @@ class Ears:
     MAX_QUEUE_S = 30                   # more waiting sound than this: the oldest is dropped
 
     def __init__(self, source, on_instruction, is_busy=lambda: False, device=None, answer_all=None, threshold=None,
-                 on_wake=None):
+                 on_wake=None, voice_only=None):
         self.source = source
         self.device = device or USB_DEVICE
         self.device_used = None
@@ -890,6 +1001,8 @@ class Ears:
         self.answer_all = answer_all or (lambda: False)
         self.on_wake = on_wake         # fn(): someone said only "Rover": the robot answers ("Yes?") and waits
         self.meter = Meter(threshold)
+        if voice_only is not None:     # fn() -> bool (Settings): only sounds with a voice in them count as speech
+            self.meter.voice_check = voice_only
         self.gain = None               # MicGain: the USB mic's recording volume
         self.last_heard = None         # for the portal's telemetry
         self.last_sound = None         # how the last sentence sounded (peak, clipping)
@@ -1161,6 +1274,10 @@ def cli_test(dev):
     write_wav(path, sound)
     print(f"\nrecorded {len(clip) / (2.0 * RATE):.1f} s · loudest sample {facts['peak']} of 32767 · "
           f"background {meter.noise} · {_verdict(facts)}" + (f" · made {boost}x louder" if boost > 1 else ''))
+    v = meter.last_voice or {}
+    print(f"voice check: {'a voice' if v.get('voice') else 'NO voice found'} ({v.get('voiced_s', 0)} s of it)"
+          + (f" · ignored {meter.rejected_n} sound(s) before it with no voice in them (taps, clicks, knocks)"
+             if meter.rejected_n else '') + ('' if VOICE_CHECK else ' · (switched off: EARS_VOICE_CHECK=0)'))
     fn, why = cli_online_hearing()
     hear = language_setting()
     if fn is None:

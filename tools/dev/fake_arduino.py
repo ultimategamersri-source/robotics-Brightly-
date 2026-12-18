@@ -10,6 +10,7 @@ print(os.ttyname(s), flush=True)
 distf, logf = sys.argv[1], open(sys.argv[2], 'w')
 servof = sys.argv[3] if len(sys.argv) > 3 else None
 d, speed, last_rx, last_d, last_e = [-1, -1, -1, -1], 6, time.time(), 0, 0
+SLOW = float(os.environ.get("FAKE_SERVO_SLOW", "1"))   # session 16: the real servo is slower than the brain thinks
 sensf = os.path.join(os.path.dirname(os.path.abspath(distf)), 'sensors.json')
 enc = [0.0, 0.0]
 lim, rng = [25, 15, 15], 400
@@ -162,8 +163,8 @@ while True:
     now = time.time()
     dt, last_tick = min(0.1, now - last_tick), now
     if sv['on'] and sv['moving']:
-        sv['pan'] = step_to(sv['pan'], sv['pg'], sv['ps'] * dt)
-        sv['tilt'] = step_to(sv['tilt'], sv['tg'], sv['ts'] * dt)
+        sv['pan'] = step_to(sv['pan'], sv['pg'], sv['ps'] * SLOW * dt)       # FAKE_SERVO_SLOW: slower than told
+        sv['tilt'] = step_to(sv['tilt'], sv['tg'], sv['ts'] * SLOW * dt)
         if sv['pan'] == sv['pg'] and sv['tilt'] == sv['tg']:
             sv['moving'] = False; out(f"SV pan={round(sv['pan'])} tilt={round(sv['tilt'])} on=1")
     if servof and now - last_write > 0.1:

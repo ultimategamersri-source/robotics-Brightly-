@@ -39,6 +39,8 @@ import threading
 import time
 from collections import deque
 
+import brightly_learn
+
 DEFAULTS = {
     'enabled': True,          # the life engine runs (head moves by itself, looks at people, greets)
     'look_at_people': True,   # face contact: the head follows the person it talks to
@@ -61,21 +63,29 @@ GREET_KNOWN = ["Oh, {name}! Hello there. Do you require any help today?",
 # Pi 4 temperature (°C): fine below ~75, the Pi slows itself down from 80. Watching less from HEAT_WARM,
 # resting the camera from HEAT_HOT, back to normal under HEAT_COOL.
 HEAT_WARM, HEAT_HOT, HEAT_COOL = 75.0, 79.0, 72.0
-# Watching someone (KK: "it should stop and look at them for a minute, then search"): while a person is in view the
-# head stays on them for up to WATCH_S, then one short look around (WATCH_BREAK_S) and back to them. When the camera
+# Watching someone: while a person's face is in view the head stays on them until they leave (session 16, KK: "Alive
+# only when it sees no one by face"; before: a short look around after every minute of watching). When the camera
 # loses them (a turned head, blur, 2 missed pictures) it keeps looking at the spot where they were, with small
 # searching moves around it, for WATCH_LOST_S before it looks around the room again.
-WATCH_S, WATCH_BREAK_S, WATCH_LOST_S = 60.0, 8.0, 30.0      # KK: hold them for 30 s when lost
+WATCH_LOST_S = 30.0         # KK: hold them for 30 s when lost
+_STALE_MSG = ('holding still', 'head held', 'cooled down')   # console words that are over once that is over
 # Something that MAY be a person (a body without a face yet, a face seen once): the look-around stops and the head
 # holds on it, with more pictures and the face search in every picture, for up to CHECK_S. No face by then: that
 # direction is left alone for CHECK_SKIP_S (a poster, a coat). KK: it saw someone, looked away for 10 s, came back
 # and turned too far: a person needs 3 pictures (and 2 with their face) before it reacts, and at 2 pictures a second
 # with the head still moving they slid out of the picture first.
 CHECK_S, CHECK_SKIP_S, CHECK_MAX_M = 4.0, 20.0, 5.0
-# Face contact: move this part of the way to the person each tick (smaller = smoother, slower), and keep the face
-# this much above the middle of the picture (0.08 x the picture height).
-HEAD_GAIN, FACE_HIGH = 0.6, 0.08
-HEAD_SETTLE_S = 0.25        # the head must be still this long before a picture counts for steering
+# Session 16 (KK: "Alive should only work when it sees no one by face; if it sees a face it talks and waits until they
+# leave, or another voice is asking; then it finds the other voice"): no look-around break while a face is in view.
+# Someone talks while no face is in view: one microphone can't tell the direction, so the head sweeps the room for a
+# face for up to VOICE_SEARCH_S; a different face looking at the robot while someone talks = them (the head turns).
+VOICE_SEARCH_S = 9.0
+VOICE_SWEEP = [0, -35, 35, -70, 70, -15, 15]      # head directions to try, degrees from where it looked
+# Face contact: keep the face this much above the middle of the picture (0.08 x the picture height). How much of the
+# way it turns each time (0.6, then 0.8) and how long the head must be still before a picture counts for steering
+# (0.25 s at first) are learned since session 16 (KK: "self improving ... learns and makes notes, so that it tracks
+# human faces perfectly"): brightly_learn.HeadNotes (SLOW_GAIN, FAST_GAIN, SETTLE_START; ~/brightly_data/head_notes.json).
+FACE_HIGH = 0.08
 SAME_PERSON_S = 180         # one person in view within this long of a hello = the same person (no second hello)
 NOD_DEG = 7.0                                # a small nod while it talks (added on top of face contact)
 GREET_STRANGER = ["Hi, hello there! I am Brightly. Do you require any help?",
@@ -255,15 +265,19 @@ class Life:
         self.mood = None                       # (emotion for the OLED, until)
         self.gaze = None                       # (x, y) -1..1 where the eyes look
         self.msg = 'starting'
+        self._state_msg = ''                   # what _set() said when the state began (back after a hold is over)
         self.log = deque(maxlen=25)            # what it did (console)
         self._idle = {'next': 0.0, 'pan': 0.0, 'tilt': None, 'speed': 60}
-        self._watch = None                     # the person it is watching while idle (see WATCH_S)
+        self._watch = None                     # the person it is watching while idle (see WATCH_LOST_S)
         self._check = None                     # {'id', 'angle', 'since'}: a closer look at maybe-a-person (CHECK_S)
         self._check_skip = []                  # [(until, room angle)]: had a look there, no face
+        self._voice = None                     # {'since', 'i', 'next', 'base'}: someone talked, no face in view: find them
         self.track = None                      # track mode ("track faces / the ball"): see track_start()
         self.last_hello_t = 0.0                # when it last said hello to someone (SAME_PERSON_S)
         self._head_goal = None
         self._steer_t = [0.0, 0.0]             # when _look_at last steered the head (pan, tilt)
+        self.notes = brightly_learn.HeadNotes()  # what it learned about its head and camera (session 16)
+        self._notes_said = False
         self._nod_t = 0.0
         self._crisis = {'line_t': 0.0, 'idx': 0, 'call_t': time.time(), 'alerted': set(), 'sweep_i': 0,
                         'sweep_t': 0.0}
@@ -291,6 +305,7 @@ class Life:
             print(f"\n  [life] {state}" + (f": {msg}" if msg else ''))
         if msg:
             self.msg = msg
+            self._state_msg = msg
 
     def _feel(self, emotion, seconds=2.5):
         self.mood = (emotion, time.time() + seconds)
@@ -445,6 +460,22 @@ class Life:
     def holding(self):
         return time.time() < self.hold_until
 
+    def head_asked(self, why):
+        """Session 16: a person told the head where to look (rover_brain._head_command holds the rig). Stop what the
+        head was doing by itself; no hello that would need the head while it is held."""
+        self._end_check()
+        self._watch = None
+        self._idle['move_until'] = 0.0
+        self.msg = f'head held: {why}'
+
+    def _asked_hold(self):
+        """What a person asked the head to do, while the rig holds it there ('' = the head is free)."""
+        rig = self.rig()
+        try:
+            return rig.asked_hold() if rig is not None and hasattr(rig, 'asked_hold') else ''
+        except Exception:
+            return ''
+
     def _tick_hold(self, people, c):
         """Photos: centre the face in front of the camera slowly (small corrections), then keep still."""
         self.stop_moving()
@@ -468,15 +499,30 @@ class Life:
         if _THANKS.search(text or ''):
             self._feel('love', 2.0)
             self._happy_wiggle()
+        faces = self._with_face(self.perception.people()) if self.perception is not None else []
         if self.state in ('greet', 'offer'):
             self._set('engaged', 'they are talking to me')
         elif self.state == 'idle' and self.perception is not None:
-            people = self._with_face(self.perception.people())
-            if people:
-                tr = max(people, key=lambda t: (t.looking_for(now) > 0, -(t.dist or 9)))
+            if faces:
+                tr = max(faces, key=lambda t: (t.looking_for(now) > 0, -(t.dist or 9)))
                 self.target = tr.id
                 tr.greeted = True
                 self._set('engaged', 'someone is talking to me')
+        elif self.state == 'engaged' and faces:
+            # KK: "another voice is asking": the person it looks at isn't looking at it, someone else is = them
+            cur = self._track()
+            lookers = [t for t in faces if t.looking_for(now) > 0.3 and (cur is None or t.id != cur.id)]
+            if lookers and (cur is None or cur.looking_for(now) <= 0):
+                tr = min(lookers, key=lambda t: t.dist or 9)
+                self.target, tr.greeted = tr.id, True
+                self.msg = f"turned to {tr.name or 'the person'} who is talking to me"
+                print(f"\n  [life] a voice: {tr.name or 'someone else'} is looking at me, turning to them")
+        if not faces and self.state in ('idle', 'engaged') and not self._asked_hold() and not self.holding():
+            cur = self._track() if self.state == 'engaged' else None
+            if cur is None and (self._voice is None or now - self._voice['since'] > 2):
+                self._voice = {'since': now, 'i': 0, 'next': 0.0, 'base': self._head_pan()}
+                self.msg = 'someone is talking but I see no face: looking for them'
+                print("\n  [life] a voice, no face in view: looking for them")
 
     def command(self, kind, who='visitor'):
         """A voice command for the life engine. Returns what to say, or None to let the brain carry on."""
@@ -598,8 +644,12 @@ class Life:
         if self.state == 'off':
             self._wake()
         p = self.perception
+        if not self._notes_said:
+            self._notes_said = True
+            print(f"  [life] head notes: {self.notes.line(self._fov_setting())}", flush=True)
+        self.notes.tick(now)
         if p is not None:
-            p.hfov, p.vfov = float(c['hfov']), float(c['vfov'])
+            p.hfov, p.vfov = self._fov('pan'), self._fov('tilt')         # learned (else the Settings / Camera check)
             p.mirror_x, p.mirror_y = bool(c.get('mirror_x')), bool(c.get('mirror_y'))   # from the Camera check
             if not p.wanted:
                 p.start()
@@ -619,6 +669,10 @@ class Life:
         people = p.people() if p is not None else []
         if people:
             self.last_person_t = now
+            for tr in people:
+                if getattr(tr, 'has_face', False) and not getattr(tr, '_noted', False):
+                    tr._noted = True                       # where people appear (the look-around goes there more)
+                    self.notes.person_seen(self._bearing(tr))
         crisis = st is not None and st.mode == 'crisis'
         if p is not None:
             if self._check is not None and self.state != 'idle':
@@ -679,6 +733,13 @@ class Life:
         # "only real faces" decides who it STARTS paying attention to; someone it is helping or following stays its
         # person also from behind (a new track id after a turn has no face yet)
         handler(people if self.state in ('engaged', 'follow') else self._with_face(people, c), c)
+        held = self._asked_hold()
+        if held and self.state == 'idle':
+            self.msg = f'head held ({held}): say "look around again" to free it'
+        elif self.msg.startswith(_STALE_MSG) and not self.holding():
+            # (the console showed "head held" / "holding still: taking a photo" long after that was over)
+            self.msg = ('watching for people' if self.state == 'idle' or self._state_msg.startswith(_STALE_MSG)
+                        else self._state_msg or self.state)
 
     # ---------- states ----------
     def _sleep(self, why):
@@ -714,6 +775,8 @@ class Life:
         st = self._st()
         if now < self.cooldown_until or not c.get('greet') or self._busy_talking() or now < self.hold_until:
             return None
+        if self._asked_hold():
+            return None                            # told where to look: no hello that would turn the head
         if now - self.heard_t < 45:
             return None                            # someone is already talking to it: no "Hi, hello there!" now
         greet_known = st.s.get('greet_people', True) if st is not None else True
@@ -779,9 +842,6 @@ class Life:
     def _watch_or_look_around(self, people, c, now):
         """Idle head: watch the person in view (and the spot where it just lost them), else look around."""
         w = self._watch
-        if w and w.get('break_until', 0) > now:          # the short look around after a minute of watching
-            self.gaze = None
-            return self._idle_head(c)
         if people and c.get('look_at_people'):
             tr = None
             if w:                                         # stay with the same person if they are still there
@@ -791,13 +851,16 @@ class Life:
             if not w or w['id'] != tr.id:
                 w = self._watch = {'id': tr.id, 'since': now}
             w.update(angle=tr.angle, elev=tr.elev, t=now, sway=0)
-            if now - w['since'] > WATCH_S:                # a minute of watching: a short look around, then back
-                w['break_until'], w['since'] = now + WATCH_BREAK_S, now + WATCH_BREAK_S
+            # (session 16, KK: Alive only looks around when it sees no face: no "minute of watching, then a look
+            # around" break any more; it stays with them until they leave)
             self._end_check()
+            self._voice = None
             self._stop_looking_around()
-            if self.msg.startswith('is that someone'):
+            if self.msg.startswith(('is that someone', 'watching for people') + _STALE_MSG):
                 self.msg = f"watching {tr.name or 'someone'}"
             return self._look_at(tr, speed=120)
+        if self._find_voice(c, now):
+            return None
         maybe = self._maybe_person(c, now)
         if maybe == 'hold':
             return None
@@ -813,7 +876,37 @@ class Life:
             return self._hold_gaze(w, now)
         self._watch = None
         self.gaze = None
+        if self.msg.startswith('watching ') and self.msg != 'watching for people':
+            self.msg = 'watching for people'          # (not "watching Raj" when Raj left long ago)
         self._idle_head(c)
+
+    def _find_voice(self, c, now):
+        """Someone talked and no face is in view: sweep the head (VOICE_SWEEP around where it looked) until a face
+        shows up (then face contact takes over) or VOICE_SEARCH_S is over. True while searching."""
+        v = self._voice
+        if v is None:
+            return False
+        rig = self.rig()
+        if (now - v['since'] > VOICE_SEARCH_S or rig is None or not getattr(rig, 'tracking_ok', False)
+                or rig.ready() is not None or self._asked_hold() or not c.get('look_at_people')):
+            self._voice = None
+            if self.msg.startswith('someone is talking'):
+                self.msg = 'watching for people'
+            return False
+        if now < v['next']:
+            return True
+        if v['i'] >= len(VOICE_SWEEP):
+            self._voice = None
+            return False
+        pl, tl = rig.limits()
+        pan = _clamp(v['base'] + VOICE_SWEEP[v['i']], -pl, pl)
+        tilt = _clamp(rig.level() + 15, 0, tl)            # where standing people's faces are
+        v['i'] += 1
+        rig.look(pan=pan, tilt=tilt, speed=150)
+        self._idle_moved(rig)
+        v['next'] = max(now, rig.busy_until()) + 0.7       # a still picture there before the next look
+        self.gaze = (round(_clamp(pan / 60.0, -1, 1), 2), 0.3)
+        return True
 
     def _maybe_person(self, c, now):
         """Something in the picture that may be a person but doesn't count yet (seen in fewer than 3 pictures, or
@@ -869,7 +962,7 @@ class Life:
         if lost > 3 and now - w.get('sway_t', 0) > 1.6:
             w['sway_t'] = now
             w['sway'] = [0, -12, 12, -20, 20, 0][int(lost / 1.6) % 6]
-        tilt = _clamp(rig.level() + w['elev'] - FACE_HIGH * float(self.cfg().get('vfov', 48)), 0, tl)
+        tilt = _clamp(rig.level() + w['elev'] - FACE_HIGH * self._fov('tilt'), 0, tl)
         want = _clamp(b + w.get('sway', 0), -pl, pl)
         if abs(rig.angle('pan') - want) > 2 or abs(rig.angle('tilt') - tilt) > 2:
             rig.look(pan=want, tilt=tilt, speed=90)
@@ -953,10 +1046,19 @@ class Life:
         if tr is None:
             self.stop_moving()
             lost_for = now - (self.target_last or {}).get('t', self.since)   # (no last sighting: never stuck here)
-            self._search(c)
-            if lost_for > 8:
+            faces = self._with_face(people, c)
+            if faces and now - self.heard_t < 4:
+                # they talk to it, the old target is gone, a face is in view: that is who it talks with now
+                tr = max(faces, key=lambda t: (t.looking_for(now) > 0, -(t.dist or 9)))
+                self.target, tr.greeted = tr.id, True
+                self._voice = None
+                return
+            if not (self._voice and self._find_voice(c, now)):
+                self._search(c)
+            if lost_for > 8 and self._voice is None:
                 self._end_conversation('they left')
             return
+        self._voice = None
         self._look_at(tr, speed=200)
         self._gestures(tr)
         if self._busy_talking():
@@ -1355,7 +1457,7 @@ class Life:
         While it talks, a small nod is added on top (so nodding never pulls the head off their face)."""
         rig = self.rig()
         c = self.cfg()
-        gain = HEAD_GAIN if gain is None else gain
+        gain = self.notes.gain() if gain is None else gain
         b = self._bearing(tr)
         gx = _clamp(b / 60.0, -1, 1)
         gy = _clamp(tr.elev / 25.0, -1, 1)
@@ -1363,10 +1465,22 @@ class Life:
         if (rig is None or not getattr(rig, 'tracking_ok', False) or rig.ready() is not None
                 or not (force or c.get('look_at_people'))):
             return
+        # learn only where people mostly stand still and the body doesn't move: watching, greeting, talking (not
+        # following, crisis, track mode or driving: there its pause for a test picture lost a walking person)
+        learn = (self.state in ('idle', 'greet', 'offer', 'engaged') and self.track is None and not self.moving
+                 and not self.body_busy)
+        p = self.perception
+        if learn and p is not None and getattr(p, 'head_at', None) is not None:
+            try:                                         # learn from this picture (brightly_learn)
+                self.notes.observe(tr, p.head_at, self.heading_at, self._fov_setting())
+            except Exception as e:
+                print(f"  [life] head notes: {e}")
+        if learn and self.notes.wait_more(getattr(tr, 'id', None)):
+            return          # every 3rd turn: one more still picture first (does the picture still move after a turn?)
         want_pan = b
         # framing: the face a little above the middle of the picture (like a photo), so the whole head stays in it;
         # a thing (track the ball) in the middle
-        want_tilt = rig.level() + tr.elev - getattr(tr, 'frame_high', FACE_HIGH) * float(c.get('vfov', 48))
+        want_tilt = rig.level() + tr.elev - getattr(tr, 'frame_high', FACE_HIGH) * self._fov('tilt')
         nodding = nod and time.time() - self._nod_start < 0.35
         if nodding:
             want_tilt += NOD_DEG
@@ -1378,8 +1492,9 @@ class Life:
             # (the 1 s fallback only once that servo stopped: a slow head (KK: 20°/s) takes longer than 1 s for a
             # big turn, and steering from a picture taken during it made the head turn too far)
             bp, bt = rig.busy_until(('pan',)), rig.busy_until(('tilt',))
-            pan_ok = (now - self._steer_t[0] >= 1.0 and now >= bp) or tr.last >= bp + HEAD_SETTLE_S
-            tilt_ok = nodding or (now - self._steer_t[1] >= 1.0 and now >= bt) or tr.last >= bt + HEAD_SETTLE_S
+            settle = self.notes.settle_s()             # learned: how long the picture still moves after a turn
+            pan_ok = (now - self._steer_t[0] >= 1.0 and now >= bp) or tr.last >= bp + settle
+            tilt_ok = nodding or (now - self._steer_t[1] >= 1.0 and now >= bt) or tr.last >= bt + settle
         except Exception:
             pan_ok = tilt_ok = True
         if not (pan_ok or tilt_ok):
@@ -1389,7 +1504,8 @@ class Life:
         new_pan = cur_pan + gain * (want_pan - cur_pan) if pan_ok and abs(want_pan - cur_pan) > dead else None
         new_tilt = cur_tilt + gain * (want_tilt - cur_tilt) if tilt_ok and abs(want_tilt - cur_tilt) > dead else None
         if new_pan is not None or new_tilt is not None:
-            rig.look(pan=new_pan, tilt=new_tilt, speed=speed)
+            if rig.look(pan=new_pan, tilt=new_tilt, speed=speed) and new_pan is not None:
+                self.notes.steered(getattr(tr, 'id', None), want_pan - cur_pan, want_tilt - cur_tilt)
 
     def _gestures(self, tr):
         """Little nods while it talks, a thinking tilt while the AI thinks."""
@@ -1462,6 +1578,15 @@ class Life:
         """Where the person is now, degrees right of the robot's front."""
         return tr.bearing(self._heading())
 
+    def _fov_setting(self):
+        c = self.cfg()
+        return float(c.get('hfov', 62)), float(c.get('vfov', 48))
+
+    def _fov(self, axis):
+        """The picture's size in servo degrees: measured on its own turns (session 16), else the setting."""
+        h, v = self._fov_setting()
+        return self.notes.fov(axis, h if axis == 'pan' else v)
+
     def _remember_person(self, tr):
         """Don't greet the same person again straight away (even if the camera lost and found them)."""
         if tr is not None:
@@ -1504,6 +1629,10 @@ class Life:
         # calm looks over the WHOLE allowed range (it used only 3/4 of it), and up and down too: mostly up where
         # standing people's faces are (a small robot), sometimes straight ahead, now and then down at the floor
         pan = 0 if random.random() < 0.25 else random.choice([-1, 1]) * random.uniform(15, max(15, pl))
+        fav = self.notes.favourite_dirs()
+        if fav and random.random() < 0.35:              # learned: where people usually appear (a door)
+            d = random.choices([x[0] for x in fav], weights=[x[1] for x in fav])[0]
+            pan = _clamp(d + random.uniform(-8, 8), -pl, pl)
         r = random.random()
         if r < 0.6:
             tilt = lvl + random.uniform(15, 40)
@@ -1774,6 +1903,7 @@ class Life:
                 'paused_s': max(0, round(self.paused_until - time.time())), 'error': self.error,
                 'holding': self.hold_why if self.holding() else None,
                 'track': self._track_status(),
+                'head_notes': self.notes.summary(self._fov_setting()),
                 'crisis': self.crisis_status() if self.state == 'crisis' or self.crisis_plan.get('phase') else None,
                 'log': list(self.log)[-12:],
                 'perception': self.perception.status() if self.perception is not None else None}

@@ -8,7 +8,7 @@
 <link rel="icon" type="image/png" href="/static/brightly-icon.png">
 <link rel="apple-touch-icon" href="/static/brightly-icon.png">
 <script>try{var t=localStorage.getItem('brightly.theme');if(t==='night'||t==='navy')document.documentElement.dataset.theme=t;}catch(e){}</script>
-<link rel="stylesheet" href="/static/app.css?v=6.0">
+<link rel="stylesheet" href="/static/app.css?v=6.1">
 <script type="importmap">{"imports":{"three":"/static/vendor/three.module.min.js"}}</script>
 </head>
 <body data-mode="standby" class="at-home">
@@ -33,7 +33,7 @@
   </nav>
   <div class="sidefoot">
     <a class="sidecard" href="/ears" target="_blank" rel="noopener"><i data-icon="ear"></i><span><b>Tablet ears</b><small>Open on the robot's tablet</small></span></a>
-    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v6.0 · session 12</small>
+    <small class="ver" title="If this is not the newest version: reload the page (or clear Chrome's cache)">console v6.1 · session 16</small>
     <button type="button" id="themebtn" class="sidebtn" title="Switch between the navy and the night look"><i data-icon="moon"></i><span>Night look</span></button>
   </div>
 </aside>
@@ -656,6 +656,8 @@
           <h3>Its spot</h3>
           <div class="row wrap"><button data-lf="set_station">This is its spot</button><button data-lf="go_back">Go back to its spot</button><button data-lf="stop">Stop moving by itself (20 s)</button></div>
           <p id="lfres" class="note"></p>
+          <div id="headnotes" class="note"></div>
+          <div class="row wrap"><button data-lf="forget_head_notes" title="It measures again from its next turns">Forget what it learned about its head</button></div>
           <p class="hint">Say to it: <b>"follow me"</b>, <b>"stop following"</b>, <b>"go back to your spot"</b>, <b>"this is your spot"</b>, <b>"stay here"</b>, <b>"look at me"</b>.</p>
         </div>
       </div>
@@ -669,6 +671,7 @@
       <label class="field">USB device <input id="rmicdev" placeholder="auto" aria-label="USB microphone device" list="rmiclist"><datalist id="rmiclist"></datalist><button id="rmicsave">Save</button></label>
       <label class="radio"><input type="checkbox" id="rmicall"><span><b>Answer everything it hears</b><small>Like the tablet: no "Rover, …" needed. Off = only sentences that start with "Rover" or "Brightly".</small></span></label>
       <label class="field">Speech starts at loudness <input type="number" id="rmicthr" min="0" max="8000" step="50" aria-label="loudness"> (0 = automatic)<button id="rmicthrsave">Save</button></label>
+      <label class="radio"><input type="checkbox" id="rmicvoice"><span><b>Only real voices</b><small>Keyboard taps, clicks, claps and knocks are ignored: only sound with a voice's pitch counts as speech. Whispering has no pitch, so it is ignored too: switch this off to whisper to it.</small></span></label>
       <label class="radio"><input type="radio" name="rmic" value="esp32"><span><b>ESP32 + INMP441</b><small>Streams over Wi-Fi (see Parts guide).</small></span></label>
     </div>
     <div class="card" id="set-crisis">
@@ -751,6 +754,6 @@
 </aside>
 <button type="button" class="chatfab" id="chatfab" aria-label="Chat with Brightly" aria-controls="chat"><img src="/static/brightly-avatar.webp" alt="" width="56" height="56"><span class="ring"></span></button>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=6.0"></script>
+<script type="module" src="/static/app.js?v=6.1"></script>
 </body>
 </html>

@@ -41,6 +41,7 @@ import serial, time, sys, re, json, os, shutil, subprocess, threading, hashlib, 
 import urllib.request, urllib.error
 import difflib
 import glob
+import brightly_control
 from collections import deque
 
 SERIAL_PORT = os.environ.get('ROVER_SERIAL', '/dev/ttyACM0')   # a Mega clone (CH340 chip) is /dev/ttyUSB0: export ROVER_SERIAL=/dev/ttyUSB0 (fixed, no auto-detect)
@@ -1817,6 +1818,7 @@ def build_system_prompt(user_message='', local=False, mode=None, who='visitor'):
             except ImportError:
                 pass
     parts.append(TAG_RULES)
+    parts.append(brightly_control.ACTION_RULES_SHORT if local else brightly_control.ACTION_RULES)
     return '\n\n'.join(parts)
 
 
@@ -1891,6 +1893,8 @@ def _history_msgs(history, n):
     for turn in history[-n:]:
         if turn.get('kind') == 'say':          # the operator made the robot say these exact words
             msgs.append({"role": "user", "content": "[Operator] (made you say this to the customer)"})
+        elif turn.get('kind') == 'report':     # session 16: a watch report (KK: "report it in the chat")
+            msgs.append({"role": "user", "content": f"{_label(turn)} (your camera noticed this; you were asked to report it)"})
         else:
             msgs.append({"role": "user", "content": f"{_label(turn)} {turn['user']}"})
         msgs.append({"role": "assistant", "content": turn['bot']})
@@ -2197,7 +2201,7 @@ def resolve_actions(user_input, llm_response):
 # DISPATCH
 # ─────────────────────────────────────────────
 def dispatch(ser, user_input, reply, action_source_pairs):
-    clean = re.sub(r'\[(?:CMD|VOL|SEE):[^\]]*\]|\[SEE\]', '', reply, flags=re.IGNORECASE).strip()
+    clean = brightly_control.strip_tags(re.sub(r'\[(?:CMD|VOL|SEE):[^\]]*\]|\[SEE\]', '', reply, flags=re.IGNORECASE)).strip()
     display = clean if clean else "..."
     print(f"ROVER-1: {display}")
 
@@ -2470,13 +2474,14 @@ def _same_sentence_twice(text, source):
 
 def handle_instruction(ser, user_input, source='console'):
     """Run one instruction (typed, from the portal, or heard). Returns what the robot said."""
-    global _turn_help, _turn_lang, _turn_via, _turn_lang_t, _turn_source
+    global _turn_help, _turn_lang, _turn_via, _turn_lang_t, _turn_source, _turn_photo
     if _same_sentence_twice(user_input, source):
         print(f"  [ears] {source} heard the same sentence as the other microphone: answered once")
         return ''
     with _brain_lock:
         _turn_help = False
         _turn_via = None
+        _turn_photo = None
         _turn_lang = _language_of(user_input, source)
         _turn_lang_t = time.time()
         _turn_source = source
@@ -2507,6 +2512,8 @@ def handle_instruction(ser, user_input, source='console'):
             turn['lang'] = _turn_lang
         if _turn_via:
             turn['via'] = _turn_via
+        if _turn_photo:
+            turn['photo'] = _turn_photo
         if _turn_help:
             turn['help'] = True
         if relayed:
@@ -2584,6 +2591,13 @@ def _run_instruction(ser, user_input, source):
         if pc:
             return _say(ser, user_input, _people_command(pc))
 
+    # session 16: "look at the front", "look a little left", "keep your head still", "you can look around again"
+    hc = brightly_control.parse_head(text)
+    if hc:
+        ok, msg = _head_command(hc, source)
+        print(f"  [head] {hc['kind']}: {msg}")
+        return _say(ser, user_input, msg)
+
     # look around with the camera servos
     if _SCAN is not None and re.search(r"\b(look around|scan (?:the |this )?(?:room|area|surroundings|around)|what(?:'s| is) around (?:you|us|here))\b", text, re.I):
         ok, msg = _SCAN.start(source=source)
@@ -2600,6 +2614,8 @@ def _run_instruction(ser, user_input, source):
         import brightly_life
         lc = brightly_life.parse_command(text)
         if lc:
+            if lc in ('look_at_me', 'follow'):
+                _release_head('asked: ' + lc.replace('_', ' '))
             reply = _LIFE.command(lc, _who(source))
             if reply:
                 print(f"  [life] {lc}: {_LIFE.state}")
@@ -2718,6 +2734,11 @@ def _run_instruction(ser, user_input, source):
     go = re.findall(r'\[GO:\s*([^\]]+)\]', llm_reply, flags=re.I)
     if go:
         llm_reply = re.sub(r'\[GO:[^\]]*\]', '[CMD:NORMAL:S:0]', llm_reply, flags=re.I)
+    # session 16 (KK: "no control ... I asked it in the chat, it ain't doing"): the AI's action tags ([LOOK:FRONT],
+    # [PHOTO:me], [WATCH:dog], [TRACK:faces], [FOLLOW] ...) are carried out, in any wording and language
+    tags = brightly_control.parse_tags(llm_reply)
+    if tags:
+        return _run_action_tags(ser, user_input, text, llm_reply, tags, source, t0)
     action_source_pairs = resolve_actions(text, llm_reply)
     clean = dispatch(ser, user_input, llm_reply, action_source_pairs)
     print(f"  ({time.time()-t0:.1f}s)")
@@ -2727,6 +2748,191 @@ def _run_instruction(ser, user_input, source):
         if not ok:
             speak(msg)
     return clean or llm_reply
+
+
+# ---- session 16: the head obeys, and the AI's action tags (brightly_control.py) ----
+HEAD_HOLD_S = 180            # "look to the front": the head stays there this long (or until "look around again")
+_HEAD_SAY = {'front': "Looking to the front.", 'left': "Looking to the left.", 'right': "Looking to the right.",
+             'up': "Looking up.", 'down': "Looking down.", 'floor': "Looking at the floor.",
+             'still': "Very well. I shall keep my head still.", 'nod': "Yes, yes!", 'shake': "No, no!"}
+_HEAD_WHY = {'front': 'asked to look to the front', 'left': 'asked to look left', 'right': 'asked to look right',
+             'up': 'asked to look up', 'down': 'asked to look down', 'floor': 'asked to look at the floor',
+             'still': 'asked to keep the head still'}
+_turn_photo = None           # this turn's photo (shown in the chat: KK "report it in the chat, not only the gallery")
+
+
+def _head_rig():
+    """(the camera head, None) or (None, why it can't move)."""
+    rig = _SCAN.rig if _SCAN is not None else None
+    if rig is None or getattr(rig, 'kind', '') != 'mega':
+        return None, "my camera servos aren't on the Arduino"
+    why = rig.ready()
+    return (rig, None) if why is None else (None, why)
+
+
+def _release_head(why='asked'):
+    """A person had told the head where to look: free it (Alive / face contact / tracking may move it again)."""
+    rig = _SCAN.rig if _SCAN is not None else None
+    if rig is not None and hasattr(rig, 'asked_hold') and rig.asked_hold():
+        rig.release_hold()
+        print(f"  [head] free again ({why})")
+        return True
+    return False
+
+
+def _head_gesture(rig, kind):
+    """A nod (yes) or a head shake (no), around where the head is now."""
+    p, t = rig.angle('pan'), rig.angle('tilt')
+    pl, tl = rig.limits()
+    if kind == 'nod' and tl > 0:
+        steps = [(0.0, None, t + 8), (0.35, None, t - 4), (0.7, None, t + 6), (1.05, None, t)]
+    elif kind == 'shake' and pl > 0:
+        steps = [(0.0, p - 12, None), (0.35, p + 12, None), (0.7, p - 10, None), (1.05, p, None)]
+    else:
+        return
+    for delay, pan, tilt in steps:
+        threading.Timer(delay, lambda a=pan, b=tilt: rig.look(pan=a, tilt=b, speed=200, force=True)).start()
+
+
+def _head_command(cmd, source='console'):
+    """KK (session 16): "I asked it to look at the front, it is not looking front". Point the head where asked and
+    keep it there: Alive, face contact and tracking leave it alone for HEAD_HOLD_S (or until "look around again").
+    cmd: brightly_control.parse_head(). Returns (done?, what to say)."""
+    kind = cmd['kind']
+    if kind == 'free':
+        was = _release_head('asked')
+        return True, ("Very well. I shall look around by myself again." if was
+                      else "My head is free already: I look around by myself.")
+    if kind == 'me':
+        _release_head('asked to look at them')
+        reply = _LIFE.command('look_at_me', _who(source)) if _LIFE is not None else None
+        return bool(reply) and not reply.startswith("I'm afraid"), reply or "I'm afraid I can't see you just now."
+    rig, why = _head_rig()
+    if rig is None:
+        return False, f"I'm afraid I can't move my head just now: {why}."
+    pl, tl = rig.limits()
+    lvl = rig.level()
+    cur_p, cur_t = rig.angle('pan'), rig.angle('tilt')
+    deg, small = cmd.get('deg'), cmd.get('small')
+    pan = tilt = None
+    if kind in ('nod', 'shake'):
+        _head_gesture(rig, kind)
+        return True, _HEAD_SAY[kind]
+    if kind in ('left', 'right'):
+        if pl <= 0:
+            return False, "I'm afraid my head can't turn left or right."
+        sign = -1 if kind == 'left' else 1
+        pan = sign * deg if deg is not None else (cur_p + sign * 15 if small else sign * min(60, pl))
+    elif kind in ('up', 'down', 'floor'):
+        if tl <= 0:
+            return False, "I'm afraid my head can't tilt up or down."
+        if kind == 'floor':
+            tilt = float(rig.cfg.get('look_floor', 0))
+        elif kind == 'up':
+            tilt = lvl + deg if deg is not None else (cur_t + 10 if small else lvl + 25)
+        else:
+            tilt = lvl - deg if deg is not None else (cur_t - 10 if small else max(0.0, lvl - 20))
+    elif kind == 'front':
+        pan, tilt = (0.0 if pl > 0 else None), (lvl if tl > 0 else None)
+    elif kind == 'still':
+        pan, tilt = cur_p, cur_t
+    else:
+        return False, ''
+    if not rig.look(pan=pan, tilt=tilt, speed=min(90, rig.max_speed()), force=True):
+        return False, f"I'm afraid my head didn't move: {rig.error or 'no answer from the Arduino'}."
+    rig.hold(HEAD_HOLD_S, _HEAD_WHY.get(kind, 'asked'))
+    if _LIFE is not None:
+        _LIFE.head_asked(_HEAD_WHY.get(kind, 'asked'))
+    msg = _HEAD_SAY.get(kind, 'Done.')
+    if deg is not None:
+        msg = f"Turning my head {deg} degrees {'to the ' + kind if kind in ('left', 'right') else kind}."
+    if pan is not None and abs(pan) > pl + 0.5:
+        msg += f" That is as far as my head turns ({pl} degrees)."
+    elif tilt is not None and (tilt > tl + 0.5 or tilt < -0.5):
+        msg += " That is as far as my head tilts."
+    return True, msg
+
+
+def _do_action(kind, arg, source):
+    """One action tag from the AI -> (done?, what to say)."""
+    who = _who(source)
+    if kind == 'LOOK':
+        k = brightly_control.look_kind(arg)
+        if not k:
+            return False, ''
+        return _head_command({'kind': k, 'deg': None, 'small': False}, source)
+    try:
+        import brightly_watch
+    except ImportError:
+        brightly_watch = None
+    if kind == 'WATCH' and brightly_watch is not None:
+        spec = brightly_watch.parse_what(arg, _known_names()) if arg else None
+        return _watch_run('watch', spec, source) if spec else _watch_run('bad_watch', arg, source)
+    if kind == 'UNWATCH':
+        a = (arg or '').strip()
+        return _watch_run('unwatch', None if a.upper() in ('', 'ALL', 'EVERYTHING', 'ANYTHING') else a, source)
+    if kind == 'TRACK' and brightly_watch is not None:
+        pc = brightly_watch.parse_command('track ' + (arg or 'faces'), _known_names())
+        return _watch_run(pc[0], pc[1], source) if pc else _watch_run('bad_track', arg, source)
+    if kind == 'UNTRACK':
+        return _watch_run('untrack', None, source)
+    if kind in ('FOLLOW', 'STOPFOLLOW', 'STAY', 'GOBACK'):
+        if _LIFE is None:
+            return False, "I'm afraid I can't do that: my life engine isn't running."
+        lc = {'FOLLOW': 'follow', 'STOPFOLLOW': 'stop_follow', 'STAY': 'stay', 'GOBACK': 'go_back'}[kind]
+        if lc == 'follow':
+            _release_head('asked to follow')
+        reply = _LIFE.command(lc, who) or ''
+        bad = bool(re.match(r"(?:I'?m afraid|I can'?t|I'?m not allowed|I haven'?t|I wasn'?t)", reply))
+        return not bad, reply
+    if kind == 'SCAN':
+        if _SCAN is None:
+            return False, "I'm afraid I can't look around: my camera head isn't running."
+        ok, msg = _SCAN.start(source=source)
+        print(f"  [scan] {msg}")
+        return ok, msg
+    return False, ''
+
+
+def _run_action_tags(ser, user_input, text, llm_reply, tags, source, t0):
+    """The AI answered with action tags (brightly_control.ACTION_RULES): say its words and do what was asked. When
+    something can't be done (camera off, servos not set up ...), say why instead of the AI's "Sure!"."""
+    words = brightly_control.strip_tags(re.sub(r'\[(?:CMD|VOL|SEE|GO):[^\]]*\]|\[SEE\]', ' ', llm_reply, flags=re.I))
+    print(f"  [actions] {', '.join(k + (':' + a if a else '') for k, a in tags)}")
+    results = []
+    for kind, arg in tags:                       # the quick ones now (the head turns while it talks)
+        if kind != 'PHOTO':
+            ok, msg = _do_action(kind, arg, source)
+            results.append((kind, ok, msg))
+            print(f"  [actions] {kind}: {'done' if ok else 'NOT done'}{' (' + msg + ')' if msg and not ok else ''}")
+    problems = [m for _, ok, m in results if not ok and m]
+    say = ' '.join(problems) if problems else (words or ' '.join(m for _, ok, m in results if m) or 'Done.')
+    mt = parse_motor_tag(llm_reply)              # an explicit wheel tag next to them (never for "look")
+    pairs = ([(mt, 'LLM tag (motor)')] if mt and mt[2] != 'S' and not any(k == 'LOOK' for k, _ in tags)
+             else [(None, 'action tags')])
+    clean = dispatch(ser, user_input, say, pairs)
+    photo = next((a for k, a in tags if k == 'PHOTO'), None)
+    if photo is not None:
+        _wait_quiet(6)                           # "Smile!" first, then the picture
+        msg = _take_photo(photo, _who(source), source, quiet=bool(words))
+        if not msg.startswith('Done'):
+            speak(msg)
+            print(f"ROVER-1: {msg}")
+            clean = msg if not words else f"{clean} {msg}"
+    print(f"  ({time.time()-t0:.1f}s)")
+    return clean or say
+
+
+def _note_report(text, photo, by):
+    """A watch report in the conversation (KK: "instead of in the gallery: report it in the chat")."""
+    global _history
+    turn = {'user': '', 'bot': text, 't': round(time.time()), 'source': 'camera', 'who': by or 'operator',
+            'kind': 'report'}
+    if photo:
+        turn['photo'] = photo.get('file')
+    _history.append(turn)                        # (not _remember_turn: a report doesn't keep the conversation open)
+    _history = _history[-24:]
+    _note(turn)
 
 
 # ---- session 12: watch for things, track mode, photos (brightly_watch.py) ----
@@ -2747,58 +2953,71 @@ def _watch_command(text, source):
     pc = brightly_watch.parse_command(text, names)
     if not pc:
         return None
-    kind, data = pc
+    return _watch_run(pc[0], pc[1], source)[1]
+
+
+def _known_names():
+    try:
+        return _PEOPLE.names() if _PEOPLE is not None else []
+    except Exception:
+        return []
+
+
+def _watch_run(kind, data, source):
+    """A watch / track / photo request (from the words or from the AI's tag) -> (done?, what to say)."""
     who = _who(source)
     coral = bool(((_PERCEPTION.hello or {}) if _PERCEPTION is not None else {}).get('coral'))
     can_do = ("I can watch for people, faces, people I know by name, colours, and things like a ball, a bag, a bottle, "
               "a cup, a phone, a chair or a dog.")
     if kind in ('watch', 'unwatch', 'list') and _WATCH is None:
-        return "I'm afraid I can't watch for things: my camera isn't running."
+        return False, "I'm afraid I can't watch for things: my camera isn't running."
     if kind == 'watch':
         try:
             rule, new = _WATCH.add(data, by=who, source=source)
         except ValueError as e:
-            return str(e)
+            return False, str(e)
         _update_watch_needs()
         print(f"  [watch] {'new' if new else 'again'}: {rule['what']} (reports to the {'customer, out loud' if who == 'visitor' else 'console'})")
         note = ''
         if data.get('label') and not coral:
             note = " But my Coral stick isn't working, so for now I can only see faces, people and colours."
-        return (f"Very well. From now on I shall tell you whenever I see {rule['what']}, until you say stop "
-                f"reporting.{note}")
+        return True, (f"Very well. From now on I shall tell you whenever I see {rule['what']}, until you say stop "
+                      f"reporting.{note}")
     if kind == 'bad_watch':
-        return f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
+        return False, f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
     if kind == 'unwatch':
         gone = _WATCH.remove(data)
         _update_watch_needs()
         if not gone:
-            return "I wasn't watching for that." if data else "I wasn't reporting anything."
+            return True, ("I wasn't watching for that." if data else "I wasn't reporting anything.")
         print(f"  [watch] stopped: {', '.join(r['what'] for r in gone)}")
-        return f"Understood. I shall not report {' or '.join(r['what'] for r in gone)} any more."
+        return True, f"Understood. I shall not report {' or '.join(r['what'] for r in gone)} any more."
     if kind == 'list':
         rules = _WATCH.status()['rules']
         if not rules:
-            return "I'm not watching for anything special at the moment."
-        return "I am watching for " + ', '.join(r['what'] for r in rules) + ". Say stop reporting to end it."
+            return True, "I'm not watching for anything special at the moment."
+        return True, "I am watching for " + ', '.join(r['what'] for r in rules) + ". Say stop reporting to end it."
     if kind in ('track', 'bad_track', 'untrack') and _LIFE is None:
-        return "I'm afraid I can't track things: my camera head isn't running."
+        return False, "I'm afraid I can't track things: my camera head isn't running."
     if kind == 'track':
+        _release_head('asked to track')
         words = _LIFE.track_start(data, by=who)
         _update_watch_needs()
         if any(sp.get('label') for sp in data) and not coral:
-            return (f"I shall look for {words}. But my Coral stick isn't working, so I can only find faces and "
-                    f"colours just now. Say stop tracking when you are done.")
-        return f"Tracking {words}. I shall keep my eyes on the first one I find. Say stop tracking when you are done."
+            return True, (f"I shall look for {words}. But my Coral stick isn't working, so I can only find faces and "
+                          f"colours just now. Say stop tracking when you are done.")
+        return True, f"Tracking {words}. I shall keep my eyes on the first one I find. Say stop tracking when you are done."
     if kind == 'bad_track':
-        return f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
+        return False, f"I'm sorry, I can't recognise {data or 'that'} with my camera. {can_do}"
     if kind == 'untrack':
         if _LIFE.track_stop('asked'):
             _update_watch_needs()
-            return "Very well. I have stopped tracking."
-        return "I wasn't tracking anything."
+            return True, "Very well. I have stopped tracking."
+        return True, "I wasn't tracking anything."
     if kind == 'photo':
-        return _take_photo(data, who, source)
-    return None
+        msg = _take_photo(data, who, source)
+        return msg.startswith('Done'), msg
+    return False, ''
 
 
 def _scene_words():
@@ -2852,6 +3071,8 @@ def _take_photo(of='', who='operator', source='console', quiet=False):
         if held:
             _LIFE.release()
     print(f"  [photo] saved {entry['file']}: {entry['caption']}")
+    global _turn_photo
+    _turn_photo = entry['file']
     if _STATE is not None:
         _STATE.alert(f"New photo in the Gallery: {entry['caption']}", 'photo', photo=entry['id'])
     return "Done! I have saved the photo in my gallery."
@@ -2862,6 +3083,10 @@ def _watch_report(rule, text, photo):
     print(f"  [watch] {text}")
     if _STATE is not None:
         _STATE.alert(text, 'watch', photo=photo['id'] if photo else None)
+    try:
+        _note_report(text, photo, rule.get('by'))
+    except Exception as e:
+        print(f"  [watch] {e}")
     if rule.get('by') == 'visitor':
         speak(text)
         print(f"ROVER-1: {text}")
@@ -3111,6 +3336,7 @@ def apply_robot_mic():
         _ears = brightly_ears.Ears(src, lambda text: handle_instruction(_SER, text, 'robot mic'),
                                    is_busy=_robot_is_talking, device=device, on_wake=_ears_wake,
                                    answer_all=lambda: bool(_STATE.s.get('robot_mic_answer_all', True)),
+                                   voice_only=lambda: bool(_STATE.s.get('robot_mic_voice_only', True)),
                                    threshold=int(_STATE.s.get('robot_mic_threshold', 0) or 0)).start()
         if _PORTAL is not None:
             _PORTAL.ears = _ears                 # the console shows what it hears (Settings > Robot's own microphone)
@@ -3212,6 +3438,9 @@ def _life_action(action, data=None):
     if action == 'forget_where':                       # tests: also forget where it last saw someone
         _LIFE.forget_recent(where=True)
         return True, 'It forgot where it last saw someone.'
+    if action == 'forget_head_notes':                  # session 16: start learning its head again
+        _LIFE.notes.forget()
+        return True, 'It forgot what it had learned about its head: it measures again from its next turns.'
     if action == 'stop':
         _LIFE.stop_moving()
         _LIFE.operator_took_over('console stop')

@@ -639,3 +639,8 @@ details.numbers.card{margin-top:var(--gap);padding:14px 18px}
 .galgrid .what{display:flex;flex-direction:column;gap:4px}
 .galacts{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .galacts .btn,.galacts button{padding:3px 9px;font-size:12px}
+
+/* session 16: photos and watch reports in the chat */
+.chatpic { display: block; margin-top: 6px; }
+.chatpic img { display: block; width: 100%; max-width: 240px; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--line, #ddd); } /* fixed height before it loads: the chat stays scrolled to the newest message */

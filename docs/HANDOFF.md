@@ -1,6 +1,9 @@
 # Brightly rover: full handoff for the next session
 
-Updated 2026-12-18, **session 15**: wiring cards, and the school chatbot is asked when the AI says "I don't know" to a school fact (§10). Sessions 13 + 14 are merged (PR #14). Before that: **session 14** (§7l: hearing: the language comes from the voice (German!), online hearing no
+Updated 2026-12-18, **session 16** (§7m): the head obeys ("look at the front", from voice or chat, in any words: the
+AI's action tags), photos and watch reports in the chat, Alive looks around only when it sees no face and looks for a
+voice it can't see, the USB mic ignores keyboard taps (only real voices), and the head learns its own turning numbers
+(head notes). Session 15: wiring cards, and the school chatbot is asked when the AI says "I don't know" to a school fact (§10). Sessions 13 + 14 are merged (PR #14); sessions 15 + 16 are on branch `claude/amazing-hamilton-bs3a8j`. Before that: **session 14** (§7l: hearing: the language comes from the voice (German!), online hearing no
 longer silently skipped, whisper races it after 2 s, the USB mic turns itself down when it clips, a lone "Rover" →
 "Yes?", Hindi / Tamil no longer dropped as noise, the tablet + robot mic answer a sentence once; new
 `python3 ~/brightly_ears.py test`). Session 13 (§7k: the head turning to people: no overshoot, no 10 s wander) is on the
@@ -25,9 +28,9 @@ Be honest in every message to KK: say what was tested **on the real robot** and 
 ## 0. Start of the next session (copy this prompt into the new chat)
 
 > Continue the Brightly robot project (repo `ultimategamersri-source/robotics-Brightly-`).
-> `main` has sessions 11, 11b and 12 (PRs #10, #12, #13); sessions 13 + 14 are on branch
+> `main` has sessions 11 to 14 (PRs #10, #12, #13, #14); sessions 15 + 16 are on branch
 > `claude/amazing-hamilton-bs3a8j` (not merged yet: start from that branch unless it was merged). First read
-> `docs/HANDOFF.md` completely (sections 7k and 7l are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
+> `docs/HANDOFF.md` completely (sections 7l and 7m are the newest work), then `docs/PARTS_GUIDE.md`, `docs/HOW_IT_WORKS.md`, `docs/TEST_SHEET.md`,
 > `docs/STARTUP_PROCEDURE.md` and `tools/dev/README.md`. Start the fake robot with
 > `tools/dev/run_fake_robot.sh` to test changes. Develop on the branch your session is given. Then do the "Next session: to-do list" in section 9,
 > in order. Keep messages short and practical; give me copy-paste blocks for PuTTY.
@@ -281,6 +284,8 @@ software/llm (`GEMINI_*`, `NVIDIA_*`, `LLM_TIMEOUT_S`), and for tests `GPIOZERO_
 | `vision_worker.py` | Coral detection; `--image P`, new `--images P1 P2…` batch (one model load) | batch mode NOT tested with a Coral |
 | `rover_controller.py` | manual keyboard driver | real robot |
 | `brightly_watch.py` (session 12) | "report me if you see X" rules (`~/brightly_data/watch.json`, kept over restarts), `parse_command()` (watch / unwatch / list / track / untrack / photo), `match()` (people, faces, names, Coral objects, colours), the **Gallery** (`~/brightly_data/photos/` + `photos.json`, newest 500); `python3 brightly_watch.py` = parser self-test | fake robot: `tools/dev/session12.py` (35 checks) + `session12.js` (17) |
+| `brightly_control.py` (session 16) | the head obeys: `parse_head()` quick head words (EN/DE/HI/TA: front, left, right, up, down, floor, still, free, nod, shake, degrees, "a little"); `ACTION_RULES` for the AI + `parse_tags()` / `strip_tags()` / `look_kind()` (LOOK, PHOTO, WATCH, UNWATCH, TRACK, UNTRACK, FOLLOW, STOPFOLLOW, STAY, SCAN, GOBACK) | `tools/dev/control_words.py` + session16.py (fake AI) |
+| `brightly_learn.py` (session 16) | **head notes** (`HeadNotes`): measures the picture size in servo degrees from its own turns, the wait after a turn, overshoot, where people appear; `~/brightly_data/head_notes.json` | `tools/dev/head_learn.py` (simulation) + session16.py part 6 (fake world) |
 | `brightly_chatbot.py` (session 11) | the school chatbot service as Brightly's answerer for customers' school questions; sessions per customer; robot/room questions and "no answer" replies stay with Brightly; status for the Dashboard card | fake chatbot (`tools/dev/fake_chatbot.py`); **the real service was not reachable from the cloud box (proxy)** |
 | `brightly_lang.py` (session 11) | language of a message (script + Hinglish words), names, reply rule for the AI, Piper voice per language / eSpeak | unit + fake whisper `-l auto` |
 | `brightly_social.py` (session 11) | social sense: date + special days, AI-made greetings (pool + personal), people it knows (`~/brightly_data/social.json`), room picture, heated-argument scoring + calm lines, side-talk [QUIET] rule, someone waiting | self-test + fake robot (no cloud AI there: fallback lines) |
@@ -890,9 +895,78 @@ What was wrong (found in the code; none of it measured on the robot):
   session11.js pass; life_scenarios: see §10. The fake Gemini now answers hearing requests (`$W/say.txt`,
   `$W/say_lang.txt`) and has `gemini=chatbusy`; the last AI instructions are in `$W/cloud_prompt.txt`.
 
+## 7m. Session 16 (2026-12-18, same branch): control, Alive with a face, real voices, a head that learns
+
+KK: "could u make alive function only work when it sees no one by face .. if it sees a face it will talk and wait until
+they leave or another voice is asking em .. this guy finds the another voice and also the usb [mic] needs to have a
+threshold as it is thinking that my keyboard tap is actually a voice ... the tracking aint working properly .. make the
+robot learn … self improving on turns … i asked it to look at the front .. it is not looking front .. instead of in the
+gallery report .. i asked it in the chat it aint doing .. i want it to have some control .. some intelligence".
+
+* **The head obeys** (`brightly_control.py`, `rover_brain._head_command`): there was no head command at all ("look at
+  the front" went to the AI, which said "Sure!" and nothing moved). Now quick words in English / German / Hindi / Tamil
+  (`parse_head`, checked before the AI) point the head and **hold** it there `HEAD_HOLD_S` 180 s (`MegaRig.hold(s, why)`,
+  `asked_hold()`, `release_hold()`; status `held_why`): Alive, face contact and tracking leave it alone
+  (`Life.head_asked()`, `_asked_hold()`); "look around again" / `[LOOK:FREE]` / follow / track / "look at me" free it.
+  Console: "head held (asked to look to the front): say "look around again" to free it".
+* **Anything else, in any words → the AI's action tags** (`ACTION_RULES` appended by `build_system_prompt`; the LLM path
+  sends tag replies to `_run_action_tags` → `_do_action`): `[LOOK:FRONT|LEFT|RIGHT|UP|DOWN|ME|STILL|FREE]`, `[PHOTO]`,
+  `[PHOTO:me]`, `[WATCH:x]`, `[UNWATCH:x|ALL]`, `[TRACK:x]`, `[UNTRACK]`, `[FOLLOW]`, `[STOPFOLLOW]`, `[STAY]`, `[SCAN]`,
+  `[GOBACK]`. Tags are never said or shown (`dispatch` strips them); an action that can't be done says why instead of
+  the AI's "Sure!"; a LOOK never moves the wheels even when the AI adds a CMD tag.
+* **In the chat** (KK: "instead of in the gallery report"): a photo taken for a message is attached to that turn
+  (`_turn_photo` → `turn['photo']`), watch reports are chat turns `kind: 'report'` with their photo (`_note_report`);
+  app.js shows them (`pic()`, `.chatpic`), and they still go to the Gallery.
+* **Alive only when it sees no one by face** (`brightly_life.py`): the "a minute of watching, then 8 s of looking
+  around" break is gone (`WATCH_S` / `WATCH_BREAK_S` removed): with a face in view the head stays with them until they
+  leave (`WATCH_LOST_S` 30 s on the spot after). **Another voice:** `on_speech` turns to a face that looks at it when the
+  current person doesn't; a voice with no face in view starts `_find_voice` ("someone is talking but I see no face:
+  looking for them": `VOICE_SWEEP` 0, −35, +35, −70, +70, −15, +15° around where it looked, `VOICE_SEARCH_S` 9 s); the
+  first face found is taken.
+* **Keyboard taps heard as a voice** (`brightly_ears.py`): loudness alone can't tell. `voice_facts()` (the sound at
+  4 kHz compared with itself 2-15 ms later = pitch, plus how steady it is over 4 quarters); a sentence needs 2 voiced
+  pieces in a row (`VOICE_RUN`), one ≥ `VOICE_PEAK` 0.85 and steady ≥ `VOICE_STEADY_PEAK` 0.4; else
+  "[ears] ignored a sound with no voice in it" (once per 30 s). Setting `robot_mic_voice_only` (default on; Settings →
+  Robot's own microphone → Only real voices; the card shows the last reject), `EARS_VOICE_CHECK=0`. Numbers set on
+  recordings: keyboard typing 0 of 23 written down, sentences 12/12 kept, single words 18/21, mouse clicks 2/13, knocks
+  8/19, laughing 0, a crying baby 6. Whispering has no pitch: ignored.
+* **A head that learns** (`brightly_learn.HeadNotes`, used by `_look_at`): every turn toward a standing person's face
+  between two still pictures measures the picture size in servo degrees (turn / face shift), only in the states
+  idle / greet / offer / engaged with the wheels still and no track mode (the test-picture pause lost a walking person
+  while following: life_scenarios caught it); median of the last 25;
+  after 6 it replaces Settings (`Life._fov()` → `perception.hfov/vfov`, `_look_at`, `_hold_gaze`) and the gain goes
+  0.6 → 0.8. Every 3rd turn it waits for one more still picture (`wait_more`): the face still drifting > 1° in 2 of 8 →
+  `settle_s` +0.05 (0.15-0.8 s, start 0.25); calm 7 of 8 → −0.03. Wrong-way moves 5 times → a "mirrored: run Camera
+  check" note (no change by itself). People's directions (15° steps) → 35 % of calm looks go there once 8 were seen.
+  Saved in `~/brightly_data/head_notes.json` every 60 s; Settings → Behaviour "What it learned about its head" + "Forget"
+  (life action `forget_head_notes`); `/api/life` → `head_notes`; start line `[life] head notes: …`. A real lens: for a
+  62° camera it measures ~69° (the middle of the picture, where it steers): correct, not a fault.
+  `MegaRig._past` keeps the last 10 moves per servo so `angle(axis, t)` is right for a picture taken during an earlier move.
+* Console status text no longer sticks on "holding still: taking a photo" / "head held" after that is over.
+* Chat pictures get their size before they load (`.chatpic img` 4:3), so the chat stays on the newest message (without
+  it, a loaded photo pushed the last message half out of view and the chat stopped following new ones). Console
+  v6.1 · session 16 (bottom left: KK can see that the new console loaded).
+* **Tests (fakes only):** `tools/dev/control_words.py` 13/13 (67 head commands, 20 that are not); `head_learn.py` 18/18
+  (simulated servo + camera, wrong Settings 62° vs 28°, slow servo, save/load, mirrored, walker); `hearing.py` 88/88
+  (section 9: synthetic typing / taps / clicks / hiss ignored, vowels / words kept); `session16.py` on the fake robot
+  (head commands + AI tags + no wheels, photos and a report in the chat, 75 s with a face, voice search, head notes,
+  learning with `FAKE_SERVO_SCALE=1.6`: measured 42.7 vs 43.0 servo degrees). Regressions on the fake robot:
+  session15.py, session14.py, session12.py (36), session12.js (16), scenarios.js (81, on a robot without
+  `FAKE_CLOUD=1`), session11.js, smoke.js, `head_track.py 20 90` (6 cases, overshoot 0), test_scan and the 29 LLM unit
+  tests all pass; the session-16 console screenshot shows the photo + report in the chat. `life_scenarios.py` 54 and 52
+  of 56: the committed session-15 code in the same container also gives 52 of 56 with the same misses (§8).
+
 ---
 
 ## 8. Known problems / honest limits
+
+* **Session 16, fakes only.** Nothing of §7m ran on the real robot. The voice check was set on public recordings (a
+  speech sample + ESC-50 clips), not KK's mic, keyboard or room: a soft voice far from the mic, or a ringing knock, can
+  still be judged wrong (Settings → Only real voices off = the old behaviour). Whispering is never heard. The real AI's
+  use of the action tags is untested (a fake AI wrote them); if it answers without a tag, nothing moves, but the usual
+  phrasings are quick words that don't need the AI. "Another voice" with two people in view is not tested (the fake
+  world has one person). The head notes need still pictures of a standing person and turns of 4° or more: about 6 turns
+  toward people before it uses its own number; with a slow servo the numbers are only as good as the face boxes.
 
 * **Session 14, fakes only.** Gemini's real answer to the new two-line prompt (LANG / TEXT), the "minimal" thinking level
   for the real model, the real time per sentence and `amixer sset Mic capture N` on KK's mic were never run here (no
@@ -986,6 +1060,12 @@ What was wrong (found in the code; none of it measured on the robot):
 * **life_scenarios timing:** greet / follow checks are timing-dependent in the closed-loop simulation: misses happened in
   some runs with both the old and the new code (old 33, 34, 34 of 34; new fresh runs 37, 40, 39, 40 of 40). The follow
   path has no session-10 change; rerun 2-3 times before trusting a FAIL there.
+  Session 16: in this container (restarted that day) 4 checks miss with the session-15 code AND the session-16 code:
+  "person goes behind -> the body turns toward them" (it says "I seem to have lost you" instead), so then "stop
+  following -> reply + engaged", and the first crisis: "asks if they are all right" / "alert with the direction" (the
+  person at +20° is not found in 15 s). The day before, session 14's code passed 56 of 56 in another container, and
+  brightly_life.py had no change in sessions 14-15, so it looks like timing in the simulation; on its own (a person in
+  front, then crisis mode) it asks "Are you all right?" within 2 s. See §9 step 0-life.
 * Life engine (session 9): all tuning numbers (head gain 0.7, follow speed 60 %/m, turning 0.6 %/°, pivot 12 %)
   come from the simulation; expect to tune on the floor. Following someone needs the Coral (faces vanish when they
   turn round). The camera + perception run all the time while "Alive" is on: more CPU and heat (the Pi already hit
@@ -1000,10 +1080,22 @@ What was wrong (found in the code; none of it measured on the robot):
 
 ## 9. Next session: to-do list (in this order)
 
-0. **Merged yet?** Session 12 is in `main` (PR #13). Sessions 13 + 14 (§7k, §7l) are on branch
-   `claude/amazing-hamilton-bs3a8j` (no PR yet; KK decides). Until it is merged, the update block must use the branch, not `main`:
+0. **Merged yet?** Sessions 12-14 and the wiring cards are in `main` (PRs #13, #14). Sessions 15 + 16 (§10, §7m) are on
+   branch `claude/amazing-hamilton-bs3a8j` (no PR yet; KK decides). Until it is merged, the update block must use the branch, not `main`:
    `curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz …`
    (STARTUP_PROCEDURE §2 has the full block).
+0-s16. **Session 16 on the real robot** (§7m): (a) chat AND voice: "look at the front" → the head goes to the front and
+   stays even with someone in view; "look around again" frees it; an unusual wording ("point your eyes straight ahead")
+   → the AI's tag does it (Logs: `[actions] LOOK:FRONT`). (b) Type on a keyboard next to the USB mic: Settings → Robot's
+   own microphone shows "Ignored … no voice in it", nothing is answered; normal talking still works (a quiet voice
+   from 2 m?). (c) Stand in front for 2 minutes: the head stays on you (no look-around); step out, say something:
+   "looking for them", the head sweeps. (d) After some people came by: Settings → Behaviour → "What it learned about its
+   head": measured numbers, "off by N° after a turn", is it better than before? (e) "report me if you see a face" →
+   the report with its photo in the chat.
+0-life. **life_scenarios misses (§8, session 16):** on a fresh container run `life_scenarios.py` 2-3 times. If "person goes
+   behind" (following) or the first crisis "asks if they are all right" still miss, find out why (follow: is the person
+   at 150° lost before the body turns? crisis: does `_tick_crisis` get `people` after the "lost them, look at their spot"
+   step, or is the life loop stuck in another branch, e.g. `body_busy`?). Try "follow me" on the real robot too.
 0-head. **Session 13 head on the real robot:** stand at the side (out of view), step in: does the head stop and turn to
    you within ~2 s, without going past you? Console line "is that someone? having a closer look". If it still turns
    a bit too far: `PERCEPTION_CAM_LAG=0.2` in ~/.bashrc.
@@ -1059,6 +1151,10 @@ What was wrong (found in the code; none of it measured on the robot):
 
 ## 10. History (short)
 
+* Session 16 (2026-12-18, same branch): §7m: the head obeys (quick head words EN/DE/HI/TA + the AI's action tags,
+  held 3 min), photos and watch reports in the chat, Alive only when no face (stays with a person, looks for a voice it
+  can't see), only real voices on the USB mic (keyboard taps ignored), head notes (`brightly_learn.py`: picture size,
+  wait after a turn, people's directions). Fakes only.
 * Session 15 (2026-12-18, branch `claude/amazing-hamilton-bs3a8j` after PR #14 merged): wiring cards (`docs/WIRING_CARDS.md`); the school chatbot is asked when the AI says "I don't know" to a school fact (KK: fees question not sent to the service URL), the rule wins over "say you don't know", reasons printed, `brightly_chatbot.py <question>` CLI. Fakes only (the real service answer to "what is the fees" not seen: the session's network can't reach it).
 * Session 14 (2026-12-17, same branch): hearing (§7l): language from the voice (Gemini LANG/TEXT), online hearing with its
   own rest (no silent whisper), online/whisper race, Hindi/Tamil not "noise", clipping + auto mic volume, reader thread

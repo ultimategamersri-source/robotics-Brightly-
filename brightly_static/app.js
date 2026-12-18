@@ -685,8 +685,11 @@ function renderChat() {
   const you = (t) => `<div class="msg you"><div class="bubble you">${esc(t)}</div></div>`;
   const visitor = (t) => `<div class="msg visitor"><span class="vav">${icon('people')}</span><div class="bubble"><small class="by">Customer · ${esc(SRC[t.source] || t.source || '')}</small>${esc(t.user)}${t.help ? '<span class="helptag">asked for you</span>' : ''}${t.to_operator ? '<span class="helptag">for you</span>' : ''}</div></div>`;
   let h = bot(`Hello, I am ${esc(PROFILE?.name || 'Brightly')}, at your service. Ask me anything, tell me where to take someone, or tap a command below. (Customers get their own suggestions on the tablet.)`, 'hello');
+  // session 16 (KK: "report it in the chat, not only in the gallery"): a photo taken for this turn, and watch reports
+  const pic = (t) => t.photo ? `<a class="chatpic" href="/photos/${encodeURIComponent(t.photo)}" target="_blank" rel="noopener"><img loading="lazy" src="/photos/${encodeURIComponent(t.photo)}" alt="photo"></a>` : '';
   h += turns.map((t) => t.kind === 'say' ? bot(`<small class="by">said for you (exact words)</small>${esc(t.bot)}`)
-    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot)) : '')).join('');
+    : t.kind === 'report' ? bot(`<small class="by">👁 report${t.who === 'visitor' ? ' (for the customer, said out loud)' : ''}</small>${esc(t.bot)}${pic(t)}`, 'report')
+    : (t.who === 'visitor' ? visitor(t) : you(t.user)) + (t.bot ? bot(esc(t.bot) + pic(t)) : '')).join('');
   if (PENDING) h += you(PENDING) + bot('<span class="typing" aria-label="thinking"><i></i><i></i><i></i></span>');
   if (!turns.length && SESS?.note) h += `<p class="hint center">${esc(SESS.note)}</p>`;
   if (el.dataset.html === h) return;
@@ -1243,6 +1246,7 @@ async function loadSettings() {
   document.querySelectorAll('input[name=rmic]').forEach((r) => (r.checked = r.value === (s.robot_mic || 'off')));
   $('rmicdev').value = s.robot_mic_device || 'auto';
   $('rmicall').checked = s.robot_mic_answer_all !== false; $('rmicthr').value = s.robot_mic_threshold || 0;
+  $('rmicvoice').checked = s.robot_mic_voice_only !== false;
   $('beep').checked = s.thinking_sound !== false;
   $('cscan').checked = !!s.crisis_scan; $('cscans').value = s.crisis_scan_s;
   $('sesstimeout').value = Math.round((s.session_timeout_s || 300) / 60);
@@ -1306,6 +1310,21 @@ function renderLifeStatus(lf) {
     (lf.station ? ` · its spot ${lf.from_station_m < 0.4 ? '(here)' : `${lf.from_station_m} m away`}` : '') +
     (lf.temp_c != null ? ` · Pi ${lf.temp_c} °C${lf.heat === 'hot' ? ' <b class="bad">TOO HOT: resting</b>' : lf.heat === 'warm' ? ' <b class="warn">warm: watching less</b>' : ''}` : '') +
     (per.error && per.running ? `<p class="hint">${esc(per.error)}</p>` : '') + (lf.error ? `<p class="problem">⚠ ${esc(lf.error)}</p>` : '');
+  renderHeadNotes(lf.head_notes);
+}
+// session 16: what it learned about its head from its own turns (brightly_learn.py)
+function renderHeadNotes(n) {
+  const el = $('headnotes'); if (!el) return;
+  if (!n) { el.innerHTML = ''; return; }
+  const ax = (a, what) => a.learned ? `${what} <b>${a.fov}°</b> <small>(measured on ${a.samples} turns; Settings ${a.setting}°)</small>` : `${what} ${a.setting}° <small>(from Settings: measured ${a.samples} of 6 turns so far)</small>`;
+  const side = (d) => Math.abs(d) < 12 ? 'straight ahead' : `${d > 0 ? 'right' : 'left'} ${Math.abs(d)}°`;
+  el.innerHTML = `<b>What it learned about its head</b> · ${n.turns} turns watched<br>` +
+    `The picture is ${ax(n.pan, 'across')} · ${ax(n.tilt, 'up-down')}<br>` +
+    `Waits ${n.settle_s.toFixed(2)} s after a turn before it trusts a picture · turns ${Math.round(n.gain * 100)} % of the way to a face` +
+    (n.err_now != null ? `<br>After a turn the face is ${n.err_now}° from the middle${n.err_first != null ? ` (at first ${n.err_first}°)` : ''}${n.overshoot_pct != null ? ` · turned past the face ${n.overshoot_pct} % of the time` : ''}` : '') +
+    (n.people_dirs && n.people_dirs.length ? `<br>People mostly appear: ${n.people_dirs.map((d) => `${side(d.deg)} (${d.pct} %)`).join(', ')} · it looks there more often` : '') +
+    (n.pan.mirrored || n.tilt.mirrored ? '<br><b class="warn">The picture looks mirrored against the servos: run the Camera check (Settings > Camera servos)</b>' : '') +
+    (n.log && n.log.length ? `<details><summary>Its notes</summary><ul>${n.log.slice().reverse().map((l) => `<li>${new Date(l.t * 1000).toLocaleString()}: ${esc(l.text)}</li>`).join('')}</ul></details>` : '');
 }
 function renderVoiceStatus(vs, engine) {
   if (!vs) { $('voicestatus').className = 'statusbox warn'; $('voicestatus').innerHTML = '<b class="warn">The brain is not running</b>, so the voice can\'t be checked.'; return; }
@@ -1320,7 +1339,7 @@ function renderServoStatus(sc) {
   $('servostatus').innerHTML = `<b class="${rig.ok === false ? 'warn' : 'ok'}">${esc(rig.ok === false ? (rig.error || rig.text || 'not ready') : rig.text || 'ready')}</b>` +
     (h ? ` · now: ${h.pan > 0 ? 'right' : h.pan < 0 ? 'left' : 'front'} ${Math.abs(h.pan)}°, up ${h.tilt}° above the lowest point${h.on ? '' : ' (relaxed)'}` : '') +
     (rig.travel_ok === false && rig.ok !== false ? ' · <span class="warn">Turn range needs sketch v4.1 on the Arduino</span>' : '') +
-    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (rig.held_s ? ` · Alive leaves the head alone for ${rig.held_s} s while you adjust it` : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
+    (rig.setup_mode ? ' · <b>set-up running</b>' : '') + (rig.held_s ? (rig.held_why ? ` · <b>head held</b> (${esc(rig.held_why)}) for ${rig.held_s} s: "look around again" or Done adjusting frees it` : ` · Alive leaves the head alone for ${rig.held_s} s while you adjust it`) : '') + (sc.running === false ? ' · <span class="muted">needs the brain running (start_rover.sh)</span>' : '') + (sc.busy ? ' · looking around now' : '');
 }
 $('voicetest').onclick = async () => {
   $('voicetest').disabled = true; $('voicetestres').textContent = 'Speaking… listen to the robot';
@@ -1341,6 +1360,7 @@ document.querySelectorAll('input[name=rmic]').forEach((r) => (r.onchange = () =>
 $('rmicsave').onclick = () => saveSetting({ robot_mic_device: $('rmicdev').value || 'auto' }, 'Microphone device saved: it starts again with it');
 $('rmicall').onchange = () => saveSetting({ robot_mic_answer_all: $('rmicall').checked }, $('rmicall').checked ? 'The robot mic answers everything it hears' : 'The robot mic only answers "Rover, …" sentences');
 $('rmicthrsave').onclick = () => saveSetting({ robot_mic_threshold: +$('rmicthr').value || 0 }, +$('rmicthr').value ? 'Fixed loudness saved' : 'Automatic loudness');
+$('rmicvoice').onchange = () => saveSetting({ robot_mic_voice_only: $('rmicvoice').checked }, $('rmicvoice').checked ? 'Only real voices count: taps and clicks are ignored' : 'Every loud sound is written down (also taps and clicks)');
 // the robot mic's live state: is it recording, how loud, what it heard and why it did (not) answer
 function renderMic(e) {
   const box = $('micstatus'); if (!box || !e) return;
@@ -1359,6 +1379,8 @@ function renderMic(e) {
     `${m.peak_speech ? ` · last sentence peaked at ${m.peak_speech}` : ''} · ${m.answer_all ? 'answers everything' : 'only "Rover, …"'}</small>` +
     (m.volume ? `<br><small>Mic volume ${m.volume.pct}%${m.volume.db != null ? ` (${m.volume.db > 0 ? '+' : ''}${m.volume.db} dB)` : ''}${m.volume.agc != null ? ` · its automatic gain ${m.volume.agc ? 'on' : 'off'}` : ''}${m.volume.auto ? ' · turned down by itself when it overloads' : ''}${m.volume.last_change ? ` · <span class="warn">${esc(m.volume.last_change.text)}</span>` : ''}</small>` : '') +
     (m.last_sound && m.last_sound.clip_pct >= 0.5 ? `<br><span class="warn">The last sentence overloaded the mic (${m.last_sound.clip_pct}% clipped): distorted sound is hard to understand. Talk a bit further away or lower the mic volume.</span>` : '') +
+    (m.last_reject && Date.now() / 1000 - m.last_reject.t < 600 ? `<br><small class="muted">Ignored ${Math.round(Date.now() / 1000 - m.last_reject.t)} s ago: a ${m.last_reject.seconds} s sound with no voice in it (keyboard taps, clicks or knocks)${m.rejected_n > 1 ? ` · ${m.rejected_n} such sounds so far` : ''}</small>` : '') +
+    (m.voice_check === false ? '<br><small class="warn">"Only real voices" is off: taps and clicks are written down too</small>' : '') +
     (m.waiting_for_question ? '<br><b class="ok">Heard "Rover": waiting for the question…</b>' : '') +
     (h ? `<br>Last heard (${ago < 90 ? ago + ' s' : Math.round(ago / 60) + ' min'} ago${h.engine ? ', ' + (h.engine === 'online' ? 'online AI' : 'whisper') : ''}${h.lang && h.lang !== 'en' ? ', ' + esc(h.lang) : ''}): “${esc(h.text)}” ${h.wake_only ? '<span class="ok">→ only the name: it said "Yes?"</span>' : h.ignored ? `<span class="warn">→ ignored: ${esc(h.ignored)}</span>` : '<span class="ok">→ answered</span>'}`
        : `<br><span class="muted">Nothing heard yet: talk from about 1 m. The bar should pass the line while you talk.</span>`) +

@@ -144,10 +144,31 @@ last seen. Names come from face recognition (`brightly_people.py`), asked in the
 
 ### Face contact: "proportional control"
 Every 0.1 s: `new pan = current pan + 0.6 × (where the person is − current pan)` (`_look_at()` in
-`brightly_life.py`, `HEAD_GAIN`). Moving 60 % of the way each time is smooth and doesn't overshoot, even though the
-picture is ~0.15 s old. Tiny differences (< 2°) are ignored so the head doesn't twitch. Tilt the same way, with the
+`brightly_life.py`; 0.8 once the head has measured its picture, see below). Moving 60 % of the way each time is smooth
+and doesn't overshoot, even though the picture is ~0.15 s old. Tiny differences (< 2°) are ignored so the head doesn't twitch. Tilt the same way, with the
 face a little above the middle of the picture (`FACE_HIGH`, like a portrait photo), so the whole head stays in it.
 No move is ever faster than **Head speed** (Settings, normal 90°/s).
+
+### The head learns (session 16, `brightly_learn.py`)
+KK: "make the robot learn … so that it tracks perfectly human faces and not that clumsy". Every turn toward a face is a
+small experiment: the head turned X servo degrees, and in the next still picture the face moved Y of the picture's
+width, so the whole picture is X / Y servo degrees wide. That is the one number that decides how far to turn for a face
+at the picture's edge, and it is wrong whenever Settings → Camera field of view or the servo's degrees are not exact.
+* Only good measurements count: still pictures (the head was not moving), the same person, standing (not walking, not
+  coming closer), a turn of 4° or more, and only while it watches, greets or talks to someone (not while it follows
+  someone, in a crisis, in track mode or while the wheels move). The middle value of the last 25 counts (a wrong one
+  can't pull it away).
+* After 6 measurements it **uses its own number** instead of Settings, and turns 80 % of the way (60 % while it is not
+  sure). A real lens shows the middle of the picture a little larger than the edges, so for a camera of 62° it measures
+  about 69° in the middle: that is right, it steers with the middle.
+* **How long to wait after a turn** before trusting a picture (0.25 s at first): every third turn it waits for one more
+  picture. If the face still moved after the head stopped (2 of 8 times), it waits 0.05 s longer; if it never moves, a
+  little less (0.15-0.8 s).
+* If the face moves the wrong way 5 times, it notes "the picture looks mirrored: run Camera check" (it changes nothing
+  by itself). It also counts where people usually appear (a door) and looks there more often when nobody is around.
+* Notes are kept in `~/brightly_data/head_notes.json` (saved every minute) and shown in Settings → Behaviour → **What
+  it learned about its head**, with a button to forget them (after moving the camera or changing servos). The robot's log
+  shows lines like `[life] head notes: picture across 69° (measured, 8 turns)`.
 
 ### Following (`_follow()`)
 ```
@@ -208,6 +229,29 @@ heading it had.
 * **Voice commands** (`parse_command()`): follow me · stop following · go back to your spot · this is your
   spot · stay here · look at me · bye · yes · no thanks. They are checked **before** the AI, so they're
   instant.
+
+### Alive only when nobody is there (session 16)
+KK: "make alive function only work when it sees no one by face … if it sees a face it will talk and wait until they
+leave or another voice is asking". With a face in view the head stays with that person, however long they stay (before:
+a short look around after every minute); it looks around by itself only when it sees no face. When the person it looks
+at isn't looking at it but someone else in view is, and a voice speaks, it turns to the one looking at it. A voice with
+no face in view ("someone is talking but I see no face: looking for them"): the head sweeps around where it looked
+(0, −35, +35, −70, +70 … degrees) for up to 9 s and takes the first face it finds.
+
+### The head obeys, in any words (session 16, `brightly_control.py`)
+KK: "i asked it to look at the front … it is not looking front … i want it to have some control". Two ways in:
+* **Quick words** (`parse_head()`, English / German / Hindi / Tamil): "look at the front", "eyes front", "look left",
+  "look a little up", "turn your head 30 degrees right", "look down at the floor", "keep your head still", "nod",
+  "look around again". The head goes there at once and **stays there for 3 minutes** (Alive, face contact and tracking
+  leave it alone; the console shows "head held …") or until "look around again".
+* **Anything else goes to the AI with a list of action tags** (`ACTION_RULES`): `[LOOK:FRONT]` (LEFT, RIGHT, UP, DOWN,
+  ME, STILL, FREE), `[PHOTO]`, `[PHOTO:me]`, `[WATCH:a dog]`, `[UNWATCH:ALL]`, `[TRACK:faces]`, `[FOLLOW]`, `[STAY]`,
+  `[SCAN]`, `[GOBACK]`. So "could you point your gaze at what's ahead of you" → `[LOOK:FRONT]`, "give me a shout
+  whenever a cat walks in" → `[WATCH:a cat]`. The robot does the tags, never says them, and if one can't be done
+  (camera off, servos not set up) it says why instead of the AI's "Sure!". A head request never moves the wheels, even
+  if the AI also wrote a wheel tag.
+* Photos taken for a message and watch reports ("I can see a face, straight in front of me") now appear **in the chat**
+  with the picture (KK: "instead of in the gallery report … in the chat"), and still go to the Gallery.
 
 ### Crisis (session 11: a plan, KK's idea)
 1. **Ask the operator.** It stops, says "This is an emergency. I am asking my operator how to proceed. Please stay calm."
@@ -307,6 +351,16 @@ It finds the USB mic itself (`/proc/asound`: the first USB card that can record)
 noise: speech starts at 3.5 × the quiet level (180-4000), so a quiet mini mic works. By default it answers everything it
 hears (like the tablet). Settings → Robot's own microphone shows the live loudness and why a sentence was ignored.
 
+### Only real voices (session 16)
+KK: "it is thinking that my keyboard tap is actually a voice". Loudness alone can't tell: a tap next to the mic is as
+loud as a word. A voice has a **pitch**: the sound repeats itself 80-500 times a second, steadily, for a while. Each
+64 ms of loud sound is checked (`voice_facts()`: the sound is compared with itself shifted by 2-15 ms; a voice matches
+itself ≥ 0.85, a tap or click doesn't, or only for a moment). A sentence is only written down when two pieces in a
+row sound like a voice. Measured on recordings: keyboard typing 0 of 23 written down, sentences 12 of 12 kept, single
+short words 18 of 21 kept, mouse clicks 2 of 13, knocks 8 of 19 (a knock can ring like a note). Whispering has no
+pitch and is ignored. Settings → Robot's own microphone → **Only real voices** (on by default; the card shows "Ignored
+N s ago: … no voice in it"); `EARS_VOICE_CHECK=0` switches it off for testing.
+
 ### Hearing clearly (session 14)
 * **Online first, whisper as the race partner:** each sentence goes to Gemini, which writes it down AND says which
   language it heard (`LANG: de` / `TEXT: …`). If Gemini has not answered after 2 s, whisper on the Pi starts too; Gemini
@@ -377,7 +431,10 @@ need the value several times in a row (no false alarm from one bad reading). Con
 | which things it can watch for (names → Coral labels) | `OBJECTS` in `brightly_watch.py` |
 | how often a watch rule may report | `REPORT_GAP_S`, `GONE_S` in `brightly_watch.py` |
 | how far the head may turn / the mark | console → Settings → Camera servos (the Arduino keeps the limits) |
-| how smooth the head follows | `0.7` in `_look_at()` (smaller = smoother, slower) |
+| how smooth the head follows | `SLOW_GAIN` 0.6 / `FAST_GAIN` 0.8 in `brightly_learn.py` (smaller = smoother, slower) |
+| how the head learns (samples needed, wait after a turn) | `NEED`, `KEEP`, `SETTLE`, `PROBE_EVERY` in `brightly_learn.py` |
+| how long "look at the front" holds the head | `HEAD_HOLD_S` (180 s) in `rover_brain.py` |
+| how sure the mic must be that it is a voice | `VOICE_PEAK`, `VOICE_STEADY_PEAK`, `VOICE_RUN` in `brightly_ears.py` |
 | how eagerly it drives toward someone | `60.0` (speed) and `0.6` (turning) in `_follow()` |
 | the OLED faces | `brightly_oled.py`, one `_name()` function per emotion; `python3 ~/brightly_oled.py sheet out.png` draws them all |
 | a new voice command | add a line to `_CMDS` in `brightly_life.py` and a branch in `Life.command()` |

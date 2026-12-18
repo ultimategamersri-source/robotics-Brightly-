@@ -65,7 +65,10 @@ banner (it stops and restarts `fake_llama.py`), the supervisor call (banner, Ans
 Conversations page and the labelled AI prompt (`fake_llama.py` saves the last prompt in
 `$W/last_prompt.txt`), chat mic tap/tap, Drive → Speak exactly, touch driving (tap to go / hold),
 natural voice failing and coming back (`$W/fake_mode` = `broken` makes the fake Piper fail), and
-"moves only when asked" (stories don't move it):
+"moves only when asked" (stories don't move it). Start the fake robot **without** `FAKE_CLOUD=1` for it: with the fake
+Gemini answering, the local fake AI and the fake whisper are not used, so `$W/last_prompt.txt` / `whisper_args.txt` are
+stale or missing: the 3 "AI context" checks fail and the run stops with `ENOENT … whisper_args.txt` (seen in session 16;
+a plain fake robot passes):
 ```bash
 cd /tmp/brightly_fake && cp ~/robotics-Brightly-/tools/dev/scenarios.js . && FACE_JPG=/path/face.jpg REPO=~/robotics-Brightly- node scenarios.js
 ```
@@ -140,7 +143,7 @@ Before session 13 a person at +60° with head speed 20 got 21.6° of overshoot; 
 the overshoot / turning back is printed but not checked: a fast look-around stops 0-12° past someone who came in from
 the side. The test uses the `forget_where` life action (forget where it last saw someone; also ends a conversation)
 between runs. Best on a freshly started fake robot (after `life_scenarios.py` it works since session 13, but a fresh
-start gives clean numbers).
+start gives clean numbers). Since session 16 someone first seen near the end of the 25 s still gets 10 s to be measured.
 
 ## Hearing (session 14)
 
@@ -149,8 +152,11 @@ python3 ~/robotics-Brightly-/tools/dev/hearing.py
 ```
 No robot needed (fake mic, fake online AI, a fake whisper program, a fake `amixer`): the online AI's `LANG:` / `TEXT:`
 answer, wake word + a lone "Rover", noise in every script, cutting sentences by sound time, the robot's own voice
-dropped, clipping + mic volume, the online / whisper race, the listener end to end, languages. Prints `FAILED: none`
-(73 checks).
+dropped, clipping + mic volume, the online / whisper race, the listener end to end, languages, and (section 9, session
+16) the voice check: made-up typing, desk taps, clicks, ringing taps and hiss are ignored, made-up vowels and words are
+kept, "Only real voices" off lets them through. Prints `FAILED: none` (88 checks). The voice check's numbers were set on
+real recordings (a speech sample and 154 ESC-50 clips: keyboard typing 0 of 23 written down, sentences 12 of 12 kept,
+single words 18 of 21, mouse clicks 2 of 13, knocks 8 of 19); those recordings are not in the repository.
 
 ```bash
 FAKE_CLOUD=1 VENV=/tmp/cvenv MODELS=/tmp/models BRIGHTLY_VOICE_RETRY_S=8 tools/dev/run_fake_robot.sh
@@ -163,6 +169,41 @@ python3 ~/robotics-Brightly-/tools/dev/session14.py
 every chat question), Hindi answered, `gemini=chatbusy` (503 for chat, hearing works) → hearing stays online, Gemini down
 → whisper, a lone "Rover" in wake-word mode, the same sentence from two microphones answered once, the console's online
 hearing card. Prints `FAILED: none`. Run it on a fresh fake robot (it switches `tablet_answer_all` off and on again).
+
+## Session 16: control, Alive with a face, learning head
+
+```bash
+python3 ~/robotics-Brightly-/tools/dev/control_words.py
+python3 ~/robotics-Brightly-/tools/dev/head_learn.py
+```
+No robot needed. `control_words.py` (13 checks, 67 head commands + 20 sentences that are not): which short sentences are
+quick head commands in English / German / Hindi / Tamil ("look at the front", "schau nach links", "saamne dekho",
+"munnadi paaru"), which go to the AI instead, the AI's action tags (`[LOOK:FRONT]`, `[PHOTO:me]` …) and that they are
+never said. `head_learn.py` (18 checks): a simulated servo + camera where Settings are wrong (62° set, 28° real): the
+head notes measure the real size, turns get better (no overshoot), a slow servo makes it wait longer after a turn, a
+servo as fast as its estimate changes nothing, notes are saved and loaded, a Settings change starts again, a mirrored
+camera only gives a warning, a walking person gives no measurement.
+
+```bash
+FAKE_CLOUD=1 VENV=/tmp/cvenv MODELS=/tmp/models tools/dev/run_fake_robot.sh
+```
+```bash
+cd /tmp/brightly_fake && python3 ~/robotics-Brightly-/tools/dev/session16.py /path/face.jpg
+```
+About 6 minutes in the fake world (`FAKE_CLOUD=1`: the fake AI answers head / photo / watch requests in unusual words
+with action tags, and once wrongly adds a wheel tag). 1: "turn your head to the right" / "look at the front" (held
+there even with a face in the picture) / "look around again" / the AI path ("point your gaze at what's ahead of you",
+"do your own thing with your head", "tip your noggin back" + a wheel tag: no wheel moves). 2: "take a selfie of me" and
+"capture this moment with me" → a photo in the Gallery AND in the chat turn; "give me a shout whenever a cat walks in"
+→ a watch rule; "call off all the lookouts"; a watch report as a chat turn with its photo. 3: 75 s with a face in view:
+the head stays on them. 4: a voice from the tablet with no face in view → it sweeps and finds them at -55°. 5: head
+notes in `/api/life`, "Forget" works. 6: fake_world restarted with `FAKE_SERVO_SCALE=1.6`: the head notes measure the
+picture size by themselves (about 43 servo degrees, see HOW_IT_WORKS "The head learns"). Prints `FAILED: none`.
+
+Fake world knobs (session 16, set in the environment of the script that starts `fake_world.py`): `FAKE_CAM_HFOV=50`
+(the camera's real view; the robot's Settings may say otherwise), `FAKE_SERVO_SCALE=1.8` (the head turns 1.8x what
+the servo says: wrong servo degrees). For the fake Arduino (`run_fake_robot.sh`'s environment): `FAKE_SERVO_SLOW=0.25`
+(the servos move at a quarter of the speed the brain expects).
 
 ## Look-around without a robot
 

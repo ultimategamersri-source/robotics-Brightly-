@@ -59,6 +59,21 @@ if os.environ.get('FAKE_CLOUD'):           # a fake Gemini + NVIDIA; $W/cloud.tx
                 text = "[SCHOOL]"
                 if os.path.exists(os.path.join(W, 'ai_unsure')):  # session 15: like the real AI did for KK
                     text = "I'm afraid I don't know about that. I can call a person for you. [CMD:NORMAL:S:0]"
+            # session 16: head / photo / watch requests in words the quick commands don't know -> action tags,
+            # like the real AI does with the ACTION_RULES (the last one wrongly adds a wheel tag: it must not drive)
+            if '[LOOK:' in _j.dumps(body):
+                for rx, reply in [(r"gaze .*ahead|what'?s ahead of you", "Looking to the front. [LOOK:FRONT]"),
+                                  (r"glance (?:to (?:your|the) )?left", "Glancing to the left. [LOOK:LEFT]"),
+                                  (r"selfie|snap me|capture this moment", "Of course, smile! [PHOTO:me]"),
+                                  (r"(?:let me know|give me a shout) (?:whenever|when|if) (?:a |an )?(\w+)",
+                                   "I shall tell you whenever I see a {0}. [WATCH:{0}]"),
+                                  (r"call off (?:the|all the) lookouts?", "Very well, I will stop. [UNWATCH:ALL]"),
+                                  (r"do your own thing with your head", "Back to looking around. [LOOK:FREE]"),
+                                  (r"chin up|noggin", "Looking up. [LOOK:UP] [CMD:FAST:F:3]")]:
+                    m_ = _re.search(rx, last, _re.I)
+                    if m_:
+                        text = reply.format(*m_.groups())
+                        break
             with open(os.path.join(W, 'cloud_calls.txt'), 'a') as f:
                 f.write(f"  asked: {last[-80:]!r} -> {text[:30]!r}\n")
             try:                                          # the last instructions it got (session 14 checks)

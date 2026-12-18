@@ -27,10 +27,18 @@ def run_one(speed, angle, dist=2.0, secs=25.0):
     person(angle, dist, visible=True)
     t0 = time.time()
     rows = []
-    while time.time() - t0 < secs:
+    first = None
+    while True:
+        el = time.time() - t0
+        # someone first seen near the end still gets 10 s to be measured (session 16: a +60° person seen in the last
+        # second of the 25 s counted as "never on them")
+        if el >= secs + 12 or (el >= secs and (first is None or el - first >= 10)):
+            break
         s = jread('world_state.json') or {}
         if 'off' in s:
-            rows.append((time.time() - t0, s['pan'], s['bearing'], s['off'], s.get('seen')))
+            rows.append((el, s['pan'], s['bearing'], s['off'], s.get('seen')))
+            if first is None and s.get('seen') and abs(s['off']) < 26:
+                first = el
         time.sleep(0.05)
     # first picture with them well inside it (fake_world's 'seen' also counts a face half off the edge)
     seen_i = next((i for i, r in enumerate(rows) if r[4] and abs(r[3]) < 26), None)

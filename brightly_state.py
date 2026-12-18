@@ -56,6 +56,7 @@ DEFAULT_SETTINGS = {
     'robot_mic_device': 'auto',       # arecord device for a USB mic: 'auto' = the first USB mic found, or e.g. plughw:3,0
     'robot_mic_answer_all': True,     # robot mic: True = answer everything it hears (like the tablet); False = only "Rover, ..."
     'robot_mic_threshold': 0,         # loudness that counts as speech: 0 = automatic (from the room's background noise)
+    'robot_mic_voice_only': True,     # only sounds with a voice in them count as speech (keyboard taps, clicks and knocks don't)
     'tablet_listen': True,            # the tablet ears page keeps listening (until switched off)
     'tablet_answer_all': True,        # True = answer everything it hears; False = only "Rover, ..."
     'greet_people': True,             # recognise known faces and greet them by name (needs the face models)
@@ -405,7 +406,7 @@ class State:
                 elif k == 'session_timeout_s':
                     v = max(30, min(3600, int(v)))
                 elif k in ('thinking_sound', 'tablet_listen', 'tablet_answer_all', 'greet_people', 'greet_strangers',
-                           'robot_mic_answer_all'):
+                           'robot_mic_answer_all', 'robot_mic_voice_only'):
                     v = bool(v)
                 elif k == 'scan':
                     v = _clean_scan(v, self.s.get('scan'))

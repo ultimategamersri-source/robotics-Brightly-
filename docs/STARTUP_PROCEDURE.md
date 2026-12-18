@@ -49,7 +49,7 @@ Makes a backup first; your data (memory, map, people, settings, logs) is never t
 ```bash
 cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/main | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```
-**Until session 12 is merged into `main`**, update from its branch instead (it has everything in `main` too):
+**Until sessions 15 + 16 are merged into `main`**, update from their branch instead (it has everything in `main` too):
 ```bash
 cd /tmp && rm -rf bn && mkdir bn && curl -fsSL https://codeload.github.com/ultimategamersri-source/robotics-Brightly-/tar.gz/refs/heads/claude/amazing-hamilton-bs3a8j | tar xz -C bn --strip-components=1 && bash bn/tools/pi/install.sh
 ```

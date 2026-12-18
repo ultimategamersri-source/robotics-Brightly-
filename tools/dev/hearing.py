@@ -7,12 +7,14 @@ Checks: the online AI's answer (language + words) is read right; wake word / lon
 (also Hindi and Tamil); sentences are cut by sound time (sound that waited in a buffer is cut the same way);
 sound recorded while the robot talked is dropped; overload (clipping) is found and the mic's volume goes down
 (fake amixer); online hearing and whisper race (fake whisper program); the robot-mic listener end to end
-(lone "Rover" -> "Yes?" -> the German question is answered); language detection.
+(lone "Rover" -> "Yes?" -> the German question is answered); language detection; the voice check (session 16:
+keyboard taps, clicks and hiss are not speech; made-up voices, high and deep, are).
 """
 import array
 import math
 import os
 import queue
+import random
 import subprocess
 import sys
 import tempfile
@@ -301,6 +303,109 @@ for text, hint, sure, want in [("Kannst du mir helfen?", None, False, 'de'), ("W
     check(f"detect {text!r} hint={hint} sure={sure}", got == want, f"got {got}")
 check("Swedish has a name and a voice", L.name('sv') == 'Swedish' and L.voice_for('sv')[1] in ('sv',) or
       L.voice_for('sv')[0] == 'piper')
+
+print("9. the voice check: keyboard taps, clicks and hiss are not speech (session 16)")
+rng = random.Random(5)
+
+
+def _reson(x, f, bw):
+    r = math.exp(-math.pi * bw / E.RATE)
+    c = 2 * r * math.cos(2 * math.pi * f / E.RATE)
+    y1 = y2 = 0.0
+    out = []
+    for v in x:
+        y = (1 - r) * v + c * y1 - r * r * y2
+        out.append(y)
+        y2, y1 = y1, y
+    return out
+
+
+def _pcm(y, amp):
+    top = max(abs(v) for v in y) or 1.0
+    return array.array('h', [int(v / top * amp) for v in y]).tobytes()
+
+
+def voice(seconds, f0, amp, formants=((700, 110), (1220, 120), (2600, 160))):
+    """A made-up voice: glottal pulses at pitch f0 (a little unsteady) through vowel filters, in syllables."""
+    n = int(seconds * E.RATE)
+    src, t = [0.0] * n, 0.0
+    while int(t) < n:
+        period = E.RATE / (f0 * (1 + 0.06 * math.sin(2 * math.pi * 1.5 * t / E.RATE))) * (1 + rng.gauss(0, 0.01))
+        i, op = int(t), max(2, int(period * 0.6))
+        for k in range(min(op, n - i)):
+            src[i + k] += math.sin(math.pi * k / op)
+        t += period
+    src = [v + rng.gauss(0, 0.02) for v in src]
+    y = [0.0] * n
+    for f, bw in formants:
+        y = [a + b for a, b in zip(y, _reson(src, f, bw))]
+    syl = int(0.3 * E.RATE)              # syllables: 0.3 s, softer between them
+    y = [v * max(0.2, min(1.0, (k % syl) / (0.03 * E.RATE), (syl - k % syl) / (0.05 * E.RATE)))
+         for k, v in enumerate(y)]
+    return _pcm(y, amp)
+
+
+def typing(seconds, amp, per_s=7.0, ring=(150, 2500), decay=(0.004, 0.03)):
+    """Keyboard taps: a click when the key goes down and a softer one when it comes up, then the key and the desk
+    ring a little and die away. Loud enough to start a "sentence" without the voice check (what KK saw)."""
+    n = int(seconds * E.RATE)
+    y = [rng.gauss(0, 0.003) for _ in range(n)]
+    t = 0.05
+    while t < seconds - 0.05:
+        for t1, a in ((t, rng.uniform(0.6, 1.0)), (t + rng.uniform(0.06, 0.1), rng.uniform(0.3, 0.5))):
+            f, d = rng.uniform(*ring), rng.uniform(*decay)
+            i0 = int(t1 * E.RATE)
+            for k in range(max(0, min(int(0.12 * E.RATE), n - i0))):
+                tt = k / E.RATE
+                v = a * 0.7 * math.exp(-tt / d) * math.sin(2 * math.pi * f * tt)
+                if k < 48:
+                    v += a * rng.gauss(0, 1) * math.exp(-k / 10.0)
+                y[i0 + k] += v
+        t += rng.uniform(0.6, 1.4) / per_s
+    return _pcm(y, amp)
+
+
+def hiss(seconds, amp):
+    return _pcm([rng.gauss(0, 1) for _ in range(int(seconds * E.RATE))], amp)
+
+
+def heard_in(pcm, check_on=True):
+    m = E.Meter(300)                     # KK's room: background ~85, so speech counts from ~300
+    m.voice_check = check_on
+    return list(E.utterances(chunks_of(pcm), meter=m)), m
+
+
+for name, f0 in [("a voice", 130), ("a child's high voice", 380), ("a deep voice", 85)]:
+    got, m = heard_in(quiet(1.0) + voice(1.2, f0, 6000) + quiet(1.5))
+    check(f"{name} ({f0} Hz) is speech", len(got) == 1 and (m.last_voice or {}).get('voice'),
+          f"{len(got)} clips, {m.last_voice}, ignored {m.rejected_n}")
+got, m = heard_in(quiet(1.0) + voice(0.35, 160, 6000) + quiet(1.5))
+check("one short word (0.35 s, like 'stop') is speech", len(got) == 1, f"{len(got)} clips, ignored {m.rejected_n}")
+got, m = heard_in(quiet(1.0) + typing(3.0, 9000) + quiet(1.5))
+check("keyboard typing (3 s) is not speech", got == [] and m.rejected_n >= 1, f"{len(got)} clips")
+check("  ...and the console is told why", 'tap' in ((m.last_reject or {}).get('why') or ''), f"{m.last_reject}")
+check("  ...and the last sentence's loudness is not overwritten by taps", m.peak_speech == 0, f"{m.peak_speech}")
+got, m = heard_in(quiet(1.0) + typing(3.0, 9000, per_s=9, ring=(110, 220), decay=(0.03, 0.06)) + quiet(1.5))
+check("the hard case: taps that ring low and long (a desk) are not speech", got == [], f"{len(got)} clips")
+got, m = heard_in(quiet(1.0) + hiss(1.0, 6000) + quiet(1.5))
+check("a hiss (paper, a fan blowing at it) is not speech", got == [], f"{len(got)} clips")
+got, m = heard_in(quiet(1.0) + typing(1.5, 9000) + quiet(1.2) + voice(1.0, 140, 6000) + quiet(1.5))
+check("typing, then someone talks: only the talking is written down", len(got) == 1 and m.rejected_n == 1,
+      f"{len(got)} clips, ignored {m.rejected_n}")
+got, m = heard_in(quiet(1.0) + typing(1.0, 9000) + voice(1.0, 140, 6000) + quiet(1.5))
+check("someone talks while typing: it is speech", len(got) == 1, f"{len(got)} clips")
+got, m = heard_in(quiet(1.0) + typing(3.0, 9000) + quiet(1.5), check_on=False)
+check("voice check off (Settings): taps are written down as before", len(got) >= 1, f"{len(got)} clips")
+got, m = heard_in(quiet(1.0) + typing(3.0, 9000) + quiet(1.5), check_on=lambda: False)
+check("  ...also when Settings gives it as a function", len(got) >= 1, f"{len(got)} clips")
+piece = voice(0.064, 130, 6000)
+t0 = time.time()
+for _ in range(20):
+    E.voice_facts(piece)
+ms = (time.time() - t0) / 20 * 1000
+check(f"the check is quick ({ms:.1f} ms a piece here; a Pi 4 is ~4x slower)", ms < 8, f"{ms:.1f} ms")
+st = ears.status()
+check("the console gets the voice check's state", st.get('voice_check') is True and 'last_reject' in st, f"{st}")
 
 print(f"\n{N[0] - len(FAILED)} of {N[0]} ok" + (f"; FAILED: {', '.join(FAILED)}" if FAILED else "; FAILED: none"))
 sys.exit(1 if FAILED else 0)

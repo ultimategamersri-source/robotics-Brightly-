@@ -10,6 +10,8 @@ Control file $W/person.json (the test changes it):
                                                   started (+ = right), metres; moved there at walking pace
 Writes: $W/world.jpg (the camera picture; $W/camsrc points to it), $W/dist.txt (front ultrasonic sees
 the person when they are straight ahead), $W/world_state.json (robot pose, person, what the camera sees).
+Session 16 knobs: FAKE_CAM_HFOV=50 (the camera's real view), FAKE_SERVO_SCALE=1.8 (the head turns 1.8x what the
+servo is told): the robot must learn them (brightly_learn.py).
 """
 import json
 import math
@@ -24,7 +26,11 @@ W = sys.argv[1]
 FACE = Image.open(sys.argv[2]).convert('RGB')
 fw, fh = FACE.size
 FACE = FACE.crop((int(fw * 0.35), int(fh * 0.31), int(fw * 0.74), int(fh * 0.80)))   # around Lena's face
-HFOV, VFOV, CAM_H, FACE_H = 62.0, 48.0, 0.3, 1.5
+# FAKE_CAM_HFOV: the fake camera's real view (the robot's Settings may say otherwise); FAKE_SERVO_SCALE: the head
+# really turns this many degrees per servo degree (a cheap servo: KK's head turned too far, then came back)
+HFOV = float(os.environ.get('FAKE_CAM_HFOV', '62'))
+VFOV, CAM_H, FACE_H = HFOV * 48.0 / 62.0, 0.3, 1.5
+SCALE = float(os.environ.get('FAKE_SERVO_SCALE', '1'))
 FOCAL = 320 / math.tan(math.radians(HFOV / 2))
 MPS5, DPS5, MIN_PWM, MAX_PWM = 0.35, 90.0, 90, 255
 
@@ -99,8 +105,8 @@ while True:
     # where the person is seen from the robot
     dist = max(0.3, math.hypot(px - rx, py - ry))
     bearing = (math.degrees(math.atan2(px - rx, py - ry)) - rh + 180) % 360 - 180
-    pan = float(sv.get('pan', 0)) if sv.get('cfg') else 0.0
-    tilt = float(sv.get('tilt', 0)) if sv.get('cfg') else 0.0
+    pan = float(sv.get('pan', 0)) * SCALE if sv.get('cfg') else 0.0          # where the head REALLY points
+    tilt = float(sv.get('tilt', 0)) * SCALE if sv.get('cfg') else 0.0
     off = bearing - pan                                      # degrees right of where the camera points
     elev = math.degrees(math.atan2(FACE_H - CAM_H, dist)) - tilt
     look = (rh + pan) % 360

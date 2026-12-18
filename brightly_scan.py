@@ -21,6 +21,7 @@ The older way (driver 'pi': servos on the Pi's GPIO12/13 with gpiozero, also a 3
 still here (ServoRig) but not used unless Settings > Camera servos > driver = Pi.
 Settings: brightly_state 'scan'.
 """
+import collections
 import json
 import os
 import re
@@ -381,10 +382,14 @@ class MegaRig:
         saved = _load_json(HEAD_FILE, {})
         self._now = {'pan': float(saved.get('pan', 0)), 'tilt': float(saved.get('tilt', 0))}
         self._move = {a: (0.0, self._now[a], self._now[a], 0.0) for a in ('pan', 'tilt')}   # (t0, from, to, deg/s)
+        # the moves before the latest one (session 16): a picture arrives ~0.2 s late, maybe after the next move
+        # started; where the head was when it was TAKEN comes from the move running then
+        self._past = {a: collections.deque(maxlen=10) for a in ('pan', 'tilt')}
         self._saved = dict(self._now)
         self._saved_t = 0.0
         self.last_report = None
         self.hold_until = 0.0              # the operator is adjusting the head (Settings): nothing else moves it
+        self.hold_why = ''                 # session 16: '' = adjusting in Settings, else what was asked ("look to the front")
 
     # ---------- limits (the same rules as the Mega) ----------
     def limits(self):
@@ -477,6 +482,7 @@ class MegaRig:
                 t0, a0, a1, spd = self._move[axis]
                 dur = abs(a1 - a0) / spd if spd else 0
                 if now - t0 >= dur - 0.05:         # no newer command on its way: take the Mega's number
+                    self._past[axis].append(self._move[axis])
                     self._move[axis] = (now, float(v), float(v), 0.0)
             self.on = bool(on)
             self.pos = self.angle('pan')
@@ -484,7 +490,13 @@ class MegaRig:
     # ---------- where the head is ----------
     def angle(self, axis, t=None):
         """Estimated angle at time t (default now): moves run at a known speed on the Mega."""
-        t0, a0, a1, spd = self._move[axis]
+        mv = self._move[axis]
+        if t is not None and t < mv[0]:
+            for old in reversed(list(self._past[axis])):   # before the latest move: the move running then
+                if old[0] <= t:
+                    mv = old
+                    break
+        t0, a0, a1, spd = mv
         if not spd or a0 == a1:
             return a1
         dur = abs(a1 - a0) / spd
@@ -513,6 +525,22 @@ class MegaRig:
     def held(self):
         return time.time() < self.hold_until
 
+    def hold(self, seconds, why=''):
+        """Session 16 (KK: "I asked it to look at the front, it is not looking front"): a person told the head where to
+        look. Alive, face contact and tracking leave it there for `seconds` (or until release_hold)."""
+        self.hold_until = time.time() + float(seconds)
+        self.hold_why = why
+
+    def release_hold(self):
+        was = self.held()
+        self.hold_until = 0.0
+        self.hold_why = ''
+        return was
+
+    def asked_hold(self):
+        """What a person asked the head to do, while it is held for that ('' otherwise)."""
+        return self.hold_why if self.held() else ''
+
     def look(self, pan=None, tilt=None, speed=None, force=False):
         """Point the head (non-blocking). Returns False (and sets error) if it can't move now. While the operator
         adjusts the head in Settings (held), only force=True moves it (the buttons, a look-around)."""
@@ -537,6 +565,7 @@ class MegaRig:
                 if goal == round(self._move[axis][2]) and self.on:
                     continue                       # already going there
                 if self._send(f"{letter}{goal},{spd}"):
+                    self._past[axis].append(self._move[axis])
                     self._move[axis] = (now, cur, float(goal), float(spd))
                 else:
                     ok = False
@@ -614,7 +643,7 @@ class MegaRig:
                 'pos': round(self.angle('pan')), 'head': self.head(), 'limits': {'pan': pl, 'tilt': tr},
                 'setup_mode': self.setup_mode, 'calibrated': bool(self.cfg.get('calibrated')),
                 'travel_ok': self.has_travel(), 'max_speed': self.max_speed(),
-                'held_s': max(0, round(self.hold_until - time.time())),
+                'held_s': max(0, round(self.hold_until - time.time())), 'held_why': self.asked_hold(),
                 'last_report': self.last_report, 'settings': self.cfg}
 
     # ---------- console buttons and the set-up wizard ----------
@@ -634,10 +663,10 @@ class MegaRig:
             if why:
                 return False, why
             if action == 'done':                  # "Done adjusting": Alive may move the head again at once
-                self.hold_until = 0.0
+                self.release_hold()
                 return True, 'Done: Brightly moves its head by itself again.'
             if not action.startswith('setup_'):
-                self.hold_until = time.time() + 60    # Alive / face contact leave the head alone while you adjust it
+                self.hold(60)                         # Alive / face contact leave the head alone while you adjust it
             self._button_tid = threading.get_ident()   # this thread's moves still go through
             try:
                 return self._test(action, c)
@@ -649,6 +678,7 @@ class MegaRig:
             if action == 'setup_middle':
                 self.setup_mode = True
                 self._move = {a: (time.time(), 0.0, 0.0, 0.0) for a in ('pan', 'tilt')}
+                self._past = {a: collections.deque(maxlen=10) for a in ('pan', 'tilt')}
                 if not self.configure(centre=90, mark=90):
                     return False, 'could not talk to the Arduino'
                 self.look(pan=0, tilt=0, speed=60)
@@ -678,6 +708,7 @@ class MegaRig:
                            look_level=min(int(c.get('look_level', 0)), int(c['tilt_range'])))
                 self.setup_mode = False
                 self._move = {a: (time.time(), 0.0, 0.0, 0.0) for a in ('pan', 'tilt')}
+                self._past = {a: collections.deque(maxlen=10) for a in ('pan', 'tilt')}
                 self.configure()
                 return True, ('Saved: front = where the camera looks now, mark = its lowest point. It can only go up '
                               'from here. Next: set "looks straight ahead" with ▲ / ▼, then try the test buttons.')
@@ -705,6 +736,7 @@ class MegaRig:
                 if action == 'set_front':
                     self._save(pan_center=max(0, min(180, int(c['pan_center']) + int(c['pan_dir']) * pan)))
                     self._move['pan'] = (time.time(), 0.0, 0.0, 0.0)
+                    self._past['pan'].clear()
                     self.configure()
                     return True, f"Saved: the camera looks to the FRONT here (servo angle {settings()['pan_center']}°). Left/right limits count from here."
                 if action == 'set_mark':
@@ -712,6 +744,7 @@ class MegaRig:
                                look_level=max(0, int(c.get('look_level', 0)) - tilt),
                                look_floor=max(0, int(c.get('look_floor', 0)) - tilt))
                     self._move['tilt'] = (time.time(), 0.0, 0.0, 0.0)
+                    self._past['tilt'].clear()
                     self.configure()
                     return True, (f"Saved: this is the LOWEST point (servo angle {settings()['tilt_mark']}°). "
                                   f"It never goes below it. (Lower than this: 'Lowest point 2° down', only if the cable has room.)")
@@ -780,7 +813,7 @@ class MegaRig:
                 return True, 'Wiggled both servos (pan ±20°, tilt 15° up and back).'
             if action == 'relax':
                 self.relax()
-                self.hold_until = time.time() + 5
+                self.hold(5)
                 return True, 'Servos relaxed (no power to them until the next move).'
             if action == 'turn':
                 return False, 'not needed for 180° servos'
@@ -900,7 +933,7 @@ class Scanner:
         os.makedirs(folder, exist_ok=True)
         pl, tr = rig.limits()
         lvl = rig.level()
-        rig.hold_until = time.time() + 30          # nothing else moves the head meanwhile
+        rig.hold(30)                               # nothing else moves the head meanwhile
         out, notes = {}, []
         try:
             def shot(name, pan, tilt):
@@ -943,7 +976,7 @@ class Scanner:
         except Exception as e:
             return False, f'camera check failed: {e}'
         finally:
-            rig.hold_until = time.time() + 2
+            rig.hold(2)
         if not out:
             return False, 'Camera check: ' + '; '.join(notes or ['nothing measured'])
         if out.get('mirror_x') and out.get('mirror_y'):
